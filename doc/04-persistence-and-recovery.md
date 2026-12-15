@@ -8,7 +8,7 @@
 ## 1. SQLite WAL 工程规范与生命周期锁
 
 沿用 `qmt-gateway/storage/db.py` 已验证的单写入者架构：
-1. **进程互斥文件锁**：`qp l2 run` 打开数据库前必须获取 `<exec_db>.lock`（POSIX `fcntl.flock(LOCK_EX|LOCK_NB)` / Windows `msvcrt.locking(LK_NBLCK)`）及进程内锁登记表，阻断同机双活写入。仅支持本地文件系统（禁止 NFS/网络盘）。
+1. **进程互斥文件锁（生命周期栅栏）**：`qp l2 run` 打开数据库前必须获取固定受保护路径上的 `<exec_db>.lock`——**Windows（M1 首选）**采用独占打开的文件句柄（如 `CreateFileW` `dwShareMode=0` 或 `msvcrt.locking(LK_NBLCK)`）+ 进程内锁登记表，**POSIX（跨平台对等）**采用 `fcntl.flock(LOCK_EX|LOCK_NB)` + 进程内锁登记表——以阻断同机双活写入。持锁必须覆盖完整业务生命周期（直至无旧发单/撤单任务、连接与数据库全部关闭），仅支持本地文件系统（禁止 NFS/网络盘与目录替换）。**严禁基于 PID 或文件 `mtime` 判定“陈旧锁”后自动 `unlink`/替换解锁**（原进程可能仍持有原文件对象）；拿不到锁或 IPC 失联时一律按 B5 类不可重试致命退出码拒启，绝不降级忽略锁。本机文件锁仅防单机双活，Gateway `duplicate_session=reject`、`REPLACED`、心跳与 PID 均不构成跨进程/跨机写者栅栏。
 2. **连接 PRAGMA**：
    ```sql
    PRAGMA journal_mode = WAL;
@@ -19,6 +19,7 @@
    ```
 3. **两阶段 `UnitOfWork`**：所有写操作在单个短 SQLite 事务内完成（事务内严禁任何 `await` 或网络 I/O）；仅当 `COMMIT` 成功后依次触发 `after_commit_state`（更新内存投影）与 `after_commit_io`（发起网络发送）。任何 `sqlite3.Error` 或 `OSError` 立即将所有账户门控置 `FROZEN`（fail-closed）并告警。
 4. **身份强绑定**：`exec_meta` 持久化 `gateway_id`、`exec_identity`（即 `qpx-<execution_group>`）、`schema_version` 与 `current_trading_day`；启动握手验签后若 `hello_ack.gateway_id != exec_meta.gateway_id` 直接终止启动。
+5. **只读观测与 DB 隔离**：外部进程（包括 M1 `qp-monitor` 与 M2 独立 `qp-web` 控制台）**严禁直接打开 `exec.db`/WAL 或 `seq_store`**（防止长读事务阻滞 WAL checkpoint 或越权读取原始账本/游标）；一切只读查询必须经 L2 管理端点从 Actor 不可变内存快照或 L2 内部有界只读连接（`mode=ro` + `PRAGMA query_only=ON`）获取。
 
 ---
 
@@ -50,7 +51,12 @@ CREATE TABLE exec_meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 ) WITHOUT ROWID;
--- 必备键: broker_id, gateway_id, exec_identity (qpx-<execution_group>), boot_seq (单调整数字符串), current_trading_day, schema_version
+-- 必备键:
+--   broker_id, gateway_id, exec_identity (qpx-<execution_group>), boot_seq (单调整数字符串),
+--   current_trading_day, schema_version,
+--   clean_shutdown ('0'|'1', 启动置 '0', 仅正常 STOPPING 收尾写 '1'),
+--   l2_lifecycle_state ('RUNNING'|'DRAINED'|'STOPPING'|'STOPPED_CLEAN'),
+--   drain_ver (当前 boot_seq 内单调整数字符串, 启动归 '0', 任何新 BrokerFact/换会话/resume/写管理操作均递增并作废旧停机票据)
 
 -- 1) 策略注册与精确激活代次（实时 conn_gen 租约仅存内存不落独立会话表，重启自动作废）
 CREATE TABLE strategy_generations (
@@ -426,6 +432,7 @@ CREATE TABLE resync_barriers (
   account_id         TEXT    NOT NULL,
   scope_level        TEXT    NOT NULL DEFAULT 'ACCOUNT' CHECK (scope_level IN ('ACCOUNT','SYMBOL')),
   symbol             TEXT,
+  symbol_key         TEXT    GENERATED ALWAYS AS (COALESCE(symbol, '')) STORED, -- 供复合唯一键与外键强制标的精确绑定
   reason             TEXT    NOT NULL CHECK (reason IN (
                          'startup','SERVER_RESYNC','VISIBILITY_CHANGED','reconnect_gap','unknown_order','external_diff','monitor_freeze','manual'
                      )),
@@ -433,6 +440,7 @@ CREATE TABLE resync_barriers (
   state              TEXT    NOT NULL CHECK (state IN (
                          'OPEN','SCANNED_1','SCANNED_STABLE','VIEW_CHECKED','VERIFIED','MANUAL_HOLD','FAILED'
                      )),
+  state_ver          INTEGER NOT NULL DEFAULT 1 CHECK (state_ver >= 1), -- 每次状态/证据/范围更新在同一事务原子递增
   baseline_id        TEXT,   -- 人工关闭时绑定 manual_baselines(baseline_id)
   evidence_json      TEXT,
   verified_by_actor  TEXT,
@@ -445,17 +453,19 @@ CREATE TABLE resync_barriers (
     OR reason NOT IN ('SERVER_RESYNC','VISIBILITY_CHANGED')
   )
 );
+CREATE UNIQUE INDEX ux_barriers_bind ON resync_barriers(barrier_id, account_id, scope_level, symbol_key);
 CREATE INDEX ix_barriers_open ON resync_barriers(account_id, scope_level, symbol, state) WHERE state != 'VERIFIED';
 
 CREATE TABLE manual_baselines (
   baseline_id     TEXT    PRIMARY KEY,
-  barrier_id      INTEGER NOT NULL REFERENCES resync_barriers(barrier_id),
+  barrier_id      INTEGER NOT NULL,
   broker_id       TEXT    NOT NULL,
   gateway_id      TEXT    NOT NULL,
   exec_identity   TEXT    NOT NULL,
   account_id      TEXT    NOT NULL,
   scope_level     TEXT    NOT NULL CHECK (scope_level IN ('ACCOUNT','SYMBOL')),
   symbol          TEXT,
+  symbol_key      TEXT    GENERATED ALWAYS AS (COALESCE(symbol, '')) STORED,
   segment         INTEGER NOT NULL CHECK (segment >= 0),
   epoch           TEXT,
   t_e             INTEGER NOT NULL, -- 券商导出证据的截取时刻 T_e（微秒时间戳）
@@ -465,11 +475,14 @@ CREATE TABLE manual_baselines (
   evidence_ref    TEXT    NOT NULL,
   operator        TEXT    NOT NULL,
   approved_us     INTEGER NOT NULL,
+  FOREIGN KEY (barrier_id, account_id, scope_level, symbol_key)
+      REFERENCES resync_barriers(barrier_id, account_id, scope_level, symbol_key),
   CHECK (
     (scope_level = 'ACCOUNT' AND symbol IS NULL AND covered_seq IS NOT NULL AND covered_seq >= p_e)
     OR (scope_level = 'SYMBOL' AND symbol IS NOT NULL AND covered_seq IS NULL)
   )
 ) WITHOUT ROWID;
+CREATE UNIQUE INDEX ux_manual_baselines_bind ON manual_baselines(baseline_id, account_id, barrier_id, scope_level, symbol_key);
 CREATE INDEX ix_manual_baselines_acc ON manual_baselines(account_id, scope_level, approved_us);
 
 -- 14) 虚拟子账本与逐笔结算费归属表（全量使用 (account_id, strategy_id, book_id) 键）
@@ -618,6 +631,54 @@ CREATE TABLE ledger_opening_baselines (
   PRIMARY KEY (trading_day, account_id, bucket_type, strategy_id, book_id, symbol, compact_id, debt_kind)
 ) WITHOUT ROWID;
 
+-- 16) 持久化暂停表（M1 user_version = 1 强制建表；覆盖 MANUAL/SHUTDOWN/EMERGENCY，重启早于放行恢复）
+CREATE TABLE pauses (
+  pause_id    TEXT    PRIMARY KEY,
+  scope_type  TEXT    NOT NULL CHECK (scope_type IN ('GLOBAL','ACCOUNT','STRATEGY','BOOK')),
+  scope_key   TEXT    NOT NULL, -- 规范化冒号键: GLOBAL / ACCOUNT:<acc> / STRATEGY:<id> / BOOK:<id>:<book>
+  kind        TEXT    NOT NULL CHECK (kind IN ('MANUAL','SHUTDOWN','EMERGENCY')),
+  pause_ver   INTEGER NOT NULL DEFAULT 1 CHECK (pause_ver >= 1), -- 每次更新或解除原子递增
+  state       TEXT    NOT NULL CHECK (state IN ('ACTIVE','RELEASED')),
+  reason      TEXT    NOT NULL CHECK (length(trim(reason)) > 0),
+  op_id       TEXT    NOT NULL,
+  created_us  INTEGER NOT NULL,
+  released_us INTEGER,
+  CHECK (
+    (scope_type = 'GLOBAL' AND scope_key = 'GLOBAL')
+    OR (scope_type = 'ACCOUNT' AND scope_key LIKE 'ACCOUNT:%')
+    OR (scope_type = 'STRATEGY' AND scope_key LIKE 'STRATEGY:%')
+    OR (scope_type = 'BOOK' AND scope_key LIKE 'BOOK:%:%')
+  ),
+  CHECK (
+    (state = 'ACTIVE' AND released_us IS NULL)
+    OR (state = 'RELEASED' AND released_us IS NOT NULL AND released_us >= created_us)
+  )
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX ux_pauses_active_scope_kind ON pauses(scope_type, scope_key, kind) WHERE state = 'ACTIVE';
+CREATE INDEX ix_pauses_active ON pauses(state, scope_key) WHERE state = 'ACTIVE';
+
+-- 17) 一次性停机意图票据表（M1 user_version = 1 强制建表；绑定原票据快照，单次消费防旧 STOP 借用新资格）
+CREATE TABLE stop_intents (
+  stop_intent_id TEXT    PRIMARY KEY,
+  boot_seq       INTEGER NOT NULL CHECK (boot_seq >= 1),
+  scope_key      TEXT    NOT NULL,
+  drain_ver      INTEGER NOT NULL CHECK (drain_ver >= 1),
+  ticket_sha256  TEXT    NOT NULL, -- 对不可变原票据 (stop_intent_id, boot_seq, scope_key, drain_ver, expires_us) 求 SHA-256
+  state          TEXT    NOT NULL CHECK (state IN ('ISSUED','CONSUMED','REJECTED','EXPIRED')),
+  expires_us     INTEGER NOT NULL,
+  issued_us      INTEGER NOT NULL,
+  consumed_us    INTEGER,
+  CHECK (expires_us > issued_us),
+  CHECK (
+    (state = 'ISSUED' AND consumed_us IS NULL)
+    OR (state = 'CONSUMED' AND consumed_us IS NOT NULL AND consumed_us >= issued_us AND consumed_us < expires_us)
+    OR (state IN ('REJECTED','EXPIRED') AND consumed_us IS NULL)
+  )
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX ux_stop_intents_one_issued ON stop_intents(boot_seq, scope_key) WHERE state = 'ISSUED';
+
+-- 注：18) admin_ops（定义见 §2.5）属于 M1 user_version = 1 强制建表项，与以上表同批创建；
+--     19) admin_requests（定义见 §2.5）由 M2 唯一迁移脚本在升级至 PRAGMA user_version = 2 时新增。
 PRAGMA user_version = 1;
 ```
 
@@ -633,6 +694,132 @@ PRAGMA user_version = 1;
 - `actor_registry.actor_no` 在执行域内与物理 `account_id` 终身绑定，下线不回收；
 - `cid` 与 `cancel_key` 共用 `cid_counters(broker_id, gateway_id, exec_identity, account_id).last_seq`，**跨日不重置、永不复用**，与 `PREPARED` 同事务递增；
 - **业务库丢失或重建时禁止从头计数**：要么换新执行域（新 `exec_identity`），要么由运维将 `last_seq` 设为 Gateway 中该身份可查最大 seq + 安全余量并经人工对账后启用（Gateway 幂等仅在同一数据库索引存在期间成立，`core/oms.py:487-527`）。
+
+### 2.5 管理审计与两步审批表（M1 强制 `admin_ops` / M2 迁移 `admin_requests`，对齐 `02` §6.6）
+**Schema 强制时机与版本约定**：
+- **`admin_ops`（M1 `PRAGMA user_version = 1` 强制同批建表，禁止 M1 推迟）**：凡支持管理写操作的首个 M1 库必须建表，与 §2.2 表 0–17（含 `pauses`、`stop_intents`）共同构成唯一 `user_version = 1` 定义；
+- **`admin_requests`（M2 唯一迁移升级至 `PRAGMA user_version = 2`）**：上线 M2 两步开门审批前经唯一迁移脚本新增并升级 `user_version = 2`，杜绝两套不同表结构共用同一版本号。
+
+```sql
+-- 18) 管理写操作幂等与不可抵赖审计表（M1 user_version = 1 强制建表；写操作与业务变更同事务提交，外部无权清改）
+CREATE TABLE admin_ops (
+  audit_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  principal         TEXT    NOT NULL,    -- 双因子握手确立的对端真实 OS 主体（Windows 进程令牌 SID / POSIX UID）
+  role              TEXT    NOT NULL CHECK (role IN ('monitor','operator','admin')),
+  action            TEXT    NOT NULL,    -- 精确动作（freeze/pause/resume/unfreeze/barrier_close/shutdown_prepare/strat_deploy/strat_switch/open_request/approve 等）
+  scope_key         TEXT    NOT NULL,    -- 规范化冒号范围键（GLOBAL / ACCOUNT:<acc> / SYMBOL:<acc>:<sym> / STRATEGY:<id> / BOOK:<id>:<book>）
+  op_id             TEXT    NOT NULL,    -- 客户端生成唯一操作 ID（如 UUIDv7）
+  peer_pid          INTEGER NOT NULL,
+  operator_claim    TEXT,                -- 上层（如 qp-web）声明的终端操作人；仅用于审计，绝不参与授权
+  params_canonical  TEXT    NOT NULL,    -- 规范化参数 JSON（绝不含明文凭据或证据原文）
+  params_sha256     TEXT    NOT NULL,    -- 同联合键重放时必验一致；异载荷拒返 E_CONFLICT
+  evidence_sha256   TEXT,                -- 涉及证据时的摘要（关联 manual_baselines）
+  before_state_json TEXT,
+  after_state_json  TEXT,
+  result_code       TEXT    NOT NULL,    -- OK 或错误码
+  result_json       TEXT    NOT NULL,    -- 首次执行完整响应；先鉴权通过后按联合键+params_sha256 命中原样返回
+  ts_us             INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX ux_admin_ops_idem ON admin_ops(principal, role, action, scope_key, op_id);
+CREATE INDEX ix_admin_ops_ts ON admin_ops(ts_us);
+
+-- 19) M2 两步开门审批请求表（M2 唯一迁移，升级 PRAGMA user_version = 2）
+CREATE TABLE admin_requests (
+  req_id            TEXT    PRIMARY KEY,
+  req_audit_id      INTEGER NOT NULL UNIQUE REFERENCES admin_ops(audit_id),
+  op_id             TEXT    NOT NULL,
+  kind              TEXT    NOT NULL CHECK (kind IN ('RESUME','UNFREEZE','BARRIER_CLOSE')),
+  boot_seq          INTEGER NOT NULL CHECK (boot_seq >= 1),   -- 提交时 L2 启动实例序号；跨重启即失效
+  scope_key         TEXT    NOT NULL,
+  scope_level       TEXT    NOT NULL CHECK (scope_level IN ('GLOBAL','ACCOUNT','SYMBOL','STRATEGY','BOOK')),
+  account_id        TEXT,
+  symbol            TEXT,
+  symbol_key        TEXT    GENERATED ALWAYS AS (COALESCE(symbol, '')) STORED, -- 纳入复合外键，SQL 层杜绝同屏障下不同标的基线串用
+  -- 精确目标与版本绑定（与 02 §6.6 统一：BARRIER_CLOSE 仅账户级、UNFREEZE 仅单标的、RESUME 仅解暂停不写基线）：
+  pause_id          TEXT    REFERENCES pauses(pause_id),
+  pause_ver         INTEGER CHECK (pause_ver IS NULL OR pause_ver >= 1),
+  barrier_id        INTEGER,
+  barrier_state_ver INTEGER CHECK (barrier_state_ver IS NULL OR barrier_state_ver >= 1),
+  requested_by_role TEXT    NOT NULL CHECK (requested_by_role IN ('operator','admin')),
+  peer_os_id        TEXT    NOT NULL,
+  operator_claim    TEXT,                                     -- 仅审计，不参与授权
+  reason            TEXT    NOT NULL CHECK (length(trim(reason)) > 0),
+  state             TEXT    NOT NULL CHECK (state IN ('PENDING_APPROVAL','APPROVED','REJECTED','EXPIRED')),
+  evidence_sha256   TEXT,                                     -- BARRIER_CLOSE/UNFREEZE 经主机 CLI --evidence <file> 受控导入填充（禁浏览器上传/URL 抓取）
+  evidence_ref      TEXT,                                     -- BARRIER_CLOSE/UNFREEZE 为柜台证据引用；RESUME 为 M2 审批复核/强停核验引用
+  baseline_id       TEXT,
+  approved_by       TEXT,
+  approved_audit_id INTEGER UNIQUE REFERENCES admin_ops(audit_id), -- 外键映射至批准操作在 admin_ops 中的记录（其 op_id 即 02 §6.6 批准 op_id），保证单次消费
+  approved_us       INTEGER,
+  reject_reason     TEXT,
+  created_us        INTEGER NOT NULL,
+  expires_us        INTEGER NOT NULL,                         -- 必填有效期（服务端按 created_us + ttl_s * 1_000_000 计算）；严格 < expires_us 才可批准，>= expires_us 一律 EXPIRED
+  decided_us        INTEGER,
+  -- 复合外键：强制目标屏障存在且匹配 (account_id, scope_level, symbol_key)；批准基线必须属于同一 (account_id, barrier_id, scope_level, symbol_key)，彻底在 SQL 层杜绝串屏障与串标的基线！
+  FOREIGN KEY (barrier_id, account_id, scope_level, symbol_key)
+      REFERENCES resync_barriers(barrier_id, account_id, scope_level, symbol_key),
+  FOREIGN KEY (baseline_id, account_id, barrier_id, scope_level, symbol_key)
+      REFERENCES manual_baselines(baseline_id, account_id, barrier_id, scope_level, symbol_key),
+  CHECK (expires_us > created_us),
+  CHECK (
+    (kind = 'RESUME'
+      AND pause_id IS NOT NULL AND pause_ver IS NOT NULL
+      AND barrier_id IS NULL AND barrier_state_ver IS NULL AND baseline_id IS NULL)
+    OR
+    (kind = 'BARRIER_CLOSE'
+      AND scope_level = 'ACCOUNT' AND account_id IS NOT NULL AND symbol IS NULL
+      AND barrier_id IS NOT NULL AND barrier_state_ver IS NOT NULL
+      AND pause_id IS NULL AND pause_ver IS NULL)
+    OR
+    (kind = 'UNFREEZE'
+      AND scope_level = 'SYMBOL' AND account_id IS NOT NULL AND symbol IS NOT NULL
+      AND barrier_id IS NOT NULL AND barrier_state_ver IS NOT NULL
+      AND pause_id IS NULL AND pause_ver IS NULL)
+  ),
+  CHECK (
+    (state = 'PENDING_APPROVAL'
+      AND approved_by IS NULL AND approved_audit_id IS NULL AND approved_us IS NULL
+      AND baseline_id IS NULL AND reject_reason IS NULL AND decided_us IS NULL)
+    OR
+    (state = 'APPROVED'
+      AND approved_by IS NOT NULL AND length(trim(approved_by)) > 0
+      AND approved_audit_id IS NOT NULL
+      AND approved_us IS NOT NULL AND decided_us IS NOT NULL
+      AND approved_us >= created_us AND decided_us >= approved_us
+      AND approved_us < expires_us AND decided_us < expires_us
+      AND reject_reason IS NULL
+      AND (
+        (kind IN ('BARRIER_CLOSE','UNFREEZE')
+          AND barrier_id IS NOT NULL AND barrier_state_ver IS NOT NULL AND baseline_id IS NOT NULL
+          AND evidence_sha256 IS NOT NULL AND length(trim(evidence_sha256)) > 0
+          AND evidence_ref IS NOT NULL AND length(trim(evidence_ref)) > 0)
+        OR
+        (kind = 'RESUME'
+          AND baseline_id IS NULL
+          AND evidence_ref IS NOT NULL AND length(trim(evidence_ref)) > 0)
+      ))
+    OR
+    (state = 'REJECTED'
+      AND approved_by IS NULL AND approved_audit_id IS NULL AND approved_us IS NULL AND baseline_id IS NULL
+      AND reject_reason IS NOT NULL AND length(trim(reject_reason)) > 0
+      AND decided_us IS NOT NULL AND decided_us >= created_us AND decided_us < expires_us)
+    OR
+    (state = 'EXPIRED'
+      AND approved_by IS NULL AND approved_audit_id IS NULL AND approved_us IS NULL AND baseline_id IS NULL
+      AND decided_us IS NOT NULL AND decided_us >= expires_us)
+  )
+) WITHOUT ROWID;
+CREATE INDEX ix_admin_requests_pending ON admin_requests(state, expires_us) WHERE state = 'PENDING_APPROVAL';
+PRAGMA user_version = 2;
+```
+
+- **先鉴权、联合唯一键语义与两步审批 CAS 事务契约**：
+  1. **联合唯一键语义（与 `02` §6.6 统一）**：所有写操作（含重放请求）必须**先完成双因子鉴权与目标动作/范围授权**，再以联合幂等键 `(principal, role, action, scope_key, op_id)` 查 `admin_ops`；同联合键且 `params_sha256` 一致原样返回 `result_json`，同联合键但 `params_sha256` 不同返 `E_CONFLICT`。**同 `op_id` 出现在联合键之外（不同主体、不同角色、不同动作或不同范围）一律视为独立操作**，绝不命中原记录 ACK，亦不向其他主体泄露记录存在性或响应内容；
+  2. **`operator_claim` 仅审计不授权**：L2 授权唯一依赖双因子握手确立的 `(principal, role)`；严禁在审计表存入明文口令、令牌或证据原文；外部客户端无权清理或篡改 `admin_ops`；`admin_requests.approved_audit_id` 外键指向 `admin_ops(audit_id)`，该审计行的 `op_id` 即为 `02` §6.6 定义的批准 `op_id`；
+  3. **`RESUME` vs `BARRIER_CLOSE`（仅账户级）vs `UNFREEZE`（仅单标的）彻底划分**：
+     - `RESUME` 仅解除精确绑定 `(pause_id, pause_ver)` 的暂停，**绝不抬高 `stream_watermarks.verified_seq`、不写 `manual_baselines`，也不绕过未闭屏障、`UNKNOWN` 或 `FEE_OVERFLOW`**；M2 审批要求主机 `S3-admin` 写入非空 `evidence_ref`（解除 `kind='SHUTDOWN'` 暂停须附强停双扫核验 `admin_ops` 引用）；
+     - `BARRIER_CLOSE`（仅 `scope_level='ACCOUNT'`）与 `UNFREEZE`（仅 `scope_level='SYMBOL'`）强制绑定精确 `(barrier_id, barrier_state_ver)` 与主机 CLI `--evidence <file>` 受控导入的可信柜台证据（`evidence_sha256` + `evidence_ref`），经 Actor 事务内 §5.2 全部 5 项原子重验并写入 `manual_baselines`（复合外键 `(baseline_id, account_id, barrier_id, scope_level, symbol_key)` 在 SQL 层同时强制归属同一屏障与同一标的，彻底杜绝串屏障或串标的基线；仅账户级更新 `stream_watermarks.(verified_seq, verified_by='BASELINE', baseline_id)`，单标的级 `covered_seq=NULL` 绝不更新账户水位）；
+  4. **严格超期边界、单次批准与 Actor 同事务 CAS 契约**：`expires_us = created_us + ttl_s * 1_000_000` 必填；**唯一等号归属为严格 `now_us < expires_us` 才允许进入 `APPROVED`（且 SQL `CHECK` 强制 `approved_us < expires_us AND decided_us < expires_us`），一旦 `now_us >= expires_us` 一律转终态 `EXPIRED`（绝不写 `APPROVED` 或 `REJECTED`）**。批准操作仅对 `state='PENDING_APPROVAL'` 单次消费，且 Actor 在同一 SQLite 事务内先判超期（`now_us >= req.expires_us` → `EXPIRED`），仅未超期时再执行严格 CAS 核验：① `req.boot_seq == current_boot_seq`；② `RESUME` 核对 `pauses(pause_id)` 仍为 `'ACTIVE'`、`pause_ver == req.pause_ver` 且 `scope_key == req.scope_key`（通过后同事务置 `'RELEASED'` 并递增 `pause_ver`）；③ `BARRIER_CLOSE`/`UNFREEZE` 核对 `resync_barriers(barrier_id)` 仍非 `'VERIFIED'`、`state_ver == req.barrier_state_ver` 且 `(account_id, scope_level, symbol_key)` 完全匹配（通过后同事务写入 `manual_baselines` 并置屏障 `'VERIFIED'`、`state_ver += 1`）。**仅非超期的 CAS/重验失配**才置 `REJECTED`（`decided_us < expires_us`）并要求重新提交。将上述 DDL、迁移及负例纳入 G2/G4。
 
 ---
 
@@ -699,7 +886,12 @@ PRAGMA user_version = 1;
 
 ### 5.1 触发、回调屏障与冻结粒度统一
 - 收到 `ResyncFact(coord, next_seq, reason in {SERVER_RESYNC, VISIBILITY_CHANGED})` 时，在 `on_fact` 回调内同事务：① 递增账户 `segment += 1`；② 将 `next_seq` 记入 `stream_watermarks.resync_next_seq`（**独立列，绝不写入 `verified_seq`，绝不视 `next_seq - 1` 为已入账！**）；③ 若 `reason == VISIBILITY_CHANGED`，同事务更新持久化 **`stream_watermarks.observe_all = current_observe_all`**（`persisted_observe_all` 仅在此入账提交事务及执行域首次初始化两个时点写入）；④ 写入 `resync_barriers(scope_level='ACCOUNT', symbol=NULL, state='OPEN', next_seq=next_seq, reason=reason)` 并关闭账户门；⑤ 返回 `None`（禁在回调内 `await wait_ready()`）。
-- 收到 `qp_monitor` 经 `ExecControlPort.freeze(scope, reason, evidence)` 触发冻结（或 `UNKNOWN` / `startup` / `manual` 等非流屏障）时，同事务写入 `resync_barriers(scope_level='ACCOUNT'|'SYMBOL', symbol=scope.symbol, reason='monitor_freeze', next_seq=NULL, state='MANUAL_HOLD')`，**重启后持久有效**；新单门精确检查 `scope_level='ACCOUNT' OR symbol=:sym`。
+- 各类非流式冻结/恢复屏障写入 `resync_barriers` 时均置 `next_seq=NULL`，但**必须按实际触发来源精确填写 `reason`（与 §2.2 DDL `CHECK` 约束一致，严禁将所有非流式屏障笼统记为 `'monitor_freeze'`）**：
+  - `qp_monitor` 经 `ExecControlPort.freeze(scope, reason, evidence)` 触发：`scope_level='ACCOUNT'|'SYMBOL', symbol=scope.symbol, reason='monitor_freeze', state='MANUAL_HOLD'`（具体 `FreezeReason` 记入 `evidence_json`）；
+  - L2 自身检出 `UNKNOWN` 委托：`scope_level='ACCOUNT', symbol=NULL, reason='unknown_order', state='MANUAL_HOLD'`（对齐 §4.1）；
+  - L2 启动恢复（游标丢失或 `seq_store > verified_seq`）：`scope_level='ACCOUNT', symbol=NULL, reason='startup'`（游标超前时直接 `state='MANUAL_HOLD'`，对齐 §6.1）；
+  - L2 自检外部差额或运维手工冻结：分别写 `reason='external_diff'` 或 `reason='manual'`，`state='MANUAL_HOLD'`。
+  上述屏障均在同一事务提交并**重启后持久有效**；新单门精确检查 `scope_level='ACCOUNT' OR symbol=:sym`，且严禁仅凭 `reason` 字段作为自动关闭依据。
 - 凡无法证明同 `epoch` 连续覆盖的 `SERVER_RESYNC` 一律置 `MANUAL_HOLD` 转人工核账，绝不凭比较两个 `seq` 放行。
 
 ### 5.2 静默窗口、最终栅栏重验与人工关屏障固化水位
@@ -714,10 +906,11 @@ PRAGMA user_version = 1;
    - 仅当 `complete == True` 且 `freshness == 'FRESH'`（不凭 `fetched_us` 冒充刷新）时核对分项持仓、扣除柜台已覆盖冻结的可卖余量、分项现金与 CREDIT 分项债务（绝不使用 CREDIT 不存在的 `frozen_cash`）；
    - 若 `freshness != 'FRESH'`，或 `get_debts`/空列表无法提供覆盖证明，直接置屏障 `MANUAL_HOLD` 保持冻结转人工屏障！
 6. **提交 `VERIFIED` 前 5 项原子重验（自动与人工关闭共用，逐字对齐 `02` §6.3）**：在将 `resync_barriers` 置 `VERIFIED` 并重开交易门的**同一 SQLite 事务内**，必须逐项确认与最后一轮稳定扫描**开始时**一致：① 该账户 `event_inbox` 最大 `seq` 与 `segment` 未变化且 Actor 邮箱/队列无待处理输入（无新事件、无新 resync）；② `BrokerPort.current_session(require_live=True)` 的 **`session_gen` 与活跃底层 `conn_instance` 均未更换**；③ `ReadinessFact.readiness == READY` 且 `state_ver` 未变化或降级；④ 该账户无 `DISPATCHING`/`UNKNOWN` 意图且无未决撤单（含 `NOT_SENT_RETRY`）；⑤ 无新未核销异常标记（外部差额、冻结请求、`FEE_OVERFLOW`、`UNKNOWN`）且无待处理冻结请求。任一项变化立即退回扫描起点重做一轮；自动关闭通过后（仅限 `scope_level='ACCOUNT'`），在同事务写入 `verified_by='BARRIER_VERIFIED'` 且 **`verified_seq = MAX(原 verified_seq, evidence_covered_seq)`**（`evidence_covered_seq` 只能取最后一轮稳定扫描**开始时**记录的已入账位置，绝不直接取未经证明的“收件箱最大序号”！）。
-7. **人工关闭屏障与 `manual_baselines` 持久映射（对齐 `02` §6.3，严禁单标的关屏障抬账户水位）**：
+7. **人工关闭屏障、`state_ver` 递增与 `manual_baselines` 持久映射（对齐 `02` §6.3，严禁单标的关屏障抬账户水位）**：
+   - `resync_barriers` 每发生一次状态跃迁（`OPEN→SCANNED_1→SCANNED_STABLE→VIEW_CHECKED→VERIFIED/MANUAL_HOLD/FAILED`）、`evidence_json` 更新或范围/元数据变更，均须在同一事务内递增 **`state_ver = state_ver + 1`**；人工关闭必须通过 `--barrier-id <id>` 精确指定屏障（同范围存在多条未闭屏障时严禁隐式任选）；
    - 导入券商终端/对账单证据（携带截取时刻 `T_e`），记录导入开始时已入账位置 `p_e` 并校验 `T_e` 之后到达的所有输入均已入账且与证据核对一致；
-   - **单标的屏障（`scope_level='SYMBOL'`）**：`S3-admin` 执行 `qp admin unfreeze --account <acc> --symbol <sym> --evidence <file>`，经第 6 步 5 项重验后写入 `manual_baselines(scope_level='SYMBOL', symbol=:sym, t_e=:T_e, p_e=:p_e, covered_seq=NULL, ...)` 并关闭该标的屏障，**绝不改变账户级 `stream_watermarks.verified_seq`**；
-   - **账户级屏障（`scope_level='ACCOUNT'`）**：`S3-admin` 执行 `qp admin barrier close <acc> --evidence <file>`，经第 6 步 5 项重验后写入 `manual_baselines(scope_level='ACCOUNT', symbol=NULL, t_e=:T_e, p_e=:p_e, covered_seq=max(原 verified_seq, p_e), ...)`，同事务置屏障 `VERIFIED`（绑定 `baseline_id`）并将 `stream_watermarks.(verified_seq = covered_seq, verified_by = 'BASELINE', baseline_id = :baseline_id)` 固化；此后若再收到 `seq <= p_e` 的事件，**仅与基线做一致性核对、不再改账**，不一致立即告警并重进屏障。
+   - **单标的屏障（`scope_level='SYMBOL'`，对应 `UNFREEZE`）**：`S3-admin` 执行 `qp admin unfreeze --barrier-id <id> --evidence <file>`，经第 6 步 5 项重验后同事务写入 `manual_baselines(barrier_id=:id, scope_level='SYMBOL', symbol=:sym, t_e=:T_e, p_e=:p_e, covered_seq=NULL, ...)` 并置屏障 `VERIFIED`（`state_ver += 1`），**绝不改变账户级 `stream_watermarks.(verified_seq, verified_by, baseline_id)`**；
+   - **账户级屏障（`scope_level='ACCOUNT'`，对应 `BARRIER_CLOSE`）**：`S3-admin` 执行 `qp admin barrier close --barrier-id <id> --evidence <file>`，经第 6 步 5 项重验后同事务写入 `manual_baselines(barrier_id=:id, scope_level='ACCOUNT', symbol=NULL, t_e=:T_e, p_e=:p_e, covered_seq=max(原 verified_seq, p_e), ...)`，置屏障 `VERIFIED`（`state_ver += 1`，绑定 `baseline_id`）并将 `stream_watermarks.(verified_seq = covered_seq, verified_by = 'BASELINE', baseline_id = :baseline_id)` 固化；此后若再收到 `seq <= p_e` 的事件，**仅与基线做一致性核对、不再改账**，不一致立即告警并重进屏障。
 8. **严禁误开门与强停误验收红线**：绝不凭 `OrderState.is_terminal`、单次 OFFSET 扫描、下单/撤单 `ACK`、`next_seq - 1`、静默等待 1s、心跳恢复、`ClientState.REPLACED` 或进程退出开门或宣告强停完成。
 
 ---
@@ -727,7 +920,7 @@ PRAGMA user_version = 1;
 ### 6.1 唯一执行身份与 DB/游标一致性门控
 - **固定执行身份**：每个本机 L2 执行组固定使用 `qpx-<execution_group>`，独占账户集、`exec.db` 与 SDK `seq_store_path` 绑定成长；启动校验严防多个逻辑 `account_id` 映射同一券商资金账户。
 - **启动时 DB vs `seq_store` 水位核验（DB 为唯一业务事实源，兼容正常 `replay_done` 推进）**：
-  - 同执行域、同 `observe_all` 下，若 `seq_store[acc].seq <= stream_watermarks.verified_seq`（含经 `REPLAY_DONE` / `BARRIER_VERIFIED` / `MANUAL_VERIFIED` 合法固化的水位）：允许正常启动与同域重放（`event_inbox` 去重）；
+  - 同执行域、同 `observe_all` 下，若 `seq_store[acc].seq <= stream_watermarks.verified_seq`（含经 `REPLAY_DONE` / `BARRIER_VERIFIED` / `BASELINE` 合法固化的水位；其中 `verified_by='BASELINE'` 绑定 `manual_baselines.baseline_id`，与 `02` §6.1、§2.2 DDL 及 §5.2 命名完全统一）：允许正常启动与同域重放（`event_inbox` 去重）；
   - 游标文件丢失：以 `BrokerPort.open(..., start="EARLIEST")` + 强制 `resync_barriers(reason='startup')` 走完整静默窗口对账；
   - **`seq_store[acc].seq > stream_watermarks.verified_seq`（含 SDK 写完 `replay_done` 游标而 L2 尚未提交 `ReplayDoneFact` 即崩溃）**：鉴于 Gateway `read_events` 静默裁剪留存期外事件且不返回 `epoch` 或 `retention_low` 覆盖证明（`core/event_bus.py:335-350,410-431`），空 owner 返回页无法区分“真空”与“缺失事件已被裁剪”。**因此该场景一律直接落入 `resync_barriers(scope_level='ACCOUNT', reason='startup', next_seq=NULL, state='MANUAL_HOLD')`，严禁通过 `read_stream` 或静默扫描自动关闭！** `read_stream` 与静默分页结果仅作为提交给运维的辅助证据，必须由 `S3-admin` 凭券商柜台证据执行 `qp admin barrier close` 写入 `manual_baselines` 后方可开门；
   - **业务 DB 丢失或损坏**：**禁止仅靠 `EARLIEST` 重建后自动恢复交易**，必须凭柜台视图、留存期事件与人工 `ledger_opening_baselines` 重建并按 §2.4 切换/提升 `cid` 序号空间。
@@ -736,9 +929,39 @@ PRAGMA user_version = 1;
 - 不同 `qpx-*` 属于不同 owner（旧单不可见、无撤单权、幂等键不同），**搬游标文件完全无效**；
 - 同一 `qpx-<execution_group>` 迁移前须具备外部可验证旧写者撤权/fencing（Gateway `duplicate_session=reject` 不是跨机租约！）、一致 DB/WAL 快照及同水位或更旧游标，任一不一致必须先冻结。
 
-### 6.3 规范强停闭环
-Gateway `cancel_on_disconnect`（`northbound/policy.py:121-174`）仅覆盖最后 ACTIVE 会话关闭及宽限期到期，提前重连会取消计时且 `REPLACED`/`superseded`/`server_stop` 不走同一分支，故只能作补充。规范强停固定 4 步：
-1. **关新单**：执行 `qp admin pause --scope ...`（紧急情况同步在 Gateway 运维面执行账户/全局 `pause`）；
+### 6.3 规范强停闭环与 Windows 原生 SCM 服务编排
+Gateway `cancel_on_disconnect`（`northbound/policy.py:121-174`）仅覆盖最后 ACTIVE 会话关闭及宽限期到期，提前重连会取消计时且 `REPLACED`/`superseded`/`server_stop` 不走同一分支，故只能作补充。
+
+**OS 进程托管与家庭版兼容规范（Windows 原生 SCM 首选 / POSIX systemd 对等，严禁第三方包装器）**：
+- **零第三方包装器**：**M1 首期（Windows，兼容家庭版）**采用 **Windows 原生 SCM + 平台内置 `ctypes` 服务宿主（`qp_cli.winsvc`，直连 `advapi32.dll`）+ PSF 签名基础 `python.exe -I -S` + bootstrap**（禁用系统 `site`，与 `01` §6.3 唯一启动规范一致；POSIX 对等为 **systemd**）；**严禁引入第三方服务包装器或外部守护二进制**，并通过基础 `python.exe -I -S` 直启规避 venv 重定向器导致的 `1053/1063` 启动超时及 PID 核对错位；
+- **托管边界与身份**：SCM/systemd **仅托管平台侧顶层常驻服务**——`qp-l2`、`qp-data`、`qp-monitor`（M2 增加独立 `qp-web`），各自以独立虚拟服务账户 `NT SERVICE\qp-<svc>-<group>` 运行（不依赖 `gpedit`/`secpol`/`lusrmgr`），秘钥通过经典 DPAPI 用户作用域在安装期以 `provision` 流程由服务自身身份封存；L0 `qmt-gateway` 独立于平台由其自身管理；**L3 策略子进程仅由 L2 经基础 `python.exe -I -S` 派生至 `Job Object（KILL_ON_JOB_CLOSE）+ 无网络能力 AppContainer` 托管**，禁止由 SCM/systemd 或 Web 并行拉起或重启；
+- **进程内防锁轮转日志与受限 crash sink（权威条款见 `01` §6.3）**：服务 stdout 定向 NUL，**stderr 定向至 `01` §6.3 指定的受限独立持久化 crash sink 句柄（`crash.log`，bootstrap 最早期即调用 `faulthandler.enable`，仅承载崩溃回溯、不承载业务日志）**；业务日志统一采用有界、脱敏、非 Actor 阻塞的进程内防锁轮转日志（如 `WinSafeRotatingFileHandler`：按日 + 50 MiB 轮转，遇文件共享锁冲突切分片绝不中断交易）+ Windows Event Log（`ReportEventW`）；磁盘/共享锁冲突与 WAL/游标 I/O 失效处理按 `01` §6.3 纳入 Home G4 实测；
+- **弱依赖、默认禁自动重启与故障门闭合**：
+  - 平台顶层服务间**不设强联动重启**（Windows 不配置 SCM `DependOnService`；POSIX 仅 `After=`/`Wants=` 禁 `Requires=`/`BindsTo=`），防止 `qp-data` 或 `qp-monitor` 重启连带重启 `qp-l2` 造成全平台 `ABORTED{L2_RESTART}`；
+  - **M1 首发 L2 采用保守启动策略（`DEMAND_START`）且默认关闭全部 SCM 自动故障重启**（含“重启电脑/运行程序”），崩溃后告警由人工核实并拉起至恢复屏障；
+  - 若后续启用可选重启序列，动作数组必须显式以 **`SC_ACTION_NONE`** 终止（避免 SCM 超出数组后无限重复最后一项 `RESTART`），同时配置 `fFailureActionsOnNonCrashFailures=FALSE`——L2 遇到锁冲突/DB 损坏/身份或游标错配/DPAPI 解密失败等 B5 致命错时主动上报 `SERVICE_STOPPED` + 专用服务退出码确保零重试，并将 B5 拒启与真实崩溃在 Home G4 分开实测；鉴于修改失败动作不能取消已进入延迟队列的重启，须在 G4 实测应急强杀与冷启动隔离，防止已排队延迟重启在应急强杀后复活；对 SCM 服务对象设置最小独立 ACL（`viewer`/`qp-web`/`qp-monitor` 均无服务管理权）；
+- **停止 `qp-l2` 服务硬门控（`shutdown_prepare` + 统一持久状态机 + 原票据入队复核 + 冷启动恢复）**：
+  - **唯一持久枚举与转移规则（全系列 `00`–`05` 统一）**：暂停种类为 `pauses.kind ∈ {MANUAL, SHUTDOWN, EMERGENCY}`、行状态为 `ACTIVE | RELEASED`；停机票据状态为 `stop_intents.state ∈ {ISSUED, CONSUMED, REJECTED, EXPIRED}`（强制绑定 `ticket_sha256` 与 `drain_ver`）；生命周期键为 `exec_meta.l2_lifecycle_state ∈ {RUNNING, DRAINED, STOPPING, STOPPED_CLEAN}` + `clean_shutdown ('0'|'1')` + `drain_ver`。
+  - **签发、撤销与超期转移**：停机准备唯一入口为 admin-only **`shutdown_prepare`**。执行时先落盘 `pauses(scope_type='GLOBAL', scope_key='GLOBAL', kind='SHUTDOWN', state='ACTIVE')`，完成第 2–3 步双扫收敛后，同事务递增 `exec_meta.drain_ver`、签发一次性 `stop_intents(stop_intent_id, boot_seq, scope_key='GLOBAL', drain_ver, ticket_sha256, state='ISSUED', expires_us)`、写 `exec_meta.l2_lifecycle_state='DRAINED'` 并向 SCM 开放 `SERVICE_ACCEPT_STOP`（收敛前绝不开放，从 SCM 机制拒绝裸停）。此后出现任何新 `BrokerFact`、换会话、并发 `resume` 或写管理操作，同事务递增 `drain_ver`、将当前 `ISSUED` 票据置 **`REJECTED`**（撤销作废）、置 `l2_lifecycle_state='RUNNING'` 并撤回 `SERVICE_ACCEPT_STOP`；到达 `now_us >= expires_us` 时将 `ISSUED` 票据置 **`EXPIRED`**、置 `l2_lifecycle_state='RUNNING'` 并撤回 `SERVICE_ACCEPT_STOP`；
+  - **入队 `STOP` 强制核对不可变原票据与 `DRAINED` 状态（严禁借用后来新资格，严禁 `RUNNING + ISSUED` 共存）**：SCM 回调收到 `STOP` 时**必须附带入队时刻的不可变原票据快照** `(stop_intent_id, boot_seq, scope_key, drain_ver, ticket_sha256, expires_us)` 投递进 Actor 串行队列。Actor 消费时必须逐项核对：① **当前 `exec_meta.l2_lifecycle_state == 'DRAINED'`（严禁在 `'RUNNING'` 下消费任何 `'ISSUED'` 票据）**；② `stop_intents(stop_intent_id).state == 'ISSUED'`；③ `(boot_seq, scope_key, drain_ver, ticket_sha256)` 与持久记录及当前 `exec_meta` 完全一致；④ 严格 `now_us < expires_us`；⑤ 当前无非终态委托或新异常。拒绝分支严格区分两类：
+    - **旧票据拒绝（原票据已失效或非当前票据）**：若原票据已 `REJECTED`/`EXPIRED`，或因期间已撤销并经新 `shutdown_prepare` 重签了另一张 `ISSUED` 票据而致 `stop_intent_id`/`drain_ver` 失配，**严禁借用新资格**；本次拒绝仅作用于该旧票据（若仍为 `ISSUED` 且超期置 `EXPIRED`，否则置 `REJECTED`），**绝不破坏当前已重签的新 `ISSUED` 票据与新 `DRAINED` 状态**，仅告警 `STOP_REJECTED`；
+    - **全局撤资格 / 退回 `RUNNING`**：凡因当前票据本身复核失败（如检出非终态单/新异常）或发生并发 `resume` / 新 `BrokerFact` / 换会话 / 写管理操作而需退回 `'RUNNING'` 并撤回 `SERVICE_ACCEPT_STOP`，**必须在同一 SQLite 事务内同步撤销当前有效的 `ISSUED` 票据（超期置 `'EXPIRED'`，其余置 `'REJECTED'`）并递增 `drain_ver`**，**绝不允许出现 `l2_lifecycle_state = 'RUNNING'` 与 `stop_intents(state='ISSUED')` 共存态**。
+    全部核对通过后，在同一 SQLite 事务内原子置 `stop_intents(state='CONSUMED', consumed_us=:now)`（满足 `consumed_us < expires_us`）与 `exec_meta.l2_lifecycle_state='STOPPING'`（锁定关闭态，永久拒绝并发 `resume`/`approve`/过期请求/新目标/写管理操作），随后上报 `SERVICE_STOP_PENDING`；待收尾关闭 DB 释锁前写 `exec_meta.(clean_shutdown='1', l2_lifecycle_state='STOPPED_CLEAN')`；
+  - **冷启动转移对照表（与 `02` §6.6 逐格一致，打开库后、开放任何新单前在单个启动事务内执行；三行均原子写入 `boot_seq += 1`、`drain_ver='0'`、`clean_shutdown='0'`、`l2_lifecycle_state='RUNNING'`）**：
+
+    | 上次退出场景（启动读库判定，全覆盖无漏项） | `exec_meta` 转移 | `stop_intents` 转移 | `pauses` 转移 | 恢复屏障与审计 |
+    |---|---|---|---|---|
+    | **正常停机**：`l2_lifecycle_state='STOPPED_CLEAN'` 且 `clean_shutdown='1'` | 原子写 `boot_seq += 1`、`drain_ver='0'`、`clean_shutdown='0'`、`l2_lifecycle_state='RUNNING'` | 历史旧 `boot_seq` 如有残留 `ISSUED` 一律置 `EXPIRED`（正常路径已 `CONSUMED`） | 保留全部既有 `state='ACTIVE'` 暂停（含 `SHUTDOWN`/`MANUAL`/`EMERGENCY`），不补记、不自动解除 | 按原有恢复规则（§6.1 DB/游标水位核验）决定是否进入恢复屏障；恢复通过后仍受 `ACTIVE` 暂停阻断新单 |
+    | **停机途中中断**：`l2_lifecycle_state='STOPPING'` 且 `clean_shutdown='0'` | 原子写 `boot_seq += 1`、`drain_ver='0'`、`clean_shutdown='0'`、`l2_lifecycle_state='RUNNING'` | 将历史旧 `boot_seq` 任何残留 `ISSUED` 置 `EXPIRED`（已 `CONSUMED` 保持终态） | 保留全部既有 `state='ACTIVE'` 暂停（含已有 `EMERGENCY`）；**若缺少 `ACTIVE` 全局 `SHUTDOWN` 暂停，则同事务补记一条 `pauses(GLOBAL, kind='SHUTDOWN', state='ACTIVE')`**（不再补 `EMERGENCY`） | **所有账户置入 `resync_barriers(scope_level='ACCOUNT', reason='startup', state='MANUAL_HOLD')` 恢复屏障并同事务写 `unclean_exit` 审计** |
+    | **其余所有组合**（覆盖 `clean_shutdown != '1'` 且 `RUNNING`/`DRAINED`，以及 `STOPPING/1`、`STOPPED_CLEAN/0` 等全部异常组合，不留无匹配行） | 原子写 `boot_seq += 1`、`drain_ver='0'`、`clean_shutdown='0'`、`l2_lifecycle_state='RUNNING'` | 将历史旧 `boot_seq` 全部残留 `ISSUED` 原子置 `EXPIRED` | 保留全部既有 `state='ACTIVE'` 暂停；**若缺少 `ACTIVE` 全局 `EMERGENCY` 暂停，则同事务补记一条 `pauses(GLOBAL, kind='EMERGENCY', state='ACTIVE', reason='unclean_exit')`** | **所有账户置入 `resync_barriers(scope_level='ACCOUNT', reason='startup', state='MANUAL_HOLD')` 恢复屏障并同事务写 `unclean_exit` 审计** |
+
+    **`RECOVERING` 完成或执行 `qp up` 均不得顺带解除任何 `ACTIVE` 暂停或关机待核验态**（解除 `kind='SHUTDOWN'` 暂停必须由 `admin` 按精确 `(pause_id, pause_ver)` 附强停核验 `admin_ops` 引用显式 `resume`；解除 `kind='EMERGENCY'` 暂停须核验异常退出与柜台状态后显式 `resume`）。`PRESHUTDOWN` 系统关机先落盘 `pauses(kind='SHUTDOWN')` 再有界尽力撤单；超时或整机不可用时由独立券商柜台应急路径兜底；
+  - **`deploy/windows/` 编排与 CLI 参数转换规范**：`deploy/windows/` 仅为调用 `qp up` / `qp down` / `qp status` / `qp logs` 的薄壳（`qp status` 与 `qp logs` 严格只读，不含启停或强停编排）。常规运维暂停严格按 `02` §6.6 写为 `qp admin pause --scope <GLOBAL|ACCOUNT|STRATEGY|BOOK> [--target <id>] [--cancel-open]`（`GLOBAL` 不带 `--target`、`BOOK` 用 `--target <strategy_id>:<book>`，缺失/多余/非法组合直接拒收；CLI 统一转换为持久层冒号规范键 `scope_key`: `GLOBAL` / `ACCOUNT:<acc>` / `STRATEGY:<id>` / `BOOK:<id>:<book>`）。仅 `qp down` 通过唯一指令 **`shutdown_prepare`** 触发以下 4 步强停闭环，待 L2 进入 `DRAINED` 并经 Actor 原票据复核锁定 `STOPPING` 后停止服务，并验证进程树退出与 `<exec_db>.lock` 释放（绝不删除/替换锁）：
+1. **停机准备与关新单**：`qp down` 以 `admin` 身份调用唯一停机准备指令 **`shutdown_prepare`**（同事务落盘 `pauses(scope_type='GLOBAL', scope_key='GLOBAL', kind='SHUTDOWN', state='ACTIVE')`；紧急情况同步在 Gateway 运维面执行账户/全局 `pause`）；
 2. **逐单撤回**：通过 P0 队列对 `qpx-<execution_group>` 全部已知非终态委托逐单发送带稳定 `cancel_key` 的撤单（不用 `cancel_all`）；
-3. **静默期双扫核验**：重复完整分页扫描 `scan_orders` + `scan_trades`，核实全部委托进入 `BROKER` 确认终态且无未齐成交明细/晚到成交；
-4. **验收红线**：未完成第 3 步前，绝不把进程退出、`REPLACED`、撤单 `ACK` 或 `is_terminal` 视作强停完成。
+3. **静默期双扫核验**：重复完整分页扫描 `scan_orders` + `scan_trades`，核实全部委托进入 `BROKER` 确认终态且无未齐成交明细/晚到成交；收敛后签发 `stop_intents(ISSUED)` 开放 `SERVICE_ACCEPT_STOP`；
+4. **验收红线**：未完成第 3 步前，绝不把进程退出、`REPLACED`、撤单 `ACK` 或 `is_terminal` 视作强停完成；若 L2 卡死确需强杀进程，须先执行独立的 Gateway 运维 `pause` 并转券商值守（并按已实测的应急隔离规程处理任何已排队延迟重启），进程退出仅代表“进程已停、交易状态待核验”。
+
+### 6.4 观测与可视化持久层边界（M1 vs M2）
+- **M1**：观测以 `qp-monitor`（以 `monitor` 角色 + `S3-freeze` 读取 `LedgerReadPort` 与白名单只读指标子集，不混用 `viewer`）/`qp-exec` 暴露只读指标（Prometheus + Grafana 只读看板）+ 本机 `qp admin`/`qp strat` CLI 为主，无浏览器写控制或通用 OS 进程管理；
+- **M2**：独立 `qp-web` 控制台（`qp web run`，独立 OS 服务账户 `NT SERVICE\qp-web-<group>` 与 `venv-web`，不安装 `qmt-gateway-sdk`）不与 L2/`qp-monitor` 共进程，**严禁直接打开 `exec.db`/WAL**；全部视图经 L2 管理端点 `AdminReadPort` 以 `viewer`（`S3-read`）/`operator`（`S3-web`）角色读取只读快照，慢消费者仅断开观测绝不反压 L2；开门类请求经 `admin_requests`（严格区分 `RESUME`、`BARRIER_CLOSE` 仅账户级与 `UNFREEZE` 仅单标的）交由主机 `S3-admin` CLI 两步批准（详述见 `03` §8、`05` §3.4）。

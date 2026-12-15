@@ -12,7 +12,7 @@
 1. 接收并校验 L3 策略提交的 `StrategyTarget`（含 `ExecProfile`）；
 2. 通过 `qp_exec.router.AccountRouter` 将 `(strategy_id, book)` 逻辑目标映射为各物理账户上的期望子持仓；
 3. 在每个物理账户的 `qp_exec.actor.AccountActor`（单写者）内串行完成**目标 → `OrderBiz` 解析、双层预占（`qp_exec.reserve`）、插件化 `ExecAlgo` 拆单（`qp_exec.algo`）、P0–P3 撤单调度与守恒分账（`qp_exec.ledger`）**；
-4. 仅通过 `qp_contracts.ports.BrokerPort` 与底层券商适配器交互，保持对未来非 QMT 券商透明。
+4. 仅通过 `qp_contracts.ports.broker.BrokerPort` 与底层券商适配器交互，保持对未来非 QMT 券商透明。
 
 ### 分期放行边界（M1 / M2 收敛决议）
 
@@ -284,3 +284,28 @@ Gateway 会话层 `priority` 通道（`northbound/limits.py`）保护不了 `cor
     - 数量超额（累计成交超出切片委托量）：拒绝溢出写入，超额部分记 `external_anomaly_audit(kind='OVER_ALLOC')` 并立即冻结账户（`FROZEN`）；
     - 费用超预算：统一执行 §6.1 的 `FEE_OVERFLOW` 止损规则（如实入账、冻结该 book 新开仓、待人工核销或追加预算）；
   - **共享子单撤单规则**：任一 book 断线、到期或撤回目标时，**不得改写飞行中分账**；唯一路径为「整单撤单 → 等终态并按真实成交守恒分账 → 对仍有效 book 重算差量发新单」。
+
+---
+
+## 8. `qp_exec.admin` 管理面隔离、L3 托管与受控操作边界
+
+依据 `01` §2 R7（`qp_exec.app → link | admin → router → actor`），L2 管理面仅作为本机受限控制与只读观测入口，严禁破坏 Actor 单写者与热路径零让出约束。
+
+### 8.1 只读快照与热路径零阻塞（M1/M2 共用）
+- **统一权威只读接口 `AdminReadPort`（7 组只读快照与按角色裁剪，对齐 `02` §6.6）**：在既有 `LedgerReadPort`（`account_gates`、`book_ledger`、`open_intents`）基础上，L2 管理端点统一通过 `AdminReadPort` 提供 7 组只读接口：① `runtime_info`（执行域、`boot_seq`/`l2_boot_id`、`l2_state`、`loop_lag_ms`、收件箱积压、`BrokerPort` 会话、`caps` 与停机状态）；② `strategy_sessions`（子进程 PID/OS 身份、代次、`conn_gen` 实时内存租约、心跳、`blocked[]` 与 `SWITCHING` 进度）；③ `barriers`（`resync_barriers` 含 `barrier_id`/`state_ver`、`stream_watermarks` 与 `replay_done_marks` 4 项 `trusted_origin` 谓词诊断）；④ `baselines`（`manual_baselines`、`ledger_opening_baselines`、未核销 `external_anomaly_audit`、`admin_ops` 审计尾部及 M2 `admin_requests`）；⑤ `ledger_detail`（子账本、预占、`UNALLOCATED`、跨账户方向锁）；⑥ `risk_and_queues`（四级暂停含 `pause_id`/`pause_ver`/`kind`、`FEE_OVERFLOW` 锁、book 执行策略、配额、P0–P3 撤单桶与未决撤单，**不含 `admin_requests`**）；⑦ `watch_events`（有界 LO 合并推送流）。所有响应严格按 `02` §6.6 裁剪表按角色裁剪：`monitor`（`S3-freeze`）仅读 `LedgerReadPort` 与白名单只读指标子集（不混用 `viewer`）；`viewer`（`S3-read`）只读脱敏视图；`operator`（`S3-web`，M2）与 `admin`（`S3-admin`）按权限读取并受白名单字段脱敏约束。
+- **热路径隔离与防反压铁律**：
+  - Actor 每次事务提交后发布不可变内存快照供管理面读取；重历史明细查询在独立 SQLite WAL 只读连接（`mode=ro` + `PRAGMA query_only=ON`，有界超时）中执行，**严禁在 Actor 热下单循环内执行全表查询**；
+  - `watch_events` 按主题采用有界队列与 LO 最新值合并；**慢消费者直接断开观测连接，严禁反压 Actor 或拖慢 P0/P1 撤单与恢复路径**；
+  - **严禁任何外部进程（含 `qp-monitor` 与 M2 `qp-web`）直接打开 `exec.db`/WAL 或 `seq_store`**。
+
+### 8.2 L3 策略子进程唯一托管、原生 SCM 停机门控与热切代
+- **L2 为 L3 唯一合法父进程**：M1 默认形态下，L3 策略子进程由 L2 托管——**Windows（M1 首期，兼容家庭版）**由 L2 直接以 **PSF 签名基础 `python.exe -I -S` + bootstrap**（显式禁用系统 `site`，对齐 `01` §6.3）派生至 **Job Object（`KILL_ON_JOB_CLOSE`）+ 无网络能力 `AppContainer`**（经一次性 Win32 `CreateNamedPipeW` 通信，规避 venv 重定向器导致的 `1053/1063` 及 `GetNamedPipeClientProcessId` PID 核对错位）；**POSIX 对等**为 socketpair + `pass_fds` + 独立策略 UID/`PrivateNetwork=yes`。顶层常驻服务由 **Windows 原生 SCM + 平台内置 `ctypes` 服务宿主（`qp_cli.winsvc`，直连 `advapi32.dll`）+ PSF 签名基础 `python.exe -I -S` + bootstrap**（POSIX 对等为 `systemd`）托管，**严禁引入第三方服务包装器或外部守护二进制，也严禁外部监督器或 Web UI 并行派生、杀死或重启 L3 子进程**。
+- **SCM 停机硬门控（`shutdown_prepare` + 原票据 Actor 二次复核）**：停机准备统一由 `admin` 调用唯一指令 `shutdown_prepare` 落盘 `pauses(kind='SHUTDOWN')` 与一次性 `stop_intents` 票据；L2 在完成 `04` §6.3 强停 4 步收敛并进入 `DRAINED` 状态前**不向 SCM 声明 `SERVICE_ACCEPT_STOP`**。SCM 回调入队 `STOP` 时必须附带不可变原票据快照，Actor 串行路径核对原票据与当前持久态 `(boot_seq, scope_key, drain_ver, stop_intent_id)` 完全一致且严格未超期（`now_us < expires_us`，**严禁借用后来的新资格**；期间有新成交/换会话/并发 `resume` 即撤销旧票据并拒绝 `STOP` 退回收敛），复核通过后同事务消费票据并持久化锁定 `STOPPING` 关闭态（禁止并发 `resume` 与过期请求），再进入 `STOP_PENDING`（详述见 `04` §6.3）。
+- **热切代（`deploy → switch`）串行收敛与 CAS 版本校验**：同一策略的代次切换由 L2 串行编排（`02` §7.5）：M2 经 `qp-admin/1`（含 `qp-web`）发起 `strat_switch` 时必须携带预期前置版本 **`(boot_seq, active_generation, book_ver)`**，由 Actor 在串行路径执行状态转移前做原子 CAS 比对，任一项不匹配即拒返 `E_STALE`（防双客户端并发切代或旧标签页陈旧写入，纳入 G4 对抗测试）。比对通过后依次执行：结束旧会话并关闭旧 `conn_gen` → 旧目标全转 `ABORTED{FENCED}` → 按策略发 P1 撤回全部挂单 → **等待全部挂单进入 `BROKER` 实证终态且迟到成交全部入账、无 `UNKNOWN`** → 同事务提交 `active_generation = G+1`、`book_versions.(last_target_id = 0, active_target_id = NULL, book_ver += 1)` → 派生新代次子进程提交 `FULL` 目标。收敛超时或出现 `UNKNOWN` 时保持 `SWITCHING` / 关门态并告警，**严禁跳过终态核验强行激活新代次**。
+
+### 8.3 受控关门与开门操作分级
+- **写操作强制先鉴权与 M1 审计落库**：M1 首个支持写操作的 Schema（`user_version = 1`）即强制存在 `04` §2.5 `admin_ops` 表；所有写操作重放必须**先通过双因子鉴权**，再以联合幂等键 `(principal, role, action, scope_key, op_id)` + `params_sha256` 查重（联合键之外的同 `op_id` 视为独立操作，绝不命中原 ACK 或跨身份重放）。
+- **关门类操作**（`pause`、`freeze`、`withdraw`、`shutdown_prepare`）：写前落盘并在同一事务写入 `admin_ops` 审计；暂停命令严格按 `02` §6.6 写作 `qp admin pause --scope <GLOBAL|ACCOUNT|STRATEGY|BOOK> [--target <id>] [--cancel-open]`（`GLOBAL` 不带 `--target`，`BOOK` 用 `--target <strategy_id>:<book>`，缺失/多余/非法组合直接拒收；CLI 解析为持久层冒号规范键 `scope_key`: `GLOBAL` / `ACCOUNT:<acc>` / `STRATEGY:<id>` / `BOOK:<id>:<book>`），若携带 `--cancel-open` 须走 P0/P1 逐单稳定 `cancel_key` 撤本身份挂单（**禁用 `cancel_all`**）。
+- **开门类操作彻底划分**：
+  - **`RESUME`（`resume`：仅解除精确版本暂停）**：只解除绑定精确 `(pause_id, pause_ver)` 的 `pauses` 记录，**绝不抬高账户水位、不写 `manual_baselines`，也不绕过未闭 `resync_barriers`、`UNKNOWN` 或 `FEE_OVERFLOW` 冻结**；解除 `kind='SHUTDOWN'` 暂停须附强停核验 `admin_ops` 引用；
+  - **`BARRIER_CLOSE`（仅账户级） / `UNFREEZE`（仅单标的）**：强制通过 `--barrier-id <id>` 绑定精确 `barrier_id` 与 `barrier_state_ver`（同范围多屏障严禁隐式任选），并附主机 CLI 本机受控导入的可信柜台证据（`--evidence <file>`，不经浏览器上传或 URL 抓取），通过 `04` §5.2 的 5 项原子重验并同事务写入 `manual_baselines`（仅账户级 `BARRIER_CLOSE` 更新账户水位，单标的 `UNFREEZE` 写 `covered_seq=NULL` 绝不抬账户水位）；M2 `qp-web`（`operator`）仅可提交限时单次 `open_request` 至 `admin_requests(PENDING_APPROVAL)`，须由主机 `S3-admin` CLI 两步批准且 Actor 同事务 CAS 核验 `boot_seq`、`pause_id/pause_ver` 或 `barrier_state_ver` 未变，绝不由浏览器单步开门。

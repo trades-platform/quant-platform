@@ -29,7 +29,7 @@
 | `BrokerId` | `^[a-z0-9_]{1,16}$` | BrokerPort 实例，如 `qmt_htsc`、`sim` |
 | `AccountId` | `^[a-z0-9_]{1,32}$` | 平台逻辑账户，与物理账户一一对应；默认与 Gateway 逻辑账户同名 |
 | `ClientKey` | `^[A-Za-z0-9_.:-]{1,64}$` | cid / cancel key，与 Gateway 的 `ClientKey` 相同 |
-| `Symbol` | `^\d{6}\.(SH|SZ)$` | A 股规范代码；`.BJ` 暂不支持 |
+| `Symbol` | `^\d{6}\.(SH\|SZ)$` | A 股规范代码；`.BJ` 暂不支持 |
 | `Generation` | int64，≥ 1 | 策略代次 |
 | `TargetId` | int64，≥ 1 | 在 `(strategy, book, generation)` 内严格递增 |
 | `TradingDay` | `^\d{8}$` | 交易日（按交易日历，而不是时区日期） |
@@ -395,9 +395,12 @@ class CancelRequest(Struct):
 | 组件 | 依赖的端口 |
 |---|---|
 | L2 | `BrokerPort`（同时**对外提供** `LedgerReadPort` 和 `ExecControlPort`，§6.6） |
-| qp-monitor | `MonitorEventPort`、`LedgerReadPort`，以及只含冻结权限的 `ExecControlPort` |
+| qp-monitor | `MonitorEventPort`、`LedgerReadPort`、`AdminReadPort` 的 `monitor` 白名单子集（§6.6），以及只含冻结权限的 `ExecControlPort` |
 | qp-data | `MarketDataSource`（可以有多个实例：`qmt_qpd` 由 `qp_broker_qmt` 提供，外部源如 `tickflow` 由 `qp_data.sources.*` 提供） |
 | 策略、L2 的 Router/定价 | `DataFeed`、`Clock`（L2 定价只使用 `DataFeed` 的交易参考部分，§6.8） |
+| qp-web（M2 可选包） | 不依赖任何 Port 对象；只通过 `qp_contracts.admin` 客户端访问 L2 管理端点：以 `viewer` 角色读取 `LedgerReadPort` + `AdminReadPort`，以 `operator` 角色执行关门类操作（§6.6）。**禁止**接触 `BrokerPort`、`MarketDataSource`、`MonitorEventPort` 和 `qp_contracts.link`（01 §2 R8） |
+
+`qp_contracts.ports` 按子模块组织（`ports.broker`、`ports.monitor`、`ports.control`、`ports.ledger`、`ports.data_source`、`ports.datafeed`），`ports/__init__.py` 不做聚合再导出（01 §1.2）。各 Port 所在的子模块见 §6.6“端口与模块路径”；引用时写全路径，例如 `qp_contracts.ports.broker.BrokerPort`。
 
 ### 6.1 公共类型：执行域、会话、流坐标、观测证据
 
@@ -576,7 +579,7 @@ class BrokerPort(Protocol):                       # 除 open/close 外，查询�
 - **标的级**冻结（`{account_id, symbol}`）在关闭时，只核对该标的的子账本、持仓和在途单，**绝不**提升账户级的 `verified_seq`。
 - 非流式屏障（monitor 冻结、`UNKNOWN`、人工）没有 `next_seq`，04 中对应的列为空。
 
-**人工关闭屏障**：自动恢复无法取得足够证据时，屏障保持 `MANUAL_HOLD`。只有 S3-admin 可以执行 `qp admin barrier close <account> --evidence <file>`，证据必须是券商终端或对账单导出的委托、成交、持仓、负债，并注明操作人和时间。L2 先导入证据，登记 UNALLOCATED/期初基线的调整，然后按**证据的覆盖范围**固化水位：
+**人工关闭屏障**：自动恢复无法取得足够证据时，屏障保持 `MANUAL_HOLD`。只有 S3-admin 可以执行 `qp admin barrier close --barrier-id <barrier_id> --evidence <file>`（必须给出精确的 `barrier_id`，范围以该屏障记录为准；只适用于账户级屏障，线协议为 §6.6 的 `barrier_close`）。标的级冻结用 `qp admin unfreeze --barrier-id <barrier_id> --evidence <file>`（线协议为 `unfreeze`），证据必须是券商终端或对账单导出的委托、成交、持仓、负债，并注明操作人和时间。L2 先导入证据，登记 UNALLOCATED/期初基线的调整，然后按**证据的覆盖范围**固化水位：
 - 证据带有截取时刻 `T_e`。L2 记录导入开始时该账户已入账的位置 `p_e`，并要求 `T_e` 之后到达的输入全部已经入账，并与证据核对一致；否则拒绝关闭。
 - 证据与水位的映射必须持久化（04 中对应的证据记录表）：`(barrier_id, baseline_id, scope = 账户 | 账户 + 标的, evidence_sha256, T_e, p_e, operator, imported_us)`。其中 `p_e` 就是人工证据的 `evidence_covered_seq`。
 - 账户级关闭：新的 `verified_seq = MAX(原值, p_e)`，`verified_by = BASELINE`，并记录 `baseline_id`（指向证据）。它表示 `p_e` 之前的区间由人工证据覆盖，而不是逐事件证明；之后如果再收到序号 ≤ `p_e` 的事件，只与基线做一致性核对，**不再改账**，不一致就告警并重新进入屏障。
@@ -651,13 +654,225 @@ class ExecControlPort(Protocol):     # 由 L2 实现；qp-monitor 只拿到 free
     async def freeze(self, scope: FreezeScope, reason: FreezeReason, evidence: Evidence) -> FreezeAck: ...
 # FreezeScope  = {account_id} 或 {account_id, symbol}
 # FreezeReason = EXTERNAL_DIFF | FORCED_LIQUIDATION | SELLABLE_ENCROACHED | UNEXPLAINED_DEBT | WATCHDOG
+
+class AdminReadPort(Protocol):       # L2 经管理端点提供的只读快照，共 7 组；本节是权威规范，03 §8.1、05 §3 引用同名的 7 组
+    async def runtime_info(self) -> RuntimeInfoView: ...
+        # 执行域、boot_seq、l2_boot_id、l2_state、loop_lag_ms、收件箱积压、各执行域的 SessionFact/ReadinessFact、caps、停机状态
+    async def strategy_sessions(self, *, strategy_id: StrategyId | None = None) -> list[StrategySessionView]: ...
+        # 代次与 active_generation、子进程 {pid, os_identity, state, exit_code?}、conn_gen 内存租约、心跳、blocked[]、SWITCHING 进度
+    async def barriers(self, *, account_id: AccountId | None = None, include_closed: bool = False, limit: int = 50) -> BarriersView: ...
+        # resync_barriers（含 barrier_id、state_ver）、stream_watermarks、replay_done_marks 与 4 项 trusted_origin 谓词诊断
+    async def baselines(self, *, account_id: AccountId | None = None, trading_day: TradingDay | None = None) -> BaselinesView: ...
+        # manual_baselines、ledger_opening_baselines、未核销的 external_anomaly_audit、admin_ops 审计尾部、（M2）admin_requests
+    async def ledger_detail(self, *, account_id: AccountId, strategy_id: StrategyId | None = None, book: BookId | None = None) -> LedgerDetailView: ...
+        # 子账本的现金/持仓/两融合约、UNALLOCATED、预占、跨账户互锁
+    async def risk_and_queues(self, *, account_id: AccountId | None = None, strategy_id: StrategyId | None = None) -> RiskQueuesView: ...
+        # 四级暂停（含 pause_id、pause_ver、kind）、FEE_OVERFLOW 锁、book 执行策略、配额、P0–P3 撤单队列与令牌桶
+    def watch_events(self, *, topics: Sequence[AdminTopic]) -> AsyncIterator[AdminEvent]: ...
+# AdminTopic = gate_changed | barrier_updated | unknown_detected | strategy_lease_changed | switch_progress | anomaly_logged
+# 只读快照来自 Actor 每次提交后发布的不可变内存快照，或 L2 侧只读 WAL 连接（mode=ro + PRAGMA query_only=ON，专用线程，有界超时）；
+# 绝不在 Actor 的零让出发单段（§6.4）内执行查询。早期稿中的 ExecStatusPort 已并入本端口，不再使用该名称：
+#   runtime_info → runtime_info；strategies → strategy_sessions；controls → barriers + risk_and_queues；admin_audit → baselines
 ```
 
-**管理端点的访问控制**（解决“独立用户的 qp-monitor 连不上 L2 私有 socket”的问题）：
-- POSIX：`unix:///run/qp/<execution_group>/admin.sock`，属主 `qp-exec`，属组 `qp-ops`，权限 **0660**；父目录 0750，同样属组 `qp-ops`。qp-monitor 的服务用户和运维人员加入 `qp-ops` 组。
-- L2 在每个连接上用 `SO_PEERCRED` 取得对端 uid，按配置的白名单映射到角色：`monitor`（只允许 `LedgerReadPort` + `freeze`）、`admin`（全部管理操作）。另外，每个角色还要出示各自的令牌（S3-freeze / S3-admin，01 §6）——**uid 和令牌两项都必须匹配**。不在白名单内的 uid 直接断开。
-- Windows：**只能**用 Win32 `CreateNamedPipeW` 创建命名管道（与 §7.2 的 `npipe` 方式相同）。DACL 由 SDDL 生成，只含 L2 服务账户、monitor 服务账户和运维组的 SID；拒绝远程客户端；L2 用 `GetNamedPipeClientProcessId` 取得对端进程，映射到服务账户和角色，同样要求令牌。管理端点**不提供 TCP 备选**。
-- 跨机的监控和管理属于 M3，届时单独设计（mTLS + 令牌）；M1/M2 的管理端点只在本机提供。
+**端口与模块路径**：
+- `qp_contracts.ports.broker`：`BrokerPort`、`BrokerCaps`、`BrokerEventSink` 与事实类型；
+- `qp_contracts.ports.monitor`：`MonitorEventPort`；
+- `qp_contracts.ports.control`：`ExecControlPort`；
+- `qp_contracts.ports.ledger`：`LedgerReadPort`、`AdminReadPort`；
+- `qp_contracts.ports.data_source`：`MarketDataSource`；
+- `qp_contracts.ports.datafeed`：`DataFeed`、`Clock`。
+
+`qp-admin/1` 的帧、视图与 sans-IO 客户端位于 `qp_contracts.admin`。引用时一律写出子模块，例如 `qp_contracts.ports.broker.BrokerPort`；`ports/__init__.py` 不做聚合再导出（01 §1.2）。
+
+**按角色裁剪的读权限**（✔ 为完整字段；“摘要”只含状态、计数、时长和版本号，去掉 `evidence_json`、证据路径、`operator_claim` 和规范化参数原文；任何角色都看不到令牌或证据原文）：
+
+| 方法 / 主题 | `viewer` | `monitor` | `operator`（M2） | `admin` |
+|---|:-:|:-:|:-:|:-:|
+| `LedgerReadPort.*` | ✔ | ✔ | ✔ | ✔ |
+| `runtime_info` | ✔ | 摘要（指标白名单：`l2_state`、`loop_lag_ms`、积压、会话/就绪、停机状态） | ✔ | ✔ |
+| `strategy_sessions` | ✔ | ✘ | ✔ | ✔ |
+| `barriers` | 摘要 | 摘要 | 摘要 | ✔ |
+| `baselines`（不含 `admin_requests` 的部分） | 摘要 | 摘要（仅未核销异常） | 摘要 | ✔ |
+| `baselines.admin_requests`（M2，审批请求只在这里暴露） | 摘要 | ✘ | 摘要（仅本主体提交的请求） | ✔ |
+| `ledger_detail` | ✔ | ✘ | ✔ | ✔ |
+| `risk_and_queues`（不含任何审批请求详情） | ✔ | 摘要 | ✔ | ✔ |
+| `watch_events` | 全部主题 | `gate_changed`、`barrier_updated`、`unknown_detected`、`anomaly_logged` | 全部主题 | 全部主题 |
+
+qp-monitor 以 `monitor` 角色读取上表中明确列出的白名单指标，**不**借用 `viewer` 角色。M2 的 `admin_requests` **只**通过 `AdminReadPort.baselines` 暴露；`risk_and_queues` 不得包含审批请求，避免借道绕过上表的裁剪。
+
+**管理端点的访问控制**（解决“独立服务身份的 qp-monitor/qp-web 连不上 L2 私有端点”的问题）。本节对 **L2 管理端点**（端点标识 `exec/<group>`）和 **qp-data 管理端点**（端点标识 `data/<group>`，05）都适用，但两个端点的凭据完全独立，见下文“密钥派生”：
+- **Windows（M1 首期）**：**只能**用 Win32 `CreateNamedPipeW` 创建命名管道（与 §7.2 的 `npipe` 方式相同），管理端点**不提供 TCP 备选**。
+  - **建管**：`FILE_FLAG_OVERLAPPED` + `FILE_FLAG_FIRST_PIPE_INSTANCE`；名字已被占用就拒绝启动（B5）；拒绝远程客户端；限制实例数。
+  - **DACL**：由 SDDL 生成。只有服务端自身的服务 SID（`NT SERVICE\qp-l2-<group>`，或 qp-data 管道的 `NT SERVICE\qp-data-<group>`）持有 `FILE_CREATE_PIPE_INSTANCE`。客户端主体只授予 `FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE`，**不得**授予 `GENERIC_WRITE`/`FILE_GENERIC_WRITE`，因为二者包含 `FILE_APPEND_DATA`，对管道而言就是 `FILE_CREATE_PIPE_INSTANCE`，持有它就能抢建伪实例。
+  - **客户端打开方式**：`CreateFileW` 带 `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`（服务端只能识别客户端身份，不能以客户端身份行事）；句柄不可继承。
+  - **服务端核对客户端：以连接自身的 OS 令牌为准**。Win32 的 `ImpersonateNamedPipeClient` 绑定的是**最后一条从管道读到的消息**的安全上下文，所以顺序必须是：
+    1. 先**有界读取首帧**（即 `hello`，大小上限按帧规则）。此时只做解码，**不信任、不执行**其中任何声明；
+    2. 立即调用 `ImpersonateNamedPipeClient` → `OpenThreadToken(TOKEN_QUERY)`，取得并核验**这条连接**的实际客户端令牌（用户 SID、组 SID、完整性级别）；
+    3. 立即 `RevertToSelf()`，回到服务自身的身份。
+
+    之后才用令牌得到的 `principal` 去核对 `hello` 中的 `endpoint_id` 和 `role_req`。取不到令牌或模拟失败，就直接断开。`GetNamedPipeClientProcessId` 与进程创建时间只作为**辅助补强**（例如记录审计、发现明显不一致时断开），不能单独作为身份依据。
+  - **客户端核对服务端（反向验证）**：`GetNamedPipeServerProcessId` → `OpenProcess` → `OpenProcessToken`，核对服务端令牌 SID 等于该端点预期的服务 SID，并核对 `ProcessIdToSessionId == 0`；同时校验握手中的 `server_mac`。任一项不符，客户端在发出任何令牌派生值之前就断开。
+- **POSIX（跨平台兼容）**：`unix:///run/qp/<execution_group>/admin.sock`，属主 `qp-exec`，属组 `qp-ops`，权限 **0660**；父目录 0750，同样属组 `qp-ops`。qp-monitor 的服务用户和运维人员加入 `qp-ops` 组。服务端用 `SO_PEERCRED` 取得**这条连接**的对端凭据；客户端同样用 `SO_PEERCRED` 核对服务端 uid 等于 `qp-exec`（qp-data 端点为 `qp-data`）。
+- **句柄转交与连接绑定**：已经通过认证的连接句柄或 fd 仍然可能被转交给另一个进程（Windows `DuplicateHandle`，POSIX `SCM_RIGHTS`），连接令牌在这种情况下仍然显示原主体。所以：
+  - 握手之后，**每个请求**（写请求是强制要求，读请求也执行）都必须带**连接绑定的请求认证**：`req_mac = HMAC(K_sess, "qp-admin/1|req" ‖ req_seq ‖ op_id ‖ action ‖ scope_key ‖ params_sha256)`。
+    - `K_sess` 由**双方各自在内存中**派生并持有（见下文“密钥派生”），从不落盘，也不出现在任何帧里。
+    - **服务端从规范化载荷重新计算 `params_sha256`**，用自己算出的值去校验 `req_mac` 和查幂等，**不信任**客户端随帧传来的摘要。
+  - `req_seq` 在每条连接上从 1 严格递增；重复、跳号或倒退都视为重放，直接断开。
+  - **防护范围**：`req_mac` 防止拿到转交句柄的进程**伪造新的请求**（尤其是写请求）。只拿到句柄、但没有 `K_sess` 的进程无法构造有效请求，服务端一旦收到无效的 `req_mac`，就**立即断开整条连接**，连同订阅推送一起切断。
+  - **精确的隔离边界**（05 的 qp-data 管理管道与 DataFeed 管道采用同一口径）。本协议**保证**以下三点：
+    1. `req_mac` 防止拿到转交句柄的进程**伪造新的请求**（尤其是写请求）；
+    2. **句柄不可继承**：客户端句柄 `bInheritHandle=FALSE`，持有管道期间派生子进程时用 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 排除该句柄。这只能防止**被动继承**，不能防止其他进程**主动**用 `DuplicateHandle` 取走句柄；
+    3. **无效即断开**：收到无效的 `req_mac`、`req_seq` 异常或任何协议异常时，立即断开整条连接（连同订阅推送）。
+
+    本协议**不承诺**：句柄已被其他进程**主动**转交（对客户端进程持有 `PROCESS_DUP_HANDLE` 并执行 `DuplicateHandle`）之后，服务端已经授权发出的推送（`watch_events`）和在途响应的**机密性**。说明：`PROCESS_DUP_HANDLE` 并不等同于读取进程内存所需的 `PROCESS_VM_READ`，所以这里不把“能转交句柄”当作“本来就能读内存”来豁免。这一残余风险由两点控制：客户端运行在只有本人和管理员能访问的进程中（不向其他主体授予 `PROCESS_DUP_HANDLE`）；推送内容按角色裁剪，不含令牌和证据原文。M1/M2 都不做帧级加密；如果将来需要对转交后的推送保密，须在 M3 引入帧级加密或等效机制。
+  - 握手前就被转交的句柄，因为没有令牌无法完成 `client_mac`，同样被拒绝。
+- **身份 → 允许的角色集**：每个连接只声明一个角色，`role_req` 必须属于该身份在**该端点**上的允许集合，并且要通过**该端点、该身份、该角色**的令牌校验。
+
+| OS 身份（principal） | L2 端点 `exec/<group>` 允许的角色集 | qp-data 端点 `data/<group>` 允许的角色集 | 令牌（按端点 × 主体 × 角色分别签发，互不相同） |
+|---|---|---|---|
+| `NT SERVICE\qp-monitor-<group>` | {`monitor`} | ∅（qp-monitor **不访问** `data/<group>` 管理管道；数据源健康只经 `DataFeed.on_status` 与既有的只读观测链获取） | `S3-freeze@qp-monitor#exec` |
+| `NT SERVICE\qp-web-<group>`（M2） | {`viewer`, `operator`} | {`viewer`} | `S3-read@qp-web#exec`、`S3-web@qp-web#exec`、`S3-read@qp-web#data` |
+| `qp-ops` 组成员（运维个人标准用户） | {`viewer`, `admin`} | {`viewer`, `admin`} | 每人分别持有 `S3-read@<user>#exec`、`S3-admin@<user>#exec`、`S3-read@<user>#data`、`S3-admin@<user>#data` |
+| 可选的 `qp-viewers` 组成员 | {`viewer`} | {`viewer`} | `S3-read@<user>#exec`、`S3-read@<user>#data` |
+| 其他身份（含 `qmt-desk`、对方端点的服务 SID、任何 AppContainer） | ∅ | ∅ | 直接断开 |
+
+  - 拒绝：跨端点、跨主体或跨角色的凭据，客户端自报身份，默认 admin，以及校验失败后回退到较低角色。**两个端点之间不得共享或复制 `K` 或 S3-admin 令牌**。
+  - POSIX 的属组和 Windows 的 DACL 只是“能不能打开端点”的通行权，不能代替逐连接的角色校验。
+
+**角色与操作**（原则：**Web 能自主关门，不能自主开门**；下表针对 L2 端点。qp-data 端点的 `admin` 只能执行本机手动切源一类的数据面操作，05）：
+
+| 角色 | 典型持有者 | 允许 |
+|---|---|---|
+| `viewer` | `qp admin status`、只读运维账号；M2 的 qp-web 只读连接 | 按上表裁剪的 `LedgerReadPort` + `AdminReadPort`；没有任何写或冻结权限 |
+| `monitor` | qp-monitor | 按上表裁剪的白名单读取 + `freeze` |
+| `operator`（M2） | qp-web | viewer 的全部读权限，加上：<br>**关门类**：`freeze`；`pause`；`withdraw{strategy, book}`；`terminate`/`restart` 策略宿主（由 L2 执行）；<br>**切换代次**：`strat_switch` 只能切到**已由 admin `deploy` 登记**的代次，并且必须带预期版本（见下文）；<br>**开门请求**：`open_request`（见下文），**不改变任何门** |
+| `admin` | 本机 `qp admin`/`qp strat`/`qp down` CLI（运维人员） | 全部操作：`deploy`、`strat_switch`、`resume`、`barrier_close`、`unfreeze`、`approve`，以及**只有 admin 能调用**的 `shutdown_prepare`。`barrier_close`/`unfreeze` 的证据只能由 CLI 在本机受控导入（`--evidence <file>`），不经浏览器上传，也不按 URL 抓取 |
+
+- **CLI 语法与持久化范围键**（CLI 写法与 04 的规范化存储不同，由 CLI 按下面的规则转换；各标识符的字符集都不含 `:`，见 §2.1，所以转换没有歧义）：
+  - 暂停：`qp admin pause --scope <GLOBAL|ACCOUNT|STRATEGY|BOOK> [--target <id>] [--cancel-open]`，对应线协议 `pause{scope_key, cancel_open}`。`scope_key` 的规则：
+    - `GLOBAL`：不带 `--target`，`scope_key = GLOBAL`；
+    - `ACCOUNT`：`--target <account_id>`，`scope_key = ACCOUNT:<account_id>`；
+    - `STRATEGY`：`--target <strategy_id>`，`scope_key = STRATEGY:<strategy_id>`；
+    - `BOOK`：`--target <strategy_id>:<book>`，`scope_key = BOOK:<strategy_id>:<book>`。
+
+    标的级的 `SYMBOL:<account_id>:<symbol>` 只用于冻结，不用于暂停。`--target` 缺失、多余或格式不合法时，直接拒绝。
+  - 每条暂停都持久化在 04 的 `pauses(pause_id, scope_type, scope_key, kind, pause_ver, state)` 中：`kind ∈ {MANUAL, SHUTDOWN, EMERGENCY}`，`state ∈ {ACTIVE, RELEASED}`，`pause_ver` 在每次更新或解除时单调递增。`pause` 命令写入的是 `MANUAL`。
+  - **计划停机只用 `shutdown_prepare`**：它只有 admin 能调用，**不能**用普通的 `pause` 代替（见下文“停机控制”）。
+  - 人工关闭屏障统一为 `qp admin barrier close --barrier-id <barrier_id> --evidence <file>`，标的级解冻为 `qp admin unfreeze --barrier-id <barrier_id> --evidence <file>`。**必须**给出精确的 `barrier_id`；同一范围下有多个屏障时，不得隐式任选一个。
+- **开门类操作分三种，语义互不相同**（请求种类与 04 `admin_requests.kind` 一致）：
+  - **`RESUME` — `resume{pause_id, pause_ver}`：只解除暂停**。
+    - 只解除这一条**精确版本**的暂停；`pause_ver` 与当前值做比较并交换（CAS），不符就返回 `E_STALE`。
+    - **不**改变任何屏障、冻结、`UNKNOWN`、`FEE_OVERFLOW` 锁和 `verified_seq`，也**不**写 `manual_baselines`。返回值列出解除后仍然阻断发单的门。
+    - M2 的审批证据：批准人身份 + 解除理由（文本；附件只记摘要），**不需要也不得**写入柜台基线。
+    - 解除 `kind=SHUTDOWN` 的暂停时，必须附上停机核验记录，即那次强停双扫结论对应的 `admin_ops` 引用。
+  - **`BARRIER_CLOSE` — `barrier_close{barrier_id, barrier_state_ver}`：人工关闭账户级屏障**（包括账户级的 `monitor_freeze`）。
+    - **只适用于账户级屏障**：精确的 `barrier_id`；`barrier_state_ver` 与当前值 CAS；附可信柜台证据（CLI 本机导入）。
+    - 按 §6.3 的人工关闭规则执行：`T_e`/`p_e`、5 项重验、证据映射持久化。写入的 `manual_baselines` 必须引用**同一个** `barrier_id`。
+    - 按规则固化该账户的 `verified_seq`。
+  - **`UNFREEZE` — `unfreeze{barrier_id, barrier_state_ver}`：解除标的级冻结**。
+    - **只适用于 `{account_id, symbol}` 级冻结**：精确的 `barrier_id`；`barrier_state_ver` CAS；附该标的的柜台证据。
+    - 只登记该标的的基线，**不改变**账户的 `verified_seq`、`verified_by` 和 `baseline_id`，也不解除任何账户级屏障。
+- **屏障版本 `state_ver`**：`resync_barriers.state_ver` 在创建时为 1；屏障的状态、原因、范围或附带证据**每发生一次变化**（包括重复冻结、退回扫描起点、进入 `MANUAL_HOLD`、导入证据），`state_ver` 就加一。所有开门审批和人工重验都按 `barrier_state_ver` 做 CAS，版本不等就拒绝。
+- **两步审批（M2）**：
+  1. `operator` 提交 `open_request{request_id, kind: RESUME | BARRIER_CLOSE | UNFREEZE, target, expected, reason, ttl_s}`：
+     - `target`：`RESUME` 为 `{pause_id}`；`BARRIER_CLOSE`/`UNFREEZE` 为 `{barrier_id}`。
+     - `expected`：`{boot_seq, pause_ver}` 或 `{boot_seq, barrier_state_ver}`。
+     - 请求**限时**：由服务端计算 `expires_us = created_us + ttl_s * 1_000_000`（所有时间戳都以微秒为单位），`ttl_s` 默认 900（即 15 分钟），上限可配置；客户端传来的 `expires_us` 一律忽略。
+  2. `admin` 在本机执行 `qp admin approve <request_id> [--evidence <file>]`，**只能批准一次**。
+  3. Actor 在**同一事务**内校验：
+     - 请求仍为 `PENDING_APPROVAL`，且决定时刻**严格早于**期限：`decided_us < expires_us`。一旦 `decided_us >= expires_us`，请求一律置为 `EXPIRED`，不再做后面的校验；
+     - 当前 `boot_seq` 与 `expected` 相同；
+     - 目标仍然存在，并且 `pause_ver`/`barrier_state_ver` CAS 通过；
+     - `BARRIER_CLOSE`/`UNFREEZE` 生成的基线引用的正是请求中的 `barrier_id`，并且基线的**标的也一致**：`UNFREEZE` 要求 `manual_baselines.symbol` 等于该屏障的 `symbol`；`BARRIER_CLOSE` 要求基线的 `symbol` 为空（账户级）。04 已通过 `symbol_key`（`COALESCE(symbol, '')` 的生成列）把标的归一键纳入复合唯一键和复合外键，SQL 层面就能拒绝同一屏障下不同标的的基线；Actor 仍在同一事务中核验标的一致性，作为纵深防御。
+
+     全部通过后，才执行上面对应的开门语义。
+  4. **终态**（与 04 一致），等号边界只有一种归属：
+     - `APPROVED`：只有 `decided_us < expires_us` 且全部校验通过时才能写入。
+     - `EXPIRED`：凡是 `decided_us >= expires_us`（包括恰好等于期限），一律写成 `EXPIRED`，不再写 `REJECTED{EXPIRED}`。
+     - `REJECTED`：**只用于未超期**的失败，`reason ∈ {BOOT_CHANGED, STALE_TARGET, EVIDENCE_INVALID, RECHECK_FAILED}`，例如 CAS 失配。
+
+     **审计映射**：批准操作本身是一条 `admin_ops` 记录（`action=approve`，带客户端的 `op_id`）。它的 `audit_id` 在同一事务中写入 `admin_requests.approved_audit_id`；该列唯一，保证每个请求只被批准一次，也保证一条批准记录只能对应一个请求。任何终态都不可逆，要重新提交新请求；重复批准返回 `E_ALREADY_DECIDED`。批准本身不能替代证据和重验。
+  5. **最小 SQL 约束**（由 04 落表）：
+     - `RESUME` 要求 `pause_id`、`pause_ver` 非空；`BARRIER_CLOSE`/`UNFREEZE` 要求 `barrier_id`、`barrier_state_ver` 非空；
+     - `APPROVED` 要求 `approved_by`、`approved_audit_id`（指向批准那条 `admin_ops.audit_id`）、`decided_us` 非空，且 `decided_us < expires_us`；`BARRIER_CLOSE`/`UNFREEZE` 被批准时还要求 `baseline_id` 非空，且该基线的 `barrier_id` 等于请求中的 `barrier_id`（跨表检查由 Actor 在同一事务中执行，并配负例测试）。
+- **切换代次的预期版本前置条件**：`strat_switch{strategy_id, target_generation, expected_boot_seq, expected_active_generation, expected_book_ver}`，M2 的 `operator` 和 CLI 的 `admin` 都必须带这些字段（CLI 先读当前值再填入，并让运维确认）。Actor 在开始 §7.5 第 1 步的状态转移**之前**串行比较这三个值，任一不符就返回 `E_CONFLICT`，不改变任何状态。这样可以挡住“另一操作者刚刚切过代”或者“旧标签页”发出的陈旧切换。
+- **停机控制：`shutdown_prepare` 与 SCM STOP 的原票据复核**（01 §6.3；持久化合同与 04 的 M1 DDL 逐字一致，是唯一的一套停机状态机）：
+  - **持久状态**（04 §2.2，`user_version = 1`）：
+    - `pauses(pause_id, scope_type, scope_key, kind, pause_ver, state)`：`kind ∈ {MANUAL, SHUTDOWN, EMERGENCY}`，`state ∈ {ACTIVE, RELEASED}`。`MANUAL` 由 `pause` 写入；`SHUTDOWN` 由 `shutdown_prepare` 和 `PRESHUTDOWN` 写入；`EMERGENCY` 由应急隔离流程写入（01 §6.3）。
+    - `stop_intents(stop_intent_id, boot_seq, scope_key, drain_ver, ticket_sha256, state, expires_us, issued_us, consumed_us)`：`state ∈ {ISSUED, CONSUMED, REJECTED, EXPIRED}`；`ticket_sha256 = SHA-256(stop_intent_id ‖ boot_seq ‖ scope_key ‖ drain_ver ‖ expires_us)`。同一 `(boot_seq, scope_key)` 最多只有一条 `ISSUED`。
+    - `exec_meta` 中的三个键：
+      - `l2_lifecycle_state ∈ {RUNNING, DRAINED, STOPPING, STOPPED_CLEAN}`；
+      - `clean_shutdown ∈ {'0','1'}`；
+      - `drain_ver`：当前 `boot_seq` 内单调递增，启动时归零。
+  - **准备阶段**：`qp down` 以 `admin` 身份调用 `shutdown_prepare{op_id}`，L2 依次执行：
+    1. 持久化 `pauses(scope_type=GLOBAL, scope_key=GLOBAL, kind=SHUTDOWN, state=ACTIVE)`；
+    2. 执行强停编排（逐单 P0 撤单 → 静默期双扫确认 BROKER 终态）；
+    3. 收敛后，在**同一事务**中递增 `exec_meta.drain_ver`、插入一条 `stop_intents(state=ISSUED)`、置 `l2_lifecycle_state=DRAINED`；
+    4. 把**不可变的停机票据** `(stop_intent_id, boot_seq, scope_key, drain_ver, ticket_sha256, expires_us)` 原子发布给 SCM 控制处理器；
+    5. 向 SCM 开放 `SERVICE_ACCEPT_STOP`。
+  - **`ISSUED` 的三种去向**（都是终态，不可逆）。**不变量：`l2_lifecycle_state=RUNNING` 时不存在任何 `ISSUED` 票据**。凡是回到 `RUNNING` 的转移，都必须在同一事务中把当前所有 `ISSUED` 置为 `REJECTED`（到期的情况为 `EXPIRED`），并撤回 `SERVICE_ACCEPT_STOP`：
+    - **`REJECTED`（撤销）**：在 `DRAINED` 期间，只要收到任何新的 `BrokerFact`（含迟到成交）、会话或连接实例变化、并发 `resume`、新目标或新的写管理操作，L2 就在同一事务中递增 `drain_ver`，把当前 `ISSUED` 置为 `REJECTED`，并把 `l2_lifecycle_state` 置回 `RUNNING`。再次收敛需要重新执行 `shutdown_prepare`，生成**新的** `stop_intent_id`。
+    - **`EXPIRED`（到期）**：**达到**期限（`now_us >= expires_us`）仍未被消费的 `ISSUED`，在同一事务中置为 `EXPIRED`、`l2_lifecycle_state` 置回 `RUNNING`。
+    - **`CONSUMED`（消费）**：只能由下文通过复核的 STOP 置为 `CONSUMED`，并且只能从 `DRAINED` 状态消费。
+  - **SCM STOP 的处理**：SCM 控制处理器投递 STOP 时，必须**连同当时已经发布的那张停机票据的快照**一起投递，即 `ScmStop{ticket}`。没有票据就投递 `ticket = None`，必然被拒绝。处理器自己不做任何判断。
+  - **Actor 复核原票据**：Actor 消费 `ScmStop{ticket}` 时，逐项核对**这张原票据**与当前持久状态：
+    - 当前 `exec_meta.l2_lifecycle_state == 'DRAINED'`（`RUNNING` 状态下绝不消费任何 `ISSUED`）；
+    - `stop_intents(stop_intent_id).state == 'ISSUED'`；
+    - `boot_seq`、`scope_key`、`ticket_sha256` 与持久记录一致，且 `drain_ver == exec_meta.drain_ver`；
+    - **严格** `now_us < expires_us`（与 04 的 `consumed_us < expires_us` 一致；等号及以后只能走 `EXPIRED`）；
+    - 没有非终态意图或委托，也没有新的异常。
+
+    **严禁**改用投递之后才生成的新资格。复核失败时，按原票据当前所处的情况分别处理：
+    - **原票据就是当前的 `ISSUED`**（例如仍有非终态委托，或者刚好到期）：把这张原票据置为 `REJECTED`（到期则为 `EXPIRED`），回到 `RUNNING`，撤回 `SERVICE_ACCEPT_STOP`，告警 `STOP_REJECTED{reason}`，退回收敛流程。
+    - **原票据已不是当前的 `ISSUED`**（已经 `REJECTED`/`EXPIRED`，或者 `drain_ver` 失配；期间可能已经重新签发了新票据）：**只拒绝这一次 STOP 事件**，告警 `STOP_REJECTED{STALE_TICKET}`。**不得**改动新签发的 `ISSUED`，也不得改动当前的 `l2_lifecycle_state` 或 `SERVICE_ACCEPT_STOP`；新票据要由 `qp down` 再次发出 STOP 来消费。
+
+    全部通过后，在**同一事务**中置 `stop_intents.state=CONSUMED`（记录 `consumed_us`，满足 `consumed_us < expires_us`）和 `l2_lifecycle_state=STOPPING`。`STOPPING` 是关闭态，拒绝 `resume`、`approve`、过期请求、新目标和任何写管理操作。完成这一步之后，才报告 `SERVICE_STOP_PENDING`。所有连接和任务都关闭后、释放锁之前，最后一个事务写入 `clean_shutdown='1'`、`l2_lifecycle_state=STOPPED_CLEAN`。
+  - **冷启动恢复转移表**（与 04 §6.3 的“冷启动恢复与未清洁退出默认关门”是同一份规则，01 §6.3 也引用本表）：L2 每次启动，在拿到锁之后、开放任何新单之前，读取上一次的 `exec_meta.(clean_shutdown, l2_lifecycle_state)` 和 `pauses(state=ACTIVE)`，然后在**一个事务**中按下表处理：
+
+    | 上一次的情况 | 判定条件 | `pauses` | 旧 `boot_seq` 残留的 `ISSUED` | 恢复屏障与审计 | 写入的 `exec_meta` |
+    |---|---|---|---|---|---|
+    | 正常停机 | `l2_lifecycle_state=STOPPED_CLEAN` 且 `clean_shutdown='1'` | 保留全部既有 `ACTIVE` 暂停（`SHUTDOWN` 继续有效），不补记 | 置为 `EXPIRED`（正常情况下不应存在） | 按原有恢复规则（04）决定是否进入屏障 | 原子写入新 `boot_seq`、`drain_ver='0'`、`clean_shutdown='0'`、`l2_lifecycle_state=RUNNING` |
+    | 停机途中中断 | `l2_lifecycle_state=STOPPING` 且 `clean_shutdown='0'` | 保留全部既有 `ACTIVE` 暂停（含 `EMERGENCY`）；若**缺少** `ACTIVE` 的全局 `SHUTDOWN` 暂停，就补记一条全局 `SHUTDOWN` 暂停 | 置为 `EXPIRED`；已经 `CONSUMED` 的保持不变 | **所有账户**进入 `MANUAL_HOLD` 恢复屏障，并写审计事务 | 同上 |
+    | 其余所有组合（未清洁退出及一切异常组合） | 上面两行以外的全部组合，包括 `RUNNING`/`DRAINED` 且 `clean_shutdown != '1'`、`STOPPING` 且 `clean_shutdown='1'`、`STOPPED_CLEAN` 且 `clean_shutdown='0'` 等 | 保留全部既有 `ACTIVE` 暂停；若**缺少** `ACTIVE` 的全局 `EMERGENCY` 暂停，就补记一条全局 `EMERGENCY` 暂停（`reason=unclean_exit`），即使已有 `SHUTDOWN` 暂停也照样补记 | 置为 `EXPIRED` | **所有账户**进入 `MANUAL_HOLD` 恢复屏障，并写审计事务 | 同上 |
+
+    L2 **无法依赖已失效的进程补写关机态**，所以非正常停机默认冷启动关门。任何 `ACTIVE` 暂停（含 `MANUAL`）都会让对应范围保持关门。`SHUTDOWN`/`EMERGENCY` 暂停在 `RECOVERING` 完成或 `qp up` 之后**都不会**被顺带解除，只能由 `admin` 按精确的 `(pause_id, pause_ver)` 执行 `resume`；解除 `SHUTDOWN` 暂停时，还要附上强停核验的 `admin_ops` 引用。
+  - **系统关机**：`PRESHUTDOWN` 时先持久化 `kind=SHUTDOWN` 暂停，再尽力撤单。在超时预算内没有收敛，或者整机不可用，就告警并转独立柜台路径；下次启动按上面的冷启动规则处理。
+- **`qp-admin/1` 线协议**：
+  - **帧格式**：与 qp-link 相同，4 字节大端长度 + msgpack 信封 `{v:1, t, id?, ts_us, p}`，严格解码，单帧不超过 4 MiB。`schemas/qp_admin.schema.json` 与 `golden/admin/*` 纳入 G1 漂移检查（01 §5）。
+  - **握手（双向认证）**：
+    1. 客户端：`hello{client, endpoint_id, role_req, client_ver, client_nonce}`；
+    2. 服务端由连接令牌确定 `principal`，核对 `endpoint_id` 就是本端点，取出本端点 `(principal, role_req)` 的校验密钥 `K`，回复 `challenge{nonce, l2_boot_id, server_instance_id, server_mac}`；
+    3. 客户端先完成上文的服务端 OS 身份核对并校验 `server_mac`，然后回复 `auth{client_mac}`；
+    4. 服务端回复 `welcome{role, limits}`。之后的每个请求都带 `req_seq` 与 `req_mac`。
+
+    任一步失败都回复 `reject{code}` 并关闭连接。
+  - **密钥派生规则**（全部为 HMAC-SHA256；`‖` 表示每个字段编码为“2 字节大端长度 + UTF-8 或原始字节”后拼接；`principal` 是规范化的 SID 字符串或 POSIX uid；`endpoint_id` 为 `exec/<group>` 或 `data/<group>`；qp-data 端点的 `l2_boot_id` 字段填 qp-data 自己的启动标识）：
+    - `K = HMAC(token, "qp-admin/1|key" ‖ endpoint_id ‖ principal ‖ role)`；
+    - `server_mac = HMAC(K, "qp-admin/1|srv" ‖ endpoint_id ‖ client_nonce ‖ nonce ‖ l2_boot_id ‖ server_instance_id ‖ principal ‖ role)`；
+    - `client_mac = HMAC(K, "qp-admin/1|cli" ‖ endpoint_id ‖ nonce ‖ client_nonce ‖ l2_boot_id ‖ server_instance_id ‖ principal ‖ role)`；
+    - `K_sess = HMAC(K, "qp-admin/1|sess" ‖ endpoint_id ‖ nonce ‖ client_nonce ‖ server_instance_id)`，只存在于双方进程的内存中，从不落盘，也不出现在任何帧里；
+    - `req_mac` 见上文“句柄转交与连接绑定”；
+    - 令牌为 32 字节随机数。`golden/admin/hmac_v1.json` 给出两个端点各自的完整黄金向量（输入、`K`、`server_mac`、`client_mac`、`K_sess`、一个 `req_mac`），以及**跨端点拒绝**的负例：用 `exec` 端点的令牌或 `K` 访问 `data` 端点，反之亦然，都必须失败。
+  - **服务端保存的是本端点的 `K`，不是令牌**。`K` 对本协议而言是**等效凭据**，按 S3 同等级保护：
+    - L2 **只**读取 `secret://qp/exec/admin_hmac_k`（按 `<principal>/<role>` 分条目），只有 `NT SERVICE\qp-l2-<group>` 能解密；
+    - qp-data **只**读取它自己的 `secret://qp/data/admin_hmac_k`，只有 `NT SERVICE\qp-data-<group>` 能解密；
+    - 由于派生时绑定了 `endpoint_id`，`K_data ≠ K_exec`。两端分别签发令牌、分别投放（01 §6.2），**不得**共享或复制。
+    - **不得**用裸 `SHA-256(token)` 代替：那样服务端无法计算 HMAC 应答，协议也无法互操作。
+  - **幂等与审计（联合唯一键语义，与 04 一致）**：每个写操作都带客户端生成的 `op_id`。L2 在产生效果的**同一事务**中写入 `admin_ops`，字段包括：`principal`、`role`、`action`、`scope_key`、`op_id`、`params_sha256`、证据摘要、`operator_claim`、结果。唯一键是 `(principal, role, action, scope_key, op_id)`。处理顺序是**先完成握手鉴权和 `req_mac` 校验，再查幂等**：
+    - 联合键相同、`params_sha256` 也相同：返回原结果（原 ACK）。
+    - 联合键相同、`params_sha256` 不同：返回 `E_CONFLICT`，且**不透露**原记录内容。
+    - 联合键不同（例如另一个主体、角色、动作或范围使用了同一个 `op_id` 字符串）：视为**独立的新操作**，正常执行，**绝不**命中或返回别人的原 ACK。所以跨身份重放拿不到任何东西。
+    - `operator_claim` 是 Web 声明的终端用户，**只用于审计**，不参与授权。
+  - **Schema 版本**：`admin_ops`、`pauses`、`stop_intents` 和 `exec_meta` 的停机标记，从 M1 第一个支持写操作的 Schema（`PRAGMA user_version = 1`）起**强制存在**；M2 通过唯一一次迁移升到 `user_version = 2`，加入 `admin_requests`。L2 遇到版本不符的库就拒绝启动（B5）。
+  - **订阅推送**：`watch_events` 采用 LO 合并语义：每个主题只保留最新版本，并带版本号。每个连接的发送队列有上限，慢消费者直接断开，客户端重连后先拉一次完整快照。**绝不反压 Actor**，也不阻塞 P0/P1 撤单。
+  - **限流**：按角色限制连接数和请求速率；写操作在 L2 内串行处理。
+  - **M2 可选的 Web 专用管道**：可以为 qp-web 单独建一个管理管道或 socket，配独立 DACL，只接受 `viewer`/`operator`。这样即使 qp-web 被攻破，也触达不到 admin 端点。
+- **qp-web 的红线**（01 §6.4）：
+  - 不连接 Gateway 北向，不持有任何 S1 凭据、S3-admin、S3-freeze，不代理 L0 `qmt-gateway-web`；
+  - 不直接读取 L2 的 SQLite/WAL 或游标文件；
+  - 不托管 L3，也不控制 OS 服务（对 SCM 服务对象没有任何控制权，01 §6.3）。
+- 跨机的监控和管理属于 M3，届时单独设计：mTLS（证书承载角色上限，取代 OS 身份核对）+ 本节的挑战派生规则。M1/M2 的管理端点只在本机提供。
 
 **冻结的粒度与生命周期**：
 - `{account_id}` 冻结等价于开启一个账户级屏障，该账户的所有新单都被拒。
@@ -675,7 +890,7 @@ class ExecControlPort(Protocol):     # 由 L2 实现；qp-monitor 只拿到 free
    - 可卖量被侵占：以柜台口径为准。`available_qty` 已经扣除了柜台冻结（包括本身份已报的卖单），所以只能拿它与“本身份**尚未**被柜台冻结的卖出需求”比较——即处于 `PREPARED`/`DISPATCHING`/`UNKNOWN`、柜台还没有体现的那部分卖量。已报卖单和预占不得重复计入。
    - 无法解释的负债变化。
 2. monitor 调用 `ExecControlPort.freeze`。L2 的 AccountActor 在**同一事务**中关闭对应范围的交易门，并持久化原因和证据，然后才返回 `FreezeAck`。冻结会关闭新单门：禁止一切新单（包括减仓新单），P3 算法改价撤单也随之阻塞（它要求新单门 OPEN）。对本身份已知委托的撤单不受冻结本身影响，仍按 §6.3 的独立撤单栅栏执行：P0/P1 走 C1，只需已认证会话；P2 走 C2，在会话 LIVE 且账户就绪度仍为 `READY` 时照常放行；对已由 BROKER 实证为终态的订单，C3 只读查回仍可执行。
-3. **解冻只能由运维**（S3-admin）执行 `qp admin unfreeze`。前提是：先在**可信的柜台视图**（券商终端或对账单）上逐项核实委托、成交、持仓、负债，登记 UNALLOCATED 和期初基线，然后通过 L2 的对账屏障（§6.3 的人工关闭规则）。monitor **只能关门，不能开门**。
+3. **解冻只能由运维**（S3-admin）执行：账户级冻结用 `qp admin barrier close --barrier-id <barrier_id> --evidence <file>`，标的级冻结用 `qp admin unfreeze --barrier-id <barrier_id> --evidence <file>`（§6.6）。前提是：先在**可信的柜台视图**（券商终端或对账单）上逐项核实委托、成交、持仓、负债，登记 UNALLOCATED 和期初基线，然后通过 L2 的对账屏障（§6.3 的人工关闭规则）。monitor **只能关门，不能开门**。
 4. `qpx` 不能撤外部委托；外部委托由运维在券商侧处理。
 
 ### 6.7 MarketDataSource（数据采集，只由 qp-data 使用；可有多个数据源）
@@ -870,25 +1085,30 @@ class Strategy(Protocol):
 ### 7.1 分层
 
 - **控制面（qp-link/1）**：目标、确认、状态、心跳。使用有序、带长度前缀的字节流；实现位于 `qp_contracts.link`（sans-IO 状态机 + 仅依赖 stdlib 的 asyncio 适配器）。回测使用同一个状态机，只把传输换成内存回环。
-- **数据面**：由 `DataFeed` 承担。M1 走本机 IPC，M2 改为 ZMQ PUB，详见 05。数据面消息原样携带 `source`/`src_gen`/`source_changed` 字段和 `DataStatusEvent`（§6.8），但不承载任何控制语义。策略进程运行在独立的网络命名空间里（Linux `PrivateNetwork=yes`），连不到宿主机的回环地址，因此数据面在 POSIX 上**只能**使用文件路径形式的 UNIX socket：M1 用 `unix:///run/qp/<execution_group>/data.sock`，M2 的 ZMQ 用 `ipc:///run/qp/<execution_group>/data-pub.sock`。**不得**使用 `tcp://127.0.0.1`，也不得使用抽象命名空间 socket（后者按网络命名空间隔离）。Windows 上的数据面与控制面使用相同的建管方式（§7.2 的 `npipe`；备选为 `tcp-token`）。
+- **数据面**：由 `DataFeed` 承担。M1 走本机 IPC，M2 改为 ZMQ PUB，详见 05。数据面消息原样携带 `source`/`src_gen`/`source_changed` 字段和 `DataStatusEvent`（§6.8），但不承载任何控制语义。
+  - **Windows（M1 首期）**：数据面与控制面使用相同的建管方式，即 §7.2 的 `npipe`（Win32 `CreateNamedPipeW` + SID DACL + PID/SID 核对）；备选为 `tcp-token`。策略进程运行在无网络能力的 AppContainer 中，命名管道是它唯一的 IPC 通路。
+  - **POSIX（跨平台兼容）**：策略进程运行在独立的网络命名空间里（Linux `PrivateNetwork=yes`），连不到宿主机的回环地址，因此数据面**只能**使用文件路径形式的 UNIX socket：M1 用 `unix:///run/qp/<execution_group>/data.sock`，M2 的 ZMQ 用 `ipc:///run/qp/<execution_group>/data-pub.sock`。**不得**使用 `tcp://127.0.0.1`，也不得使用抽象命名空间 socket（后者按网络命名空间隔离）。
 
 ### 7.2 M1 传输与身份（本机）
 
+M1 首期运行平台为 **Windows**（00 §5.1，01 §1.3），`npipe` 是 qp-link/1 的首选主传输。POSIX 的 `fd`/`unix` 作为跨平台兼容保留，语义完全相同。
+
 | 模式 | 平台 | 建立方式 | 身份 | 适用 |
 |---|---|---|---|---|
-| **`fd`：socketpair（POSIX 默认）** | **仅 POSIX** | L2 用 `subprocess.Popen(pass_fds=…)` 启动 `qp strat host <strategy>`，把 socketpair 的一端交给子进程 | 启动时登记 `(strategy_id, book, generation, code_ver, params_hash)`；连接本身就是凭据，**不需要任何秘钥**，也没有监听端口 | L2 托管策略（M1 标准形态） |
-| **`npipe`：一次性命名管道（Windows 默认）** | Windows | 按 qmt-gateway `transport/npipe_win.py` 的底层做法建管：用 `CreateNamedPipeW` 创建 `\\.\pipe\qp-<execution_group>-<strategy>-<nonce>`，安全描述符由 SDDL 生成（DACL 只含 L2 服务账户和该策略服务账户的 SID），并设置 `FILE_FLAG_FIRST_PIPE_INSTANCE`、`nMaxInstances = 1`、`PIPE_REJECT_REMOTE_CLIENTS` 和重叠 I/O，自己用 IOCP 接入事件循环。**不使用** asyncio 的 `start_serving_pipe`：它使用默认 ACL，还会预先创建多个实例，达不到上述要求。管道名经命令行参数告知子进程；连接建立后，L2 用 `GetNamedPipeClientProcessId` 核对对端就是刚启动的子进程的 PID。也不使用 `os.pipe()`：它的句柄不支持重叠 I/O。| 启动时绑定身份（nonce + SID DACL + 单实例 + PID 核对），无秘钥 | Windows 上的 L2 托管策略 |
-| `tcp-token`：回环 TCP + 一次性令牌（Windows 备选，**只**用于 qp-link 和 DataFeed，管理端点不可用） | Windows | L2 监听 `tcp://127.0.0.1:<随机端口>`。启动子进程时，把一次性令牌通过子进程的**标准输入**传入，子进程读完即关闭标准输入（不经环境变量，也不经命令行）；子进程连接后首帧出示令牌，L2 校验通过后立即作废令牌，并核对对端 PID | 一次性令牌 + PID 核对 | 无法使用命名管道的环境 |
+| **`npipe`：一次性命名管道（Windows 默认，M1 首期）** | Windows | **建管**：按 qmt-gateway `transport/npipe_win.py` 的底层做法，用 `CreateNamedPipeW` 创建 `\\.\pipe\qp-<execution_group>-<strategy>-<nonce>`，设置 `FILE_FLAG_OVERLAPPED`（重叠 I/O，自己用 IOCP 接入事件循环）、`FILE_FLAG_FIRST_PIPE_INSTANCE`、`nMaxInstances = 1`、`PIPE_REJECT_REMOTE_CLIENTS`。安全描述符由 SDDL 生成：DACL 只含 L2 的服务 SID（`NT SERVICE\qp-l2-<group>`）和该策略的 AppContainer SID（或策略服务账户 SID），并带允许低完整性级别访问的强制标签，因为 AppContainer 运行在低完整性级别。客户端（AppContainer）只授予 `FILE_READ_DATA \| FILE_WRITE_DATA \| FILE_READ_ATTRIBUTES \| READ_CONTROL \| SYNCHRONIZE`，不含 `FILE_CREATE_PIPE_INSTANCE`（§6.6）。<br>**派生**：L2 用 `CreateProcess` + `STARTUPINFOEX` 在**创建时原子加入** Job，即通过 `PROC_THREAD_ATTRIBUTE_JOB_LIST` 指定该策略的 Job，或采用其他能证明整个窗口内都成立的等效方案；同一次调用中用 `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` 指定 AppContainer，用 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 限定继承句柄。约束：Job 句柄不可继承；Job 不设 `JOB_OBJECT_LIMIT_BREAKAWAY_OK`/`SILENT_BREAKAWAY_OK`；创建或入 Job 任一步失败，进程**绝不运行**。不再使用“先 `CREATE_SUSPENDED` 创建、再 `AssignProcessToJobObject`、最后恢复”的做法，因为 L2 若在创建与入 Job 之间崩溃，挂起的子进程不属于任何 Job，`KILL_ON_JOB_CLOSE` 回收不到它。目标 Windows 版本不支持原子入 Job 时，不得派生 L3，该环境只能只读运行或离线仿真。管道名经命令行参数告知子进程。子进程映像**必须是 PSF 签名的基础 `python.exe -I -S` + bootstrap**（`site.addsitedir` 指向 venv），**不得**使用 venv 的 `Scripts\python.exe`：它是 `venvlauncher` 重定向器，会再派生一个孙进程，导致下面的 PID 核对失效（01 §6.3）。<br>**核对**：连接建立后，L2 用 `GetNamedPipeClientProcessId` 核对对端就是刚启动的子进程的 PID。L2 一直持有子进程句柄，不存在 PID 复用窗口。<br>**不使用**：asyncio 的 `start_serving_pipe`，因为它使用默认 ACL，还会预先创建多个实例；`os.pipe()`，因为它的句柄不支持重叠 I/O | 启动时绑定身份（nonce + SID DACL + 单实例 + PID 核对），无秘钥 | Windows 上的 L2 托管策略（M1 标准形态） |
+| `tcp-token`：回环 TCP + 一次性令牌（Windows 备选，**只**用于 qp-link 和 DataFeed，管理端点不可用） | Windows | L2 监听 `tcp://127.0.0.1:<随机端口>`。启动子进程时，把一次性令牌通过子进程的**标准输入**传入，子进程读完即关闭标准输入（不经环境变量，也不经命令行）；子进程连接后首帧出示令牌，L2 校验通过后立即作废令牌，并核对对端 PID。AppContainer 默认禁止回环连接，所以这种模式只适用于“低权限本地账户”的替代隔离 | 一次性令牌 + PID 核对 | 无法使用命名管道的环境 |
+| **`fd`：socketpair（POSIX 默认，跨平台兼容）** | **仅 POSIX** | L2 用 `subprocess.Popen(pass_fds=…)` 启动 `qp strat host <strategy>`，把 socketpair 的一端交给子进程。若启用按策略 UID + `PrivateNetwork=yes`，经极小特权派生器 `qp-spawn` 派生（01 §6.3） | 启动时登记 `(strategy_id, book, generation, code_ver, params_hash)`；连接本身就是凭据，**不需要任何秘钥**，也没有监听端口 | POSIX 上的 L2 托管策略 |
 | `unix`：UDS + peer credentials | 仅 POSIX | 策略由外部（如 systemd）启动，连接 `unix:///run/qp/<execution_group>/link.sock` | 用 `SO_PEERCRED` 取得 uid，按配置的 `uid → strategy_id` 映射认定身份；每个策略一个 UID | 需要单独管理策略生命周期时 |
 
 - M1 **不叠加** HMAC。
-- `fd`/`npipe` 模式下，L2 重启会让子进程收到 EOF 并退出；L2 完成恢复后重新启动它们，策略用 FULL 目标重建状态（§7.6）。
-- **Windows 上的等效隔离**：
-  - 用 Job Object 包住子进程，开启 `KILL_ON_JOB_CLOSE`，并限制进程数和内存；
-  - 每个策略一个低权限本地账户，或者一个不带网络能力的 AppContainer；
-  - 用 Windows 防火墙为策略宿主配置出站阻断规则。
-
-  这套隔离强度低于 Linux 的 `PrivateNetwork`，必须在部署清单中声明（01 §6.3）。
+- **L3 只能由 L2 托管**（`npipe`/`fd` 模式）：派生、回收、重启和代次切换都由 L2 执行（§7.5、§7.6）。OS 监督器（Windows 原生 SCM，不使用第三方服务包装器）和 Web 都不得直接启停 `qp strat host`；运维经管理端点请求（§6.6，01 §6.3）。在 Windows 上，L2 本身是会话 0 中以虚拟服务账户 `NT SERVICE\qp-l2-<group>` 运行的 SCM 服务，由它派生 AppContainer 中的 L3；家庭版实机验证见 01 §5 G4。
+- `npipe`/`fd` 模式下，L2 重启会让子进程收到 EOF 并退出。在 Windows 上，L2 退出时 Job 句柄关闭，`KILL_ON_JOB_CLOSE` 会直接回收策略进程。L2 完成恢复后重新启动它们，策略用 FULL 目标重建状态（§7.6）。
+- **Windows 策略隔离（M1 标准基线）**：
+  - 首选 **Job Object + 无网络能力的 AppContainer**：Job Object 开启 `KILL_ON_JOB_CLOSE`，并限制进程数和内存，L3 在创建时原子加入 Job；AppContainer 不授予任何网络能力。这样不需要为每个策略开设本地用户口令。
+  - **会话 0 → AppContainer 的业务管道连通性**必须在目标版本实测（01 §5 G4）。低完整性标签和 SID DACL 本身不足以保证跨容器可连。实测不通过时，该环境只能只读运行或离线仿真，**绝不**开放 AppContainer 回环豁免作为替代。
+  - 也可以选用“每个策略一个低权限本地账户 + 防火墙出站阻断”。
+  - 验收口径见 01 §6.3：策略进程无法建立网络连接、无法打开管理端点、读不到其他秘钥。
+- **POSIX 隔离（跨平台兼容）**：按策略 UID + `PrivateNetwork=yes` + `NoNewPrivileges=yes`。持有 S1-exec 的 L2 不得常驻特权，派生走 `qp-spawn`（01 §6.3）。
 
 帧格式：4 字节大端长度 + msgpack 信封 `{v: 1, t, id?, ts_us, p}`；单帧不超过 4 MiB；严格解码（见文首）。
 
@@ -916,22 +1136,22 @@ L2 的校验内容：`hello` 必须与启动登记（fd/pipe 模式）或 uid �
 |---|---|---|---|
 | L3→L2 | `target` | 请求 | `StrategyTarget`（§4），M1 只接受 FULL |
 | L3→L2 | `withdraw` | 请求 | `{book, reason}`：当前目标转为 `WITHDRAWN`，停止新单，撤销该 book 的在途子单 |
-| L3→L2 | `hb` | — | `{state: WARMING|READY|DEGRADED, loop_lag_ms, data_lag_ms}` |
-| L2→L3 | `target_ack` | **HI** | `{target_id, status: ACCEPTED|REJECTED, code?, payload_sha256, abs_deadline_us, book_ver}`；重复提交时返回的就是这条原始 ACK |
+| L3→L2 | `hb` | — | `{state: WARMING\|READY\|DEGRADED, loop_lag_ms, data_lag_ms}` |
+| L2→L3 | `target_ack` | **HI** | `{target_id, status: ACCEPTED\|REJECTED, code?, payload_sha256, abs_deadline_us, book_ver}`；重复提交时返回的就是这条原始 ACK |
 | L2→L3 | `target_status` | LO（按 target_id 合并，只保留最新） | `{target_id, state, state_ver, blocked[], legs:[{symbol, desired, held, in_flight}]}`；03 中所说的 `exec_progress` 就是这条消息 |
 | L2→L3 | `book_view` | LO（按 book 合并，只保留最新） | `{book_ver, per_account:[{account_id, positions, open_orders, reserved}], totals}` |
 | L2→L3 | `hb` | — | `{server_us, l2_state, active_generation}` |
-| L2→L3 | `control` | **HI** | `{op: pause|resume|terminate, reason}` |
+| L2→L3 | `control` | **HI** | `{op: pause\|resume\|terminate, reason}` |
 | 双向 | `bye` | — | `{code, reason}`，会话的最后一帧 |
 
 M1 **不做回报重放，并且禁用 `link_outbox`**：不建表、不写入、不重放。HI 帧如果因为背压无法入队，就关闭会话；LO 帧只保留最新值。重连后的状态全部来自 `welcome` + 最新的 `book_view`。审计依靠目标记录、意图和账本（04）。权威数据永远是 L2 的账本，不是 L3 的本地记忆。
 
 ### 7.5 M1 代次与租约
 
-- 每个策略任一时刻**至多一个 LIVE 会话**。fd 模式下由 L2 保证：先结束旧子进程，再启动新的。unix 模式下，旧会话仍然存活时，新连接收到 `E_LEASE_HELD`（M1 不支持“替换”）。
+- 每个策略任一时刻**至多一个 LIVE 会话**。`npipe`/`fd` 模式下由 L2 保证：先结束旧子进程，再启动新的。unix 模式下，旧会话仍然存活时，新连接收到 `E_LEASE_HELD`（M1 不支持“替换”）。
 - **切换代次**的流程如下（M1 不提供 SHADOW）：
   1. `qp strat deploy <id> --wheel <sha256> --params <file>`：登记 `(code_ver, params_hash)`，分配 `G+1`，状态为 REGISTERED。
-  2. `qp strat switch <id> --gen G+1`：结束旧会话（`control{terminate}`）→ 旧代次的非终态目标全部转为 `ABORTED{FENCED}` → 停止该策略的新单 → 撤销它的全部挂单。
+  2. `qp strat switch <id> --gen G+1`：Actor 先比较预期版本 `(expected_boot_seq, expected_active_generation, expected_book_ver)`，任一不符就返回 `E_CONFLICT`，不改变任何状态（§6.6）；通过后结束旧会话（`control{terminate}`）→ 旧代次的非终态目标全部转为 `ABORTED{FENCED}` → 停止该策略的新单 → 撤销它的全部挂单。
   3. 等待这些挂单都进入终态，迟到成交全部记账。这一步有超时上限；超时未收敛就保持 `SWITCHING` 并告警，**不得**强行激活新代次。
   4. 在同一个事务中持久化 `active_generation = G+1`。
   5. 启动新实例；新实例在 `on_start` 中提交 FULL 目标。
@@ -959,7 +1179,7 @@ M1 **不做回报重放，并且禁用 `link_outbox`**：不建表、不写入�
 | 心跳 | 双向间隔 1000 ms，超时 5000 ms，任何入站帧都会刷新存活。L3 的 `loop_lag_ms` 连续超过阈值（默认 1000 ms）时，把策略标为 DEGRADED 并告警 |
 | **L3 断线**（EOF、心跳超时、`bye`） | 关闭策略会话门 → 非终态目标转为 `ABORTED{DISCONNECTED}` → 停止该策略的新单 → 按策略撤销其挂单（M1 没有共享子单，不会误伤其他 book） |
 | L3 重连 / 重启 | `hello` → `welcome`（携带 `last_target_id`）→ `book_view` → 策略**必须**提交新的 FULL 目标，`target_id > last_target_id`。没有收到 ACK 的旧目标，用同一个 `target_id` 重发即可（幂等），不会重开 TTL |
-| L2 重启 | 子进程收到 EOF 后退出。旧的 `conn_gen` 全部失效；所有非终态目标转为 `ABORTED{L2_RESTART}`，旧母单终止，不恢复算法进度。L2 先完成恢复屏障（04），在恢复期间撤销旧母单的挂单并核验到终态；这段时间 `welcome.l2_state = RECOVERING`，目标返回 `E_NOT_READY`（作为 REJECTED 持久化，之后必须使用新的 target_id）。`hb.l2_state` 变为 READY 后，策略再提交 FULL |
+| L2 重启 | 子进程收到 EOF 后退出。旧的 `conn_gen` 全部失效；所有非终态目标转为 `ABORTED{L2_RESTART}`，旧母单终止，不恢复算法进度。L2 先完成恢复屏障（04），在恢复期间撤销旧母单的挂单并核验到终态；这段时间 `welcome.l2_state = RECOVERING`，目标返回 `E_NOT_READY`（作为 REJECTED 持久化，之后必须使用新的 target_id）。`hb.l2_state` 变为 READY 后，策略再提交 FULL。持久化的暂停，尤其是 `kind=SHUTDOWN` 的关机待核验暂停（§6.6），在恢复完成后**仍然有效**，`RECOVERING` 结束或 `qp up` 都不会顺带解除它。启动时按 `exec_meta.(clean_shutdown, l2_lifecycle_state)` 与 `ACTIVE` 暂停区分上次正常停机、停机途中退出和未清洁退出；只要不是正常停机，就默认冷启动关门（§6.6） |
 | 券商侧断线 / 账户关门 | 不影响 L3 会话。目标保持 `WORKING` 并带上 `blocked = {ACCOUNT_GATE_CLOSED}`，直到账户重新开门或目标到期 |
 | 运维暂停 | 发送 `control{pause}`；新目标返回 `E_PAUSED`；是否撤单由暂停命令的参数决定（03/04） |
 
@@ -972,7 +1192,7 @@ M1 **不做回报重放，并且禁用 `link_outbox`**：不建表、不写入�
 
 | 能力 | M1 | M2 | M3+ |
 |---|:-:|:-:|:-:|
-| `fd`（POSIX socketpair）/ `npipe`（Windows 一次性命名管道，备选 `tcp-token`）/ `unix`（POSIX UDS + peer credentials） | ✔ | ✔ | ✔ |
+| `npipe`（Windows 一次性命名管道，M1 首期默认；备选 `tcp-token`）/ `fd`（POSIX socketpair，跨平台兼容）/ `unix`（POSIX UDS + peer credentials） | ✔ | ✔ | ✔ |
 | FULL 目标、每策略单 book、重连或重启后以 FULL 重建 | ✔ | ✔ | ✔ |
 | `DELTA` 目标、多 book、`query` 查询消息 | ✘ | ✔ | ✔ |
 | `link_outbox`：持久的回报 outbox（每个策略单调的 `evt_seq`，与分账**同一事务**写入）+ `hello.resume_after_seq` 重放 + `replay_done` | **✘（禁用）** | ✔ | ✔ |

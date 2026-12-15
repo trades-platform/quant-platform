@@ -37,17 +37,23 @@
   - 全仓库仍只有 `qp_broker_qmt` 允许直接 `import qmt_gateway`；
   - 外部数据源默认位于 `qp_data.sources.<name>`（超大 SDK 可拆 `qp-data-src-<name>` 经 entry point `quant_platform.data_sources` 注册，仅 `qp_data.service` 加载），严禁污染 `qp_contracts`、`qp_exec`、`qp_data.client` 与策略进程；
   - **`S1-data` 按子命令与源隔离解析**：`qp_cli` 仅在 `qp data run` 时按 `source_id` 懒解析所属凭据，仅把 `tickflow` 令牌注入 `qp_data.sources.tickflow`、仅把 `qpd` 口令注入 `QmtMarketDataSource`，**严禁写入配置回显、日志、异常栈或经任何 IPC 下发**；
-  - **策略沙箱（`PrivateNetwork=yes`）与 DataFeed IPC 通路一致**：
-    - **POSIX（推荐生产）**：在 Linux `PrivateNetwork=yes` 命名空间下，策略子进程不能访问宿主网络命名空间的 loopback TCP；M1 本机 `DataFeed` IPC 统一使用经文件系统挂载暴露的受限权限 Unix Domain Socket（`/run/qp/<execution_group>/data.sock`，目录 `0750` 含组 traversal `x`，socket `0660`，不依赖网络命名空间）；
-    - **Windows 统一传输（对齐 `01` §6.3 & `02` §§6.6, 7.2，禁标准 Proactor `start_serving_pipe` 默认建管）**：
-      - Windows 侧 M1 `DataFeed` 与管理端点统一采用类 `qmt-gateway/transport/npipe_win.py` 的 Win32 底层 `CreateNamedPipeW` 建管（`FILE_FLAG_OVERLAPPED` + 显式 SDDL SID DACL + `PIPE_REJECT_REMOTE_CLIENTS` + 严格实例上限）并以 `GetNamedPipeClientProcessId` 核对对端 PID/服务账户 SID；
-      - **DataFeed 备选 `tcp-token`（严禁用于管理端点！）**：仅在无法使用命名管道时，允许 `DataFeed` 退回 `tcp://127.0.0.1:<随机端口>`——启动子进程时通过子进程 **`stdin`（标准输入）一次性交付令牌**（读完即关闭 `stdin`，不落盘、不经环境变量或命令行），连接首帧出示并作废令牌且**必须核对对端 PID**，配合 Windows 防火墙出站白名单并在部署清单声明降级隔离。**管理端点（`LedgerReadPort` / `ExecControlPort` / `qp admin`）在 Windows 上严格禁止使用 `tcp-token` 备选**。
+  - **跨平台传输与策略沙箱（M1 首选 Windows，POSIX 保留对等实现）**：
+    - **Windows（M1 首选，对齐 `01` §6.3 & `02` §§6.6, 7.2，禁标准 Proactor `start_serving_pipe` 默认建管）**：
+      - **统一命名管道建管与双向认证连接绑定（对齐 `02` §6.6）**：`DataFeed`、L2 管理端点与 `qp-data` 管理端点统一采用类 `qmt-gateway/transport/npipe_win.py` 的 Win32 底层 `CreateNamedPipeW` 建管（`FILE_FLAG_OVERLAPPED` + 显式 SDDL SID DACL + `PIPE_REJECT_REMOTE_CLIENTS` + 首实例保护与严格实例上限，重名冲突直接拒启不接管他人管道）。**客户端权限严格禁止包含 `FILE_CREATE_PIPE_INSTANCE`**（如禁授隐含该位的 `FILE_GENERIC_WRITE`）；L2 与 `qp-data` 管理管道必须实行**双向身份核验与连接令牌绑定**：客户端发送任何应答前须先验证服务端进程的实际 OS 身份（预期 `NT SERVICE\qp-<svc>-<group>` SID）与 `server_mac`；服务端必须**先有界读取首帧（不信任、不执行其声明）**，再调用 **`ImpersonateNamedPipeClient` → `OpenThreadToken(TOKEN_QUERY)`** 绑定该连接的真实 OS 客户端令牌并立即 **`RevertToSelf()`**（失败即断开，`GetNamedPipeClientProcessId` 与进程创建时间仅作补强核对）；握手后隔离边界严格对齐 `02` §6.6——**客户端句柄不可继承**（`bInheritHandle=FALSE` + `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 排除）+ **逐请求 `req_mac`**（绑定双方内存 `K_sess`、单调 `req_seq` 与服务端重算的 `params_sha256`，防句柄转交后伪造新写/读请求）+ **无效即立即断开整条连接**（**不承诺主动跨进程转交句柄后的已授权推送 `watch_events` 与在途响应机密性**，除非后续 M3 引入帧级加密），G4 分别对抗测试握手前与握手后句柄转交；
+      - **L3 策略沙箱**：L3 策略子进程由 L2 唯一托管，经 **PSF 签名基础 `python.exe -I -S` + bootstrap**（显式禁用系统 `site`，对齐 `01` §6.3，避免 venv 重定向器造成 `GetNamedPipeClientProcessId` PID 核对错位）派生，优先采用**无网络能力 `AppContainer`**（不授予网络能力、无需为每策略维护额外本地账户口令）+ **Job Object**（`KILL_ON_JOB_CLOSE`，限制进程数与内存）+ 只读工作目录 ACL 与白名单环境变量/句柄；Session 0 服务到 AppContainer 的实际业务管道命名空间连通性须在目标 Windows Home 构建实机 G4 实证，失败则保持只读/离线仿真、绝不开放回环豁免；
+      - **`DataFeed` 备选 `tcp-token`（管理端点严禁使用！）**：仅在受限环境无法使用命名管道时，允许 `DataFeed` 退回 `tcp://127.0.0.1:<随机端口>`——启动子进程时通过子进程 **`stdin`（标准输入）一次性交付令牌**（读完即关闭 `stdin`，不落盘、不经环境变量或命令行），连接首帧出示并作废令牌且**必须核对对端 PID/SID**，配合 Windows 防火墙出站白名单。**所有管理端点（L2 `LedgerReadPort` / `AdminReadPort` / `ExecControlPort` / `qp admin` 及 `qp-data` 管理端点）在 Windows 上严格禁止使用 `tcp-token` 备选**；
+    - **POSIX（跨平台对等实现）**：在 Linux `PrivateNetwork=yes` + 独立策略 UID 命名空间下，策略子进程不能访问宿主网络命名空间的 loopback TCP；M1 本机 `DataFeed` IPC 统一使用经文件系统挂载暴露的受限权限 Unix Domain Socket（`/run/qp/<execution_group>/data.sock`，目录 `0750` 含组 traversal `x`，socket `0660`，不依赖网络命名空间），管理端点使用独立 UDS + `SO_PEERCRED` UID 白名单 + 角色令牌。
+  - **顶层 OS 原生服务托管、日志与防级联重启（兼容 Windows 家庭版，对齐 `01` §6.3 与 `04` §6.3）**：
+    - **Windows 原生 SCM（M1 首选）与 POSIX `systemd`（对等实现）**：Windows 侧统一采用 **Windows 原生 SCM + 平台内置 `ctypes` 服务宿主（`qp_cli.winsvc`，直连 `advapi32.dll`）+ PSF 签名基础 `python.exe -I -S` + bootstrap**（**明确禁止引入第三方服务包装器或外部守护二进制**，禁用系统 `site` 并规避 venv 重定向器 `1053/1063` 异常与 PID 核对错位）。仅托管平台侧顶层常驻服务：M1 为 `qp-l2`、`qp-data`、`qp-monitor` 三个，M2 可增独立 `qp-web`；L0 `qmt-gateway` 独立于平台由其自身管理；**L3 策略子进程仅由 L2 托管**，严禁交由 SCM/systemd 或 Web 并行拉起；
+    - **家庭版虚拟服务账户与凭据封存**：各平台顶层服务以独立虚拟服务账户 `NT SERVICE\qp-<svc>-<group>` 在 Session 0 运行（不依赖 `gpedit`/`secpol`/`lusrmgr`），对应秘钥（`S1-exec`/`S1-data`/`S1-mon`/`S3-*` 与各端点独立 HMAC 校验密钥 `K`）采用**经典 DPAPI 用户作用域**于安装期经 `provision` 流程由服务自身身份加密落盘并加严 NTFS ACL，非本服务身份不可解密；
+    - **进程内防锁轮转日志与受限 crash sink（权威条款见 `01` §6.3）**：服务 stdout 定向 NUL，**stderr 定向至 `01` §6.3 指定的受限独立持久化 crash sink 句柄（`crash.log`，bootstrap 最早期调用 `faulthandler.enable`，仅承载崩溃回溯、不承载业务日志）**；业务日志统一采用有界、脱敏、非 Actor 阻塞的进程内防锁轮转日志（如 `WinSafeRotatingFileHandler`：按日 + 50 MiB 轮转，遇文件共享锁冲突切分片不中断业务）+ Windows Event Log（`ReportEventW`）；
+    - **防级联重启与 L2 停机硬门控**：顶层服务之间**不设强联动重启**（Windows 禁用 SCM `DependOnService`；POSIX 仅 `After=`/`Wants=` 禁 `Requires=`/`BindsTo=`），避免 `qp-data` 重启连带重启 `qp-l2` 引发全平台 `ABORTED{L2_RESTART}`。M1 首发 L2 采用 `DEMAND_START` 且默认关闭自动重启（可选重启序列以 `SC_ACTION_NONE` 终止并配合 `fFailureActionsOnNonCrashFailures=FALSE` + B5 专用退出码）；L2 停机准备走唯一指令 `shutdown_prepare`，完成 `04` §6.3 强停收敛进入 `DRAINED` 前**不设置 `SERVICE_ACCEPT_STOP`**，入队 `STOP` 携带不可变原票据快照经 Actor 串行二次复核并原子消费锁定 `STOPPING`。`deploy/windows/` 为调用 `qp up` / `qp down` / `qp status` / `qp logs` 的薄壳（`qp status`/`qp logs` 严格只读，仅 `qp down` 负责先经管理管道完成强停收敛再停 `qp-l2` 服务）。
 
 ---
 
 ## 2. `qp_data`：多数据源分流、最小实盘服务（M1）与历史库/实时总线（M2）
 
-`qp_data` 按 `01-workspace-and-packaging.md` R6 拆为四个子域：`qp_data.client`（轻量订阅端，**严禁导入 `pyarrow`/`duckdb`/`qp_data.service`/`qp_data.sources`/`qp_data.store`**，供 `qp_cli.host` 策略进程与 `qp_exec` 使用）、`qp_data.service`（进程 `qp data run`，内含 `SourceRouter` 与唯一 Bar 聚合器；M1 走本机 UDS/IPC，M2 启用 extra `service`: `pyzmq`）、`qp_data.sources.<name>`（外部 `SIGNAL` 适配器，每源一个 extra）与 `qp_data.store`（M2 extra `store`: `pyarrow`、`duckdb`，负责历史 Parquet/DuckDB 列存）。
+`qp_data` 按 `01-workspace-and-packaging.md` R6 拆为四个子域：`qp_data.client`（轻量订阅端，**严禁导入 `pyarrow`/`duckdb`/`qp_data.service`/`qp_data.sources`/`qp_data.store`**，供 `qp_cli.host` 策略进程与 `qp_exec` 使用）、`qp_data.service`（进程 `qp data run`，内含 `SourceRouter` 与唯一 Bar 聚合器；M1 走本机 Win32 命名管道 / POSIX UDS，M2 启用 extra `service`: `pyzmq`）、`qp_data.sources.<name>`（外部 `SIGNAL` 适配器，每源一个 extra）与 `qp_data.store`（M2 extra `store`: `pyarrow`、`duckdb`，负责历史 Parquet/DuckDB 列存）。
 
 ### 2.1 `SIGNAL` vs `REFERENCE` 不可逾越的双角色分流（TickFlow + `qmt_qpd`）
 
@@ -76,12 +82,16 @@
 3. **严禁同窗混料（四步原子协议）**：
    - 一个 Bar 窗口只能来自单一 `(source, src_gen)`，**绝对禁止在同一窗口内混拼 `tickflow` 与 `qmt_qpd`**！
    - 切源瞬间同步执行：① 按旧源截断未闭合窗口并重置累计量基线（严禁跨 `source_changed=True` 做累计量差分）；② 受打断 Bar 标 **`complete=False`**，新窗口首条 `Quote` 与首根 `Bar` 置 **`source_changed=True`**；③ 经 `DataFeed.on_status` 同发 `DataStatusEvent(SOURCE_CHANGED)` + `DataStatusEvent(GAP)`（仅通知策略与 `qp_monitor` 告警，**绝不触发 `ExecControlPort.freeze`**）；④ `DataFeed.bars(..., require_single_source=...)` 返回的 `BarBatch` 携带逐行 **`sources: list[SourceId]`、`derivations: list[Literal["NATIVE","AGGREGATED","STORE"]]`、`segments` 与 `gaps`**；`require_single_source=True` 遇跨源直接报错拒绝拼接；`history()` 在 `period="tick"` 时返回独立列式 **`TickBatch`**（含 `exch_ts_ms`/`last_e4`/`volume`/`amount_e4`/`bid1..`/`ask1..`、`sources`/`segments`/`gaps`）。
+4. **`qp-data` 本机受限管理端点与 SCM 运行规范（M1 即提供，与数据流严格分离）**：
+   - **虚拟服务身份、独立 `K` 命名空间与双向连接绑定（对齐 `02` §6.6）**：Windows（M1 首选，兼容家庭版）下 `qp-data` 作为原生 SCM 服务（`qp_cli.winsvc` + PSF 签名基础 `python.exe -I -S`）以独立虚拟服务账户 `NT SERVICE\qp-data-<group>` 运行于 Session 0，仅可解密经经典 DPAPI 用户作用域 `provision` 封存的 `S1-data` 凭据（`qpd` 口令与已启用外部源令牌）及 **`qp-data` 管理管道专属 HMAC 校验密钥 `secret://qp/data/admin_hmac_k`**（按主体 × 角色派生并绑定本端点，**强制 `K_data != K_exec`，严禁复制、共享或读取 L2 的 `K_exec` 或 `S3-admin` 令牌**，跨端点凭据拒绝纳入 G4 门禁），不配置指向 `qp-l2` 的 `DependOnService` 从而允许独立维护重启而不连带 L2。`qp data run` 暴露独立于 `DataFeed` 数据管道/`data.sock` 的本机受限控制面（端点 `data/<group>`）——**Windows 首选** Win32 `CreateNamedPipeW`（`\\.\pipe\qp-<execution_group>-data-admin`，首实例创建保护、显式 SDDL SID DACL 仅授权 `NT SERVICE\qp-data-<group>`、运维组 `qp-ops`、可选只读组 `qp-viewers` 及 M2 `NT SERVICE\qp-web-<group>`，**不含 `NT SERVICE\qp-monitor-<group>` 且客户端权限禁含 `FILE_CREATE_PIPE_INSTANCE`**、`PIPE_REJECT_REMOTE_CLIENTS`，**严禁 `tcp-token`**）；连接强制**双向认证与连接令牌绑定**：客户端发送应答前须核对服务端 OS 身份（`NT SERVICE\qp-data-<group>` SID）与 `server_mac`，服务端**先有界读取首帧（不信任、不执行其声明）**再调 `ImpersonateNamedPipeClient` → `OpenThreadToken(TOKEN_QUERY)` + 立即 `RevertToSelf()` 绑定真实连接 OS 令牌（PID/创建时间仅补强；隔离边界严格对齐 `02` §6.6：句柄不可继承 + `req_mac` 防转交后伪造新写/读请求 + 无效即断开，不承诺主动跨进程转交句柄后的推送/在途响应机密性，除非 M3 引入帧级加密，并纳入 G4 握手前后测试）；**POSIX（跨平台对等）**采用独立 UDS（`/run/qp/<execution_group>/data-admin.sock`，`0660`，`SO_PEERCRED` UID 白名单 + 独立 `K_data` 双向挑战）。数据面（`DataFeed` 管道 / `data.sock`）保持绝对只读、不接受任何控制命令；
+   - **最小能力集与 `qp-monitor` 边界**：① **只读状态查询**（供本机 CLI、`qp-viewers` 与 M2 独立 `qp-web` 读取；**`qp-monitor` 不访问 `data/<group>` 管理管道，仅通过既有 `DataFeed.on_status` 及只读观测链获取数据源健康状态**）：返回各源连接/健康态、`DataCaps`、数据集角色绑定（`REFERENCE` vs `SIGNAL`）、当前 `src_gen` 与 `ref_gen`、参考报价 `age_ms`/`stale` 统计、最近 `DataStatusEvent`（`SOURCE_CHANGED`/`GAP`/`STALE`/`RECOVERED`）历史与 `complete=False` Bar 计数；② **受控手动切源**（仅本机 `admin` 角色 + 绑定 `K_data` 的 `qp-data` 专属管理令牌，不复用 L2 `S3-admin`）：仅允许对已配置的 `SIGNAL` 数据集切换数据源（**严禁变更或替换 `REFERENCE` 白名单源**），切换时原子执行上述四步协议，同发 `SOURCE_CHANGED` + 覆盖间隙的 `GAP` 并写审计；管理端点严禁回显或下发任何 `S1-data` 令牌或 `K_data`。
 
 ### 2.3 M1 与 M2 清晰分期（对齐 `00` §5.1 / `02` §§6.7–6.8）
 
 | 能力 | M1（本机实盘最小集） | M2（完整历史库与实时总线） |
 |---|---|---|
-| 数据面传输 | POSIX：本机 UDS（`/run/qp/<group>/data.sock`，兼容 `PrivateNetwork=yes`）；Windows：Win32 底层 `CreateNamedPipeW`（SID DACL+PID 核对）或备选 `tcp-token`（`127.0.0.1` + `stdin` 一次性令牌 + PID 核对） | ZMQ PUB/SUB（本机 `ipc://`，跨机 `tcp://` + CURVE 公钥白名单） |
+| 数据面传输 | **Windows（M1 首选）**：Win32 底层 `CreateNamedPipeW`（`FILE_FLAG_OVERLAPPED` + SDDL SID DACL + `PIPE_REJECT_REMOTE_CLIENTS` + `GetNamedPipeClientProcessId` 核对 SID/PID），或备选 `tcp-token`（`127.0.0.1` + `stdin` 一次性令牌 + PID/SID 核对）；**POSIX（对等实现）**：本机 UDS（`/run/qp/<group>/data.sock`，兼容 `PrivateNetwork=yes`） | ZMQ PUB/SUB（本机 `ipc://` / Win32 IPC，跨机 `tcp://` + CURVE 公钥白名单） |
+| `qp-data` 控制面管理端点 | 本机受限管理端点（Windows `CreateNamedPipeW` / POSIX `data-admin.sock`，与数据面分离，禁 `tcp-token`）：支持只读查询 `src_gen`/`ref_gen`/源健康与本机 `S3-admin` 手动切源（同发 `SOURCE_CHANGED` + `GAP`） | 沿用同一管理协议向独立 `qp-web` 只读提供源健康与切源/缺口时间轴；自动主备切换事件同步可查 |
 | 历史与参考数据 | `qmt_qpd` 担任 `REFERENCE` 提供日历/合约/`ref_quote()`；`SIGNAL` 数据集静态绑定单一源（`tickflow` 或 `qmt_qpd`）按需拉取并本地缓存 | 盘前/盘后离线批量同步入 `qp_data.store` 分区 Parquet + DuckDB（按 `source` 分区并记录 `derivations`，禁无标记混写） |
 | 实时行情与 Bar | 静态单源实时流（带 `src_gen`/`src_seq`）+ `ref_quote()`（带 `age_ms`/`ref_gen`）；故障发 `STALE`+`GAP`，手动切源同发 `SOURCE_CHANGED`+`GAP` | 优先级自动主备热切换（`tickflow` 主 + `qmt_qpd` `split` ZMQ 备）+ 唯一分钟 Bar 聚合与 `complete=False` 标记 |
 
@@ -108,7 +118,7 @@
 ## 3. `qp_monitor`：旁路独立对账、告警与冻结联动
 
 ### 3.1 `MonitorEventPort` 权威端口对齐（严格采用 `02` §6.6）
-`qp_monitor` 只依赖 `qp_contracts.ports.MonitorEventPort`（由 `qp_cli` 注入 `qp_broker_qmt.QmtMonitorEventPort`，持只读凭据 `qpm-<execution_group>`，`can_trade=false, observe_all=true` 与独立 `seq_store_path`；类型层面无 `place`/`cancel`）：
+`qp_monitor` 只依赖 `qp_contracts.ports.monitor.MonitorEventPort`（由 `qp_cli` 注入 `qp_broker_qmt.QmtMonitorEventPort`，持只读凭据 `qpm-<execution_group>`，`can_trade=false, observe_all=true` 与独立 `seq_store_path`；类型层面无 `place`/`cancel`）：
 ```python
 class MonitorEventPort(Protocol):
     domain: ExecDomain
@@ -121,10 +131,14 @@ class MonitorEventPort(Protocol):
     async def close(self) -> None: ...
 ```
 - **绝不依赖 SDK 私有字段**：SDK 内部心跳数据不属于 `MonitorEventPort`（对齐 `02` §6.6）；`qp_monitor` 仅通过 `subscribe(sink, ...)` 接收 `BrokerFact`（`OrderFact`/`TradeFact`/`CancelResultFact`/`ReplayDoneFact`/`ResyncFact`/`SessionFact`/`ReadinessFact`）独立维护流段与事件审计。
-- **独立用户下的 L2 管理端点双因子 ACL（对齐 `02` §6.6）**：
-  - POSIX：`unix:///run/qp/<execution_group>/admin.sock`，属主 `qp-exec`，属组 `qp-ops`，权限 **`0660`**；父目录 `0750` 属组 `qp-ops`（`qp-mon` 服务用户与运维人员均加入 `qp-ops` 组）；
-  - L2 对每个连接读取 `SO_PEERCRED` 取得对端 UID 并按白名单映射角色：**`monitor`**（仅暴露 `LedgerReadPort` 与 `ExecControlPort.freeze`，无权调用 `unfreeze`/交易）与 **`admin`**（全量管理操作）；同时要求出示对应角色令牌（`S3-freeze` / `S3-admin`），**UID 角色与令牌两项均须匹配**，非白名单 UID 直接断开；
-  - Windows：采用类 `qmt-gateway/transport/npipe_win.py` 的 Win32 底层 `CreateNamedPipeW`（显式 SDDL SID DACL 仅授权 L2、monitor 服务账户与运维组 + `PIPE_REJECT_REMOTE_CLIENTS` + 严格实例上限，禁止标准 Proactor `start_serving_pipe` 默认建管）+ `GetNamedPipeClientProcessId` 映射角色 + 角色令牌；**管理端点严禁使用 `tcp-token` 回环备选**；M3 跨机改为 mTLS + 令牌。
+- **独立虚拟服务身份与 L2 管理端点双向双因子 ACL（对齐 `02` §6.6；M1 首选 Windows 家庭版原生 SCM，POSIX 保留对等实现）**：
+  - **Windows（M1 首选）**：`qp-monitor` 作为原生 SCM 服务（`qp_cli.winsvc` + PSF 签名基础 `python.exe -I -S`）以独立虚拟服务账户 `NT SERVICE\qp-monitor-<group>` 运行于 Session 0，仅可解密经经典 DPAPI 用户作用域 `provision` 封存的 `S1-mon` 与 `S3-freeze`（无 `S1-exec`/`S3-admin`/`S3-read` 及 `qp-data` 管理凭据访问权，亦无任何 SCM 服务启停权，异常只告警与冻结、绝不触发 L2 重启）。L2 管理端点采用类 `qmt-gateway/transport/npipe_win.py` 的 Win32 底层 `CreateNamedPipeW`（`FILE_FLAG_OVERLAPPED` + 首实例保护 + 显式 SDDL SID DACL 仅授权 `NT SERVICE\qp-l2-<group>`、`NT SERVICE\qp-monitor-<group>`、运维组 `qp-ops` 及 M2 独立 `NT SERVICE\qp-web-<group>` 且**客户端权限禁含 `FILE_CREATE_PIPE_INSTANCE`** + `PIPE_REJECT_REMOTE_CLIENTS` + 严格实例上限，禁止标准 Proactor `start_serving_pipe` 默认建管）。连接强制**双向核验与连接令牌绑定**：客户端发送应答前须核对服务端 OS 身份（`NT SERVICE\qp-l2-<group>` SID）与 `server_mac`；服务端**先有界读取首帧（不信任、不执行其声明）**再调 `ImpersonateNamedPipeClient` → `OpenThreadToken(TOKEN_QUERY)` + 立即 `RevertToSelf()` 绑定真实连接 OS 令牌（失败即断开，PID 与创建时间仅作补强；隔离边界严格对齐 `02` §6.6：句柄不可继承 + `req_mac` 防转交后伪造新写/读请求 + 无效即断开，不承诺主动跨进程转交句柄后的推送/在途响应机密性，除非 M3 引入帧级加密，并纳入 G4 握手前后测试），并按 SID 允许角色集核对对应角色令牌（**OS 身份 SID 与角色令牌两项均须匹配**）；**管理端点严禁使用 `tcp-token` 回环备选**；
+  - **POSIX（跨平台对等实现）**：`unix:///run/qp/<execution_group>/admin.sock`，属主 `qp-exec`，属组 `qp-ops`，权限 **`0660`**；父目录 `0750` 属组 `qp-ops`（`qp-mon` 服务用户与运维人员加入 `qp-ops` 组）；L2 读取 `SO_PEERCRED` 取得对端 UID 按白名单校验允许角色集，并同步校验对应角色令牌，非白名单 UID 或令牌不符直接断开；
+  - **权威只读端口 `AdminReadPort` 与按角色裁剪权限**：统一采用 `AdminReadPort`（涵盖 7 组只读接口：`runtime_info`、`strategy_sessions`、`barriers`、`baselines`、`ledger_detail`、`risk_and_queues`、`watch_events`）与 `LedgerReadPort`：
+    - **`monitor`**（`S3-freeze`，唯一供 `qp-monitor` 使用，**严禁混用 `viewer` 角色**）：允许 `LedgerReadPort`、按角色裁剪的白名单只读指标子集（用于 Prometheus 导出）及 `ExecControlPort.freeze`，无权 `unfreeze`/交易/启停服务；
+    - **`viewer`**（`S3-read`）：仅暴露 `AdminReadPort` / `LedgerReadPort` 脱敏只读快照与观测推送，无任何写或冻结权限；
+    - **`operator`**（`S3-web`，M2 独立 `qp-web`）：`AdminReadPort` / `LedgerReadPort` + 关门类操作、切代至已部署代次与提交限时开门请求（`admin_requests`）；
+    - **`admin`**（`S3-admin`，主机 CLI）：全量 `AdminReadPort`（含 `admin_ops` 审计）与全部写/批准操作。严禁向 `qp-web` 授予 `S3-freeze` 或 `S3-admin`；M3 跨机改为 mTLS + 令牌挑战应答。
 
 ### 3.2 外部手工单可见性真相与「发现异常 → 通知 L2 立即冻结」闭环契约
 源码校准（`northbound/hub.py:764-781`、`service.py:305-367`、`core/oms.py:1782-1828,1919-1957`）：Gateway 外部手工委托存于 `broker_orders_external`，未关联外部成交不发普通北向 `trade` 事件，北向 `query_trades` 强制 `linked_only=True`；`visibility()` 显式标明 `external_orders="PARTIAL", unlinked_fills="HIDDEN_IN_STREAM"`，**`qpx` 绝不代撤外部单**。
@@ -136,20 +150,31 @@ class MonitorEventPort(Protocol):
      - 同步检测 `EXTERNAL_DIFF`、`FORCED_LIQUIDATION` 与 `UNEXPLAINED_DEBT`；
    - **M1 独占准入红线**：未取得券商/运维账户独占证明或可信全量委托覆盖的账户强制只读（`00` §9）。
 2. **强制冻结联动与粒度/解冻一致性（对齐 `04` `resync_barriers`）**：
-   - `qp_monitor` 经 `admin.sock` 以 `monitor` 角色 + `S3-freeze` 令牌调用 `ExecControlPort.freeze(scope, reason, evidence)` → `qp l2 run` 在**同一事务**内写入匹配精确粒度（`scope_level='ACCOUNT', symbol=NULL` 或 `scope_level='SYMBOL', symbol=scope.symbol`）的 `resync_barriers(reason='monitor_freeze', state='MANUAL_HOLD')` 与 `external_anomaly_audit`，立刻阻断对应账户或标的的一切新单（**重启后依然生效**），随后返回 `FreezeAck`；
-   - 同步推送 P0 告警（Webhook/IM/Alertmanager），连不通 `admin.sock` 则升级最高级告警指引值守在 Gateway 运维面执行 `pause`；
-   - **人工可信柜台复核解冻步骤**：运维在券商可信终端（或对账单）逐项核实全量外部委托/成交、持仓与负债 → 登记 `UNALLOCATED`、更新 `ledger_opening_baselines` 与 `external_anomaly_audit.resolved=1` → 持 `S3-admin` 执行 `qp admin unfreeze` / `qp admin barrier close`（精确匹配冻结粒度、执行输入/会话重验并固化 `stream_watermarks.verified_seq`，见 `04` §5.2），绝不自动解冻。
+   - `qp_monitor` 经 L2 管理端点（Windows 管理命名管道 / POSIX `admin.sock`）以 `monitor` 角色 + `S3-freeze` 令牌调用 `ExecControlPort.freeze(scope, reason, evidence)` → `qp l2 run` 在**同一事务**内写入匹配精确粒度（`scope_level='ACCOUNT', symbol=NULL` 或 `scope_level='SYMBOL', symbol=scope.symbol`）的 `resync_barriers(reason='monitor_freeze', state='MANUAL_HOLD')`（具体 `FreezeReason` 写入 `evidence_json`，与 `04` §5.1 统一）与 `external_anomaly_audit`，立刻阻断对应账户或标的的一切新单（**重启后依然生效**），随后返回 `FreezeAck`；
+   - 同步推送 P0 告警（Webhook/IM/Alertmanager），连不通 L2 管理端点（或未收到持久化的 `FreezeAck`）则升级最高级告警指引值守在 Gateway 运维面执行 `pause`；
+   - **人工可信柜台复核解冻步骤（精确 `--barrier-id`、按范围拆分为两条，绝不自动解冻，对齐 `04` §5.2）**：运维须先在券商可信终端（或对账单）逐项核实委托/成交、持仓与负债，登记 `UNALLOCATED`、更新 `ledger_opening_baselines` 与 `external_anomaly_audit.resolved=1`，随后按精确 `barrier_id`（同范围存在多屏障时严禁隐式任选）由主机 `S3-admin` 导入本机受控证据（`--evidence <file>`）执行：
+     - **账户级屏障关闭（`scope_level='ACCOUNT'`，对应 `BARRIER_CLOSE`）**：执行 `qp admin barrier close --barrier-id <id> --evidence <file>`，在同事务经 5 项原子重验后写入 `manual_baselines(barrier_id=:id, scope_level='ACCOUNT', symbol=NULL, covered_seq=max(原 verified_seq, p_e))`、置屏障 `VERIFIED`（`state_ver += 1`），并**同事务固化 `stream_watermarks.(verified_seq=covered_seq, verified_by='BASELINE', baseline_id)`**；
+     - **单标的屏障解冻（`scope_level='SYMBOL'`，对应 `UNFREEZE`）**：执行 `qp admin unfreeze --barrier-id <id> --evidence <file>`，在同事务经 5 项原子重验后仅写入 **`manual_baselines(barrier_id=:id, scope_level='SYMBOL', symbol=:sym, covered_seq=NULL)`** 并关闭该标的屏障（`state_ver += 1`）；**单标的解冻对账户级 `stream_watermarks.(verified_seq, verified_by, baseline_id)` 均无任何更新，绝不抬高账户水位，也不解除账户级屏障**。
 
 ### 3.3 实时观测指标
-- 链路与性能：`qpx`/`qpd`/`qpm` 三通道 `SessionFact`/`ReadinessFact`、L2 `loop_lag_ms`、`event_inbox` 积压；
+- 链路与性能：`qpx`/`qpd`/`qpm` 三通道 `SessionFact`/`ReadinessFact`、L2 `loop_lag_ms`、`event_inbox` 积压、管理面 `admin_read_lag_ms` 与 `admin_conn_count`；
 - 执行与安全：`AccountActorState`（`FROZEN` 时长）、`UNKNOWN` 滞留告警（注：`UNKNOWN` 发生瞬间已立即冻结新单，30s P1 / 60s P0 仅是运维升级阈值）、未闭合 `resync_barriers` 时长、P0–P3 撤单令牌水位与 `E_RISK_CANCEL_RATE` 计数；
-- 账本与风险：按 `(strategy_id, book_id)` 与物理账户双维度实时敞口、PnL、`fee_est_e4` vs `commission_obs_e4`（含 `commission_obs_missing_cnt`）、CREDIT 维持担保比例安全垫。
+- 账本、数据与风险：按 `(strategy_id, book_id)` 与物理账户双维度实时敞口、PnL、`fee_est_e4` vs `commission_obs_e4`（含 `commission_obs_missing_cnt`）、CREDIT 维持担保比例安全垫，以及 `qp-data` 各源 `src_gen`/`ref_gen`、`SOURCE_CHANGED`/`GAP`/`STALE` 与 `complete=False` Bar 计数。
+
+### 3.4 可视化与监控分期边界（M1 轻量可观测 vs M2 独立 `qp-web` 控制台）
+- **M1（只读指标 + 本机 CLI，无浏览器写控制与通用进程管理）**：
+  - 观测以 `qp-monitor`（以 `monitor` 角色 + `S3-freeze` 读取 `LedgerReadPort` 与白名单只读指标子集，不混用 `viewer`）/`qp-exec` 暴露本机只读指标（配合 Prometheus + Alertmanager + Grafana 只读看板，导出字段按白名单裁剪、严禁含秘钥或敏感原文）和本机 `qp admin`/`qp strat` CLI 为主；
+  - `qp-monitor` 保持只读对账、告警与仅 `freeze` 关门职责，不内嵌可交互 Web 面板；**M1 不交付浏览器写控制，不提供经由 Web 操作 Windows SCM/systemd 启停服务的通用进程管理**。
+- **M2（独立 `qp-web` 控制台，严格隔离）**：
+  - 以独立可选包与独立进程 `qp web run` 运行于**独立 OS 服务账户**（`NT SERVICE\qp-web-<group>` / POSIX `qp-web`）与独立 `venv-web`（不安装 `qmt-gateway-sdk`），不与 L2、`qp-monitor` 或 `qp-data` 共进程，不持有 `S1-*` 交易/数据/监控口令、`S3-freeze` 或 `S3-admin`，严禁 `import qmt_gateway` 或引入可交易端口；与 L0 `qmt-gateway` Web Workbench 严格边界隔离（不共享令牌、不反向代理、仅提供外链）；
+  - **只读快照路径与防反压**：**严禁直接打开 L2 SQLite WAL（`exec.db`）或 `seq_store`**，也不阻塞 Actor 热路径；统一经 L2 管理端点以 `viewer`（`S3-read`）/`operator`（`S3-web`）角色访问权威只读端口 `AdminReadPort`（7 组只读接口：`runtime_info`、`strategy_sessions`、`barriers`、`baselines`、`ledger_detail`、`risk_and_queues`、`watch_events`）与 `LedgerReadPort`（按角色裁剪），并经 `qp-data`/`qp-monitor` 只读状态端点汇聚展示；**慢消费者只断开观测流，严禁反压 L2 或影响 P0/P1 撤单与恢复**；
+  - **受控关门/切代与两步开门彻底划分**：控制台可发起关门类操作（`pause`/`freeze`/`withdraw`）及针对 CLI 已登记代次的 `strat switch`（须携带预期 `(boot_seq, active_generation, book_ver)` 由 Actor 串行 CAS 比对、串行终态收敛门控、超时停 `SWITCHING` 绝不强切，先鉴权并以联合幂等键写入 `04` §2.5 `admin_ops`）；**所有开门类操作绝不由浏览器单步完成，必须写入限时单次 `admin_requests(PENDING_APPROVAL)` 并由主机运维持 `S3-admin` 经 CLI 两步批准且 Actor 同事务 CAS 核验 `boot_seq`、`pause_id/pause_ver` 或 `barrier_state_ver` 未变**——其中 `RESUME` 仅解除绑定精确 `(pause_id, pause_ver)` 的暂停、记录审批复核依据且不写基线/不抬水位；`BARRIER_CLOSE`（仅账户级）与 `UNFREEZE`（仅单标的）强制绑定精确 `(barrier_id, barrier_state_ver)` 与本机受控导入的可信柜台证据（`--evidence <file>`，不经浏览器上传或 URL 抓取），经 5 项原子重验后落盘归属同一屏障的 `manual_baselines`（单标的级不抬账户水位）。
 
 ---
 
 ## 4. `qp_broker_sim`：全链路同构仿真、故障注入与规范化比对
 
-`qp_broker_sim` 实现 `qp_contracts.ports.BrokerPort`（零 `qmt_gateway`/`zmq` 依赖），返回与实盘完全一致的 `PlaceOutcome`（`Placed`/`NotSent`/`Unknown`）、`CancelOutcome`（`CancelAck`/`NotSent`/`Unknown`）与 `BrokerFact` 事件流。
+`qp_broker_sim` 实现 `qp_contracts.ports.broker.BrokerPort`（零 `qmt_gateway`/`zmq` 依赖），返回与实盘完全一致的 `PlaceOutcome`（`Placed`/`NotSent`/`Unknown`）、`CancelOutcome`（`CancelAck`/`NotSent`/`Unknown`）与 `BrokerFact` 事件流。
 
 ### 4.1 实盘 / 纸面 / 回测代码共享矩阵（与 `00` §5.1 / `01` §5 分期一致）
 
@@ -159,7 +184,7 @@ class MonitorEventPort(Protocol):
 | `qp_contracts`（模型/`rules`/`FeeSchedule`/`qp-link/1` sans-IO） | 同 | 同 | 同 | **是** |
 | L2 `qp_exec`（Router/Actor/目标→`OrderBiz`/双层预占/**`ExecAlgo` 切片**/P0–P3 撤单/WAL/Ledger） | 同 | 同 | 同 | **是** |
 | `Clock` | `SimClock`（虚拟时间） | `SystemClock` | `SystemClock` | 替换 |
-| `DataFeed` | `HistoricalFeed` | `LiveFeed`（M2 ZMQ） | `LiveFeed`（M1 UDS / M2 ZMQ） | 替换 |
+| `DataFeed` | `HistoricalFeed` | `LiveFeed`（M2 ZMQ） | `LiveFeed`（M1 Win32 npipe / POSIX UDS；M2 ZMQ） | 替换 |
 | `BrokerPort` | `SimBrokerPort` | `SimBrokerPort`（实时撮合） | `QmtBrokerPort` | 替换 |
 
 - **M1 vs M2 仿真验证边界对齐**：M1 同构验证仅要求**离线同仿真双跑的规范化意图日志逐条等价**（`StrategyTarget → TargetAck → OrderIntent/OrderRequest` 序列与期末账本快照）；**实时纸面运行、`SHADOW` 角色与完整逐输入实盘回放（`qp replay`）统一归属 M2**（避免 M1 阶段因实时流到达抖动产生虚假差异）。

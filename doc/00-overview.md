@@ -1,6 +1,6 @@
 # 00 · quant-platform 系统总览
 
-> 文档状态：架构定稿 v1.1（已按 T-82C 验收意见修订；合稿自 T-81A 总体架构、T-81B 执行设计、T-81C 挑战评审，并纳入“不同策略使用不同下单策略”需求）。
+> 文档状态：架构定稿 v1.3（v1.1 已按 T-82C 验收意见修订；合稿自 T-81A 总体架构、T-81B 执行设计、T-81C 挑战评审，并纳入“不同策略使用不同下单策略”需求。v1.2 按 T-107A/B/C 讨论结论修订：M1 首期运行平台为 Windows、两级进程托管、可视化分层与 M1/M2 边界。v1.3 按 T-109A/B/C 选型修订：Windows 原生 SCM + 内置服务宿主 `qp_cli.winsvc`，不使用第三方服务包装器，兼容家庭版；并按 T-110C 终审关闭了 P0/P1/P2 问题）。
 > 适用基线：qmt-gateway `main@28ec12d`（北向协议 `qgw-nb/1`，独立 SDK wheel `qmt-gateway-sdk`）。
 > 本系列 6 份文档口径统一；如有冲突，以本文 §6「全局不变量」与 §7「术语」为准，并按 §3 的索引回到对应文档修订。
 
@@ -37,8 +37,8 @@ quant-platform 是 qmt-gateway 的**上游策略与执行平台**，以独立私
 | 编号 | 文件 | 内容 | 负责口径 |
 |---|---|---|---|
 | 00 | `00-overview.md`（本文） | 总览、边界、分层、分期范围、M1 验收最低清单、全局不变量与术语 | 范围与术语 |
-| 01 | `01-workspace-and-packaging.md` | uv workspace 8 包边界、7 条 import-linter 规则、ruff 策略禁用清单、双 venv 与 SDK wheel 锁定、4 级 CI 门禁、S1–S3 秘钥隔离 | 包名、依赖、门禁、秘钥 |
-| 02 | `02-contracts-and-link.md` | `qp_contracts` 领域模型（定点数、StrategyTarget/ExecProfile、OrderIntent/OrderRequest、BizGroup→OrderBiz）、全部 Port 定义、L3↔L2 线协议 `qp-link/1` | 数据类型、端口签名、线协议 |
+| 01 | `01-workspace-and-packaging.md` | uv workspace 8 个核心包边界（另有 M2 可选包 `qp-web`）、7 条 import-linter 规则（M2 增加 R8/R9）、ruff 策略禁用清单、双 venv 与 SDK wheel 锁定、4 级 CI 门禁、S1–S3 秘钥隔离、M1 Windows 首期的进程隔离与两级进程托管 | 包名、依赖、门禁、秘钥、进程隔离 |
+| 02 | `02-contracts-and-link.md` | `qp_contracts` 领域模型（定点数、StrategyTarget/ExecProfile、OrderIntent/OrderRequest、BizGroup→OrderBiz）、全部 Port 定义（含 L2 管理端点的角色与只读状态快照）、L3↔L2 线协议 `qp-link/1` | 数据类型、端口签名、线协议、管理端点 |
 | 03 | `03-exec-and-ledger.md` | L2 执行中台：Router、Account Actor、预占、ExecAlgo 执行语义、撤单队列、子账本与分账、互锁 | 执行与账本语义 |
 | 04 | `04-persistence-and-recovery.md` | SQLite WAL 表结构、写前落盘、UNKNOWN 收敛、resync 屏障、启动/重启/强停恢复 | 持久化与恢复 |
 | 05 | `05-data-monitor-and-sim.md` | qp-data（多数据源接入与分流、日历、合约、行情、bar、历史库）、qp-monitor（对账、告警、看门狗）、qp-broker-sim（撮合、故障注入、回测/纸面） | 数据、监控、仿真 |
@@ -66,8 +66,8 @@ flowchart TB
     DATA["qp data run（S1-data）<br/>SourceRouter：交易参考源 qmt_qpd + 外部信号源<br/>→ 日历/合约/参考报价/行情/bar"]
     MON["qp monitor run（S1-mon）<br/>MonitorEventPort(qpm, observe_all) → 对账/告警"]
   end
-  S1 & S2 -- "qp-link/1（M1：POSIX socketpair / Windows 命名管道 / UDS）" --> LINK
-  MON -- "管理端点（0660 同组 + peer uid 白名单 + 令牌）：LedgerReadPort（只读）+ ExecControlPort.freeze（只能关门）" --> ACT
+  S1 & S2 -- "qp-link/1（M1 首期：Windows 一次性命名管道；跨平台：POSIX socketpair / UDS）" --> LINK
+  MON -- "本机管理端点（Windows 命名管道 SID DACL + PID/SID 核对；POSIX 0660 + peer uid）+ 角色令牌：LedgerReadPort（只读）+ ExecControlPort.freeze（只能关门）" --> ACT
   DATA -- "DataFeed（M1 本机 IPC；M2 ZMQ PUB）" --> S1 & S2 & ACT
   BQ -- "qgw-nb/1" --> GW["qmt-gateway（L0，独立进程、独立 venv）"]
   DATA -- "qgw-nb/1（只读 + allow_download）：交易参考事实 + 后备行情" --> GW
@@ -106,23 +106,58 @@ qp-data 可以同时接入交易网关侧（`qmt_qpd`）和外部行情数据源
 
 数据源切换时，必须发出 `SOURCE_CHANGED`（以及 `GAP`）标记：数据上带 `source`/`source_changed`，批量数据带分段信息。**禁止把不同来源的数据无标记地拼接在一起**。外部源出问题只影响策略信号，不会冻结账户，也不会阻塞 L2 执行。
 
+### 4.2 两级进程托管与可视化边界
+
+**两级进程托管**（细则见 01 §6.3）：
+
+| 级别 | 进程 | 托管者 | 约束 |
+|---|---|---|---|
+| OS 常驻服务 | `qmt-gateway`（L0） | Gateway 自己的运维（独立仓库、独立 venv、独立运维） | 平台**不启停** L0，只读检查其健康状态。L0 自身部署方式的演进（包括迁出第三方服务包装器）属于 L0 仓库的后续事项，不是本平台 M1 的强制前提 |
+| OS 常驻服务 | `qp l2 run`、`qp data run`、`qp monitor run`（M2 可选增设 `qp web run`） | OS 监督器：M1 为 **Windows 原生 SCM + 平台内置 ctypes 服务宿主 `qp_cli.winsvc`**（直连系统 `advapi32.dll`，零第三方二进制、不使用 `pywin32`；服务映像为 PSF 签名的基础 `python.exe -I -S` + bootstrap）；POSIX 上为 systemd。服务身份为虚拟服务账户 `NT SERVICE\qp-<svc>-<group>` | 服务之间只允许**弱启动顺序**依赖，禁止 `qp-data` 重启连带重启 L2。L2 首发为 `DEMAND_START`，由 `qp up` 显式拉起，失败动作显式受限，任何重启都先进入恢复屏障。B5 报告 `SERVICE_STOPPED` 并带服务专用退出码，绝不重启。计划停止 L2 必须先走强停编排（`pause` + 逐单撤单并收敛到终态，04 §6.3、00 §8 E2）：收敛到 `DRAINED` 之前，L2 不注册 `SERVICE_ACCEPT_STOP`，裸 `sc stop` 被 SCM 拒绝；STOP 入队后仍须在 Actor 串行路径中复核，前置状态有任何变化就拒绝并退回收敛。系统关机时 `PRESHUTDOWN` 尽力关门（01 §6.3） |
+| L2 托管子进程 | `qp strat host <strategy>`（L3） | **只能是 L2**（M1 的 `npipe`/`fd` 模式） | 由 L2 负责派生、租约、代次切换、回收；OS 服务和 Web **都不得**直接启停 L3。运维只能通过 `qp strat`/`qp admin` 经 L2 管理端点发出请求 |
+
+L3 只能由 L2 托管，原因有四：
+1. `npipe`/`fd` 模式下，身份在派生时绑定，“连接即凭据”（02 §7.2）；
+2. 代次切换是 L2 内部的一串原子步骤：terminate → `ABORTED{FENCED}` → 撤单 → 等待终态 → 持久化 `active_generation` → 派生新实例（02 §7.5）；
+3. L2 重启后，只有 L2 知道恢复屏障何时完成、何时可以重新拉起策略（02 §7.6）；
+4. 外部托管者一旦重启或崩溃，策略全部断线，L2 就会撤销它们的挂单，交易可用性会被外部托管者拖累。
+
+`deploy/windows/` 提供调用 `qp up`（一键启动）、`qp down`（安全停机）、`qp status` 与 `qp logs`（只读，不启停服务）的薄壳；编排逻辑在 `qp_cli` 中，不依赖任何第三方服务包装器（01 §6.3）。大 QMT GUI 与 L0 Agent 运行在交互桌面的标准账户（如 `qmt-desk`）下，由“登录时”计划任务拉起；平台服务运行在会话 0，对 L0 和 QMT 只读。停机顺序为：L2 收敛 → L0 → QMT。
+
+**可视化分层**（细则见 01 §6.4、02 §6.6）：
+
+| 阶段 | 形态 | 不提供 |
+|---|---|---|
+| **M1** | 本机 `qp admin` / `qp strat` CLI（经 L2 管理端点）；只读指标导出（qp-monitor 导出 Prometheus 指标，配 Grafana 只读看板与 Alertmanager 告警） | 浏览器写控制；网页端通用进程管理 |
+| **M2** | 独立可选包 `qp-web`：独立进程 `qp web run`、独立 OS 身份、独立 venv（不安装 `qmt-gateway-sdk`）。经 L2 管理端点以 `viewer`/`operator` 角色访问。**Web 可以自主关门**（`freeze`/`pause`/`withdraw`），也可以把策略切换到**已部署**的代次（`switch`）；**不能自主开门**：`barrier close`（账户级）与 `unfreeze`（标的级）必须由本机 CLI 持 S3-admin 并附柜台证据批准；`resume` 只解除指定版本的暂停，同样由 CLI 批准（02 §6.6）。Web 写控制必须满足 01 §6.4 的浏览器防线（独立会话授权、Origin/CSRF、操作范围与预期版本绑定），缺一项就只能只读运行 | 内嵌进 L2；并入 `qp-monitor` 或 `qp_cli`；持有任何 S1 凭据或 S3-admin；托管 L3；控制 OS 服务 |
+| **M3** | 管理端点与 `qp-web` 跨机访问改用 mTLS（证书承载角色上限）+ 令牌挑战应答 | Web 承担单写者栅栏或账户路由 |
+
+**与 L0 `qmt-gateway-web` 的切分**：
+- 分工：L0 Web 面向 Agent/QMT 连通性运维，其 `order_loop` 可以真实下单；`qp-web` 面向平台语义（策略、book、子账本、交易门）。
+- 隔离：两者**不共享口令、不反向代理、不共享 cookie**，`qp-web` 只提供外链。反向代理就意味着 `qp-web` 要持有 `QGW_WEB_TOKEN`，而这个令牌能下单，等同于一份 S1 凭据。
+- **上线门：生产环境不得存在可访问、有效的 L0 `order_loop` 写路径**。否则它会以非 `qpx` 的 owner 写入平台账户，破坏 §6 第 1 条。
+  - 基线 `qmt-gateway@28ec12d` 的 L0 Web 会无条件挂载这条路由，因此生产环境**不运行**包含它的 L0 Web。
+  - 前端隐藏、北向 `allowed_accounts`、事后由 monitor 发现，都不算满足这道门。
+  - 只有将来某个 L0 版本在服务端明确拒绝平台账户，并经过独立验收，才能另案讨论放开。
+  - 这项验收由独立的 L0 运维交付，平台不启停 L0（00 §8 E3、01 §6.4）。
+
 ## 5. 分期范围
 
 ### 5.1 M1 · 本机单写者、STOCK + CREDIT 担保品现货、限价
 
 | 维度 | M1 范围 | 明确不含（推迟） |
 |---|---|---|
-| 部署 | 单机；一个 L2 进程；一个执行身份 `qpx-<execution_group>` 管理多个物理账户；策略为 L2 托管的子进程 | 跨机、多 L2、自动故障切换 |
+| 部署 | 单机；**首期运行平台为 Windows**，与大 QMT、qmt-gateway 处于同一 OS 生态（POSIX/Linux 作为后续或跨平台兼容支持保留）。一个 L2 进程；一个执行身份 `qpx-<execution_group>` 管理多个物理账户。OS 监督器（Windows 原生 SCM + `qp_cli.winsvc`，必须兼容家庭版）只托管 `qp l2 run`/`qp data run`/`qp monitor run`，策略为 L2 托管的子进程（§4.2） | 跨机、多 L2、自动故障切换 |
 | 账户与业务 | STOCK：`BUY`/`SELL`；CREDIT：经柜台验证的 `COLLATERAL_BUY`/`COLLATERAL_SELL`（显式担保品业务，不依赖 Gateway 的别名） | `MARGIN_BUY`、`SHORT_SELL`、`SELL_TO_REPAY`、`BUY_TO_RETURN`、`RETURN_STOCK`、`DIRECT_REPAY`（默认禁用） |
 | 委托 | 只用 `PriceType.LIMIT`。内置算法：`DirectLimit`（默认；每个 `(账户, strategy, book, 标的)` 同一时刻至多一张活动单，可按 `max_slice_qty` 顺序切分）；`TwapFixed`、`LimitWithChase` 须先通过**仿真验证**（G3），再在 book 白名单中显式放行。每张委托只服务一个 `(strategy, book)`；ExecProfile 越界或能力不支持时，拒绝整个目标 | 市价/保护价、`VwapCurve`/`PovDynamic`/`Iceberg`、越界自动降级、算法进度跨重启恢复 |
 | 目标 | 只接受 `FULL` 目标；每个策略一个配置 book。book 归因键使用 `(strategy_id, book)`；活动单与策略级配额的键包含 `strategy_id`（两个策略都可以叫 `main`） | `DELTA`、多 book、SHADOW |
-| 路由与归因 | 路由基于实际持仓 `H`（不含在途），带符号判断：`sign(T) = sign(H)` 且 `|T| < |H|` 为减仓，从实际持仓账户中扣；过零时先归零；增仓才按静态 `SPLIT` 份额分配，**不按份额迁仓**；M2 出现多空混合持仓时，多头和空头分别向零归零，禁止用净额缩减留下双向敞口；路由阶段不按申报单位取整（取整在 Actor 内过零之后）；离线账户的份额挂起；被能力过滤掉的份额不重新分配；预占和互锁在每张切片生成时登记。**内部划转与共享子单在 M1 中禁用**（没有任何代码路径，而不只是默认关闭） | 自动 failover、内部划转、共享子单 |
-| 链路 | `qp-link/1` M1 基线：POSIX 用 socketpair + `pass_fds`，Windows 用一次性命名管道（参照 Gateway `npipe_win.py` 的底层建管：SID DACL、单实例、拒绝远程、PID 核对；备选为回环 TCP + 一次性令牌；等效隔离见 01 §6.3），也可选 POSIX UDS + peer credentials；断线或重启后以 FULL 目标重建。**禁用 `link_outbox`**，不做回报重放 | 持久回报 outbox 与重放、TLS/mTLS |
+| 路由与归因 | 路由基于实际持仓 `H`（不含在途），带符号判断：`sign(T) = sign(H)` 且 `\|T\| < \|H\|` 为减仓，从实际持仓账户中扣；过零时先归零；增仓才按静态 `SPLIT` 份额分配，**不按份额迁仓**；M2 出现多空混合持仓时，多头和空头分别向零归零，禁止用净额缩减留下双向敞口；路由阶段不按申报单位取整（取整在 Actor 内过零之后）；离线账户的份额挂起；被能力过滤掉的份额不重新分配；预占和互锁在每张切片生成时登记。**内部划转与共享子单在 M1 中禁用**（没有任何代码路径，而不只是默认关闭） | 自动 failover、内部划转、共享子单 |
+| 链路 | `qp-link/1` M1 基线：**Windows（首期）**用一次性命名管道。参照 Gateway `npipe_win.py` 的底层建管：Win32 `CreateNamedPipeW`、重叠 I/O、SDDL SID DACL、首实例保护、拒绝远程，并用 `GetNamedPipeClientProcessId` 核对 PID 与服务账户 SID；`DataFeed` 和 L2 管理端点用同样的方式建管（qp-link/`DataFeed` 的备选为回环 TCP + 一次性令牌，**管理端点不可用**）。L3 隔离首选 Job Object（`KILL_ON_JOB_CLOSE` + 资源限额）+ 无网络能力的 AppContainer（01 §6.3）。POSIX（跨平台兼容）用 socketpair + `pass_fds`，或 UDS + peer credentials。断线或重启后以 FULL 目标重建。**禁用 `link_outbox`**，不做回报重放 | 持久回报 outbox 与重放、TLS/mTLS |
 | 断线 | L3 断线：停止该策略的新单，撤销其挂单；TTL 到期：停止新单，撤销余量；L2 重启：旧目标 `ABORTED{L2_RESTART}`，不恢复算法进度 | HOLD/FREEZE 策略矩阵 |
 | 热更新 | 关闭旧实例 → 核验旧单 → 激活新代次 | SHADOW、在线替换 |
 | 数据 | qp-data 最小集：交易参考源 `qmt_qpd` 提供交易日历、合约信息和参考报价；行情信号可以按数据集**静态**绑定一个外部源（如 TickFlow，用于历史 K 线和行情），或者绑定 `qmt_qpd`；按需拉取的 bar 本地缓存；本机 IPC。切换数据源由运维手动执行，并发出 `SOURCE_CHANGED` | Parquet/DuckDB 历史库、split ZMQ 总线、历史批量下载、多数据源自动切换 |
 | 同构验证 | 只做**同一仿真输入的两次运行**之间的**规范化意图日志**比对（目标 → 意图 → 委托请求序列逐条相等），外加故障注入场景 | 实时纸面（broker-sim + 实时数据）、完整逐输入回放（实盘 Journal 驱动离线 exec），均推迟到 M2 |
-| 运维 | 只读基线、告警、人工对账、紧急停机手册与 M1 同批上线；monitor 发现外部差额、强平或可卖侵占时，经 `ExecControlPort.freeze` 让 L2 立即关门；小额、品种白名单、静态 book 配额 | 监控界面、复杂 PnL |
+| 运维 | 只读基线、告警、人工对账、紧急停机手册与 M1 同批上线；monitor 发现外部差额、强平或可卖侵占时，经 `ExecControlPort.freeze` 让 L2 立即关门；小额、品种白名单、静态 book 配额。可视化只有本机 `qp admin`/`qp strat` CLI 和只读指标导出（Prometheus + Grafana 只读看板与告警）；`qp up`/安全 `qp down`（§4.2） | 浏览器写控制、网页端通用进程管理、监控界面（`qp-web`）、复杂 PnL |
 
 ### 5.2 M2 · 本机能力扩展
 
@@ -130,11 +165,16 @@ qp-data 可以同时接入交易网关侧（`qmt_qpd`）和外部行情数据源
 - **SHADOW 与晋升**：影子代次做 dry-run 对比，再原子晋升；启用 `link_outbox`（持久的策略回报 outbox，按序号重放）；`DELTA` 目标、多 book、HOLD/FREEZE 断线策略；持久化算法进度，L2 重启后继续执行。
 - **执行算法扩展**：增加 `VwapCurve`、`PovDynamic`、`Iceberg` 等插件。共享子单仅在显式声明 `allow_order_merge`，且合并键 `(account_id, symbol, biz, profile_id, params_canonical, urgency, price_guard_mode, max_quote_age_ms)` 完全一致时允许，并绑定不可变的分账。同账户内部划转仅限现金现货对现金现货。越界自动降级须在 book 配置中显式开启。
 - **完整逐输入回放**：用实盘 Journal（目标、市场快照、Clock、配置、算法动作、券商事实）驱动离线 exec，逐条比对意图。
-- **数据**：Parquet/DuckDB 历史库（只保存原始价格与指定的复权因子来源）、split ZMQ 实时总线、历史批量下载、多数据源按优先级自动切换（带 `SOURCE_CHANGED`/`GAP` 标记）、bar 聚合缺口标记、监控界面与 PnL；实时纸面验证（broker-sim + 实时数据）。外部报价在任何里程碑都只用于策略信号，不用于 L2 定价。
+- **数据**：Parquet/DuckDB 历史库（只保存原始价格与指定的复权因子来源）、split ZMQ 实时总线、历史批量下载、多数据源按优先级自动切换（带 `SOURCE_CHANGED`/`GAP` 标记）、bar 聚合缺口标记、PnL；实时纸面验证（broker-sim + 实时数据）。外部报价在任何里程碑都只用于策略信号，不用于 L2 定价。
+- **可视化与运维控制台**：新增独立可选包 `qp-web`（`qp web run`，独立 OS 身份、独立 venv，不安装 `qmt-gateway-sdk`；01 §1.2、§6.4）。它经 L2 管理端点以 `viewer`（S3-read）/`operator`（S3-web）角色访问（02 §6.6），提供监控界面：进程、策略、book、子账本、交易门、屏障、数据源时间线与审计。允许的操作：
+  - **关门类**：`freeze`、`pause`、`withdraw`；
+  - **切换代次**：只能切到已由 CLI `deploy` 登记的代次。
+
+  **开门类**只能由本机 CLI 持 S3-admin 批准。`barrier close`（只适用于账户级屏障）与 `unfreeze`（只适用于标的级冻结，不抬账户水位）必须精确指定 `barrier_id` 并附柜台证据；`resume` 只解除指定版本的暂停，不改变屏障或水位。两步审批的请求限时、只能批准一次，Actor 在同一事务内校验目标和 `boot_seq` 没有变化（02 §6.6）。Web 写控制必须满足 01 §6.4 的浏览器防线。`qp-web` 不托管 L3，也不控制 OS 服务。
 
 ### 5.3 M3+ · 出现跨机/多节点/多券商需求后
 
-- 跨机：`tls://` + 强制 mTLS、版本协商、带明确快照边界的完整回报 replay/resync；数据面使用 CURVE；HMAC 与通道绑定按威胁模型决定。
+- 跨机：`tls://` + 强制 mTLS、版本协商、带明确快照边界的完整回报 replay/resync；数据面使用 CURVE；HMAC 与通道绑定按威胁模型决定。L2 管理端点与 `qp-web` 的跨机访问改用 mTLS：客户端证书承载角色上限，令牌采用挑战应答，取代本机 OS 身份核对。`qp-web` 始终只是管理端点的客户端，不承担单写者栅栏或账户路由。
 - 多 L2：账户按节点分区（一个账户只属于一个节点）；须先有可验证的单写者栅栏和状态迁移流程。连接替换或复制游标文件都**不能**充当栅栏。
 - 非 QMT 券商：新增 `qp_broker_<x>` 实现 BrokerPort，同时为该券商的账户提供交易参考源（`reference_source[broker_id]`）。如果对方以独立网关实现 `qgw-nb/1`，则复用 `qp_broker_qmt`。外部行情源仍然只承担 SIGNAL 角色。
 
@@ -150,6 +190,10 @@ qp-data 可以同时接入交易网关侧（`qmt_qpd`）和外部行情数据源
 8. **同构**：回测/纸面与实盘使用同一份 L3 和 L2 代码，只替换 Clock、DataFeed、BrokerPort 和链路传输。M1 只验证同一仿真输入两次运行的规范化意图日志；实时纸面和完整逐输入回放在 M2。
 9. **外部差额联动**：qp-monitor（或 L2 自身）发现外部差额、疑似强平、可卖量被侵占或无法解释的负债变化时，L2 的 AccountActor **立即**关闭相关账户/标的的交易门（02 §6.6）。只有运维在可信柜台视图上核实并通过对账屏障之后才能解冻；monitor 只能关门，不能开门。
 10. **数据源分流与标记**：交易参考事实（交易日历、涨跌停、`tick_e4`、停牌、T+0）以及 L2 的定价/风控参考报价，只取自交易网关侧的**交易参考源**；外部数据源（如 TickFlow）在**任何里程碑**都只承担**行情信号源**角色，交易参考源由配置按券商绑定，不能由适配器自行声明。参考事实缺失时，该标的阻塞（`REF_UNAVAILABLE`）。数据源切换必须发出 `SOURCE_CHANGED`/`GAP` 标记，禁止把不同来源的数据无标记地拼接在一起（02 §6.7–§6.8）。
+11. **进程托管与可视化不越权**：
+    - L3 只能由 L2 托管；OS 监督器（Windows 原生 SCM，不使用第三方服务包装器）只托管常驻服务；计划停止 L2 必须先完成强停编排，收敛前 L2 不接受 SCM STOP。
+    - 可视化与观测进程不持有任何 S1 凭据或 S3-admin，不加载 `qmt_gateway`/`BrokerPort`，不控制 OS 服务。
+    - Web 最多能**关门**（以及切换到已部署的代次），**开门**只能由本机 CLI 持 S3-admin 完成：`barrier close`（账户级）与 `unfreeze`（标的级）附柜台证据，`resume` 只解除精确版本的暂停，附解除理由或停机核验记录（§4.2，02 §6.6）。
 
 ## 7. 术语
 
@@ -167,7 +211,9 @@ qp-data 可以同时接入交易网关侧（`qmt_qpd`）和外部行情数据源
 | 执行域 | `(broker_id, gateway_id, 执行身份)`。cid 唯一性、订单版本比较、游标都只在同一个执行域（及同一个 epoch）内才有意义 |
 | 行情信号源 / 交易参考源 | **SIGNAL**：提供策略信号用的行情、K 线和历史数据，可以是外部源（如 TickFlow）或 `qmt_qpd`。**REFERENCE**：提供交易参考事实和参考报价，只能是账户所属券商的交易网关侧（M1 为 `qmt_qpd`） |
 | DataStatusEvent | 数据状态事件：`SOURCE_CHANGED` / `GAP` / `STALE` / `RECOVERED`；它们只影响策略信号和告警，不会冻结账户（02 §6.8） |
-| S1 / S2 / S3 | 秘钥分类：券商北向凭据 / qp-link 凭据 / 运维凭据（S3-admin 可开可关，S3-freeze 只能冻结；见 01） |
+| S1 / S2 / S3 | 秘钥分类：券商北向凭据 / qp-link 凭据 / 运维凭据。S3 按 L2 管理端点角色细分：S3-admin 可开可关；S3-freeze 只能冻结；S3-read 只读（`viewer`）；S3-web 为 M2 `qp-web` 的 `operator` 角色，能关门，不能开门。见 01 §6.1、02 §6.6 |
+| 两级进程托管 | OS 监督器（M1 为 Windows 原生 SCM + 内置服务宿主 `qp_cli.winsvc`，POSIX 上为 systemd）只托管常驻服务；L3 策略子进程只由 L2 托管（§4.2，01 §6.3） |
+| `DRAINED` | L2 已完成强停编排（由 admin-only 的 `shutdown_prepare` 发起：持久化 `kind=SHUTDOWN` 暂停 → 逐单 P0 撤单 → 静默期双扫确认 BROKER 终态）的状态，对应 `exec_meta.l2_lifecycle_state=DRAINED`、一条 `ISSUED` 的 `stop_intents`，以及一张不可变停机票据 `(stop_intent_id, boot_seq, scope_key, drain_ver, ticket_sha256, expires_us)`。票据的去向只有 `CONSUMED`、`REJECTED`（`drain_ver` 递增使其失效，或复核失败）、`EXPIRED` 三种。暂停种类统一为 `MANUAL \| SHUTDOWN \| EMERGENCY`，状态为 `ACTIVE \| RELEASED`。Windows 上只有进入这个状态后，L2 才向 SCM 注册 `SERVICE_ACCEPT_STOP`。SCM 投递 STOP 时携带的是**原票据**，Actor 消费时与持久状态逐项核对，有任何新事实、换会话或 `resume` 都会让原票据失效，并且不得借用之后生成的新资格（01 §6.3、02 §6.6） |
 
 ## 8. M1 验收最低清单
 
@@ -183,7 +229,7 @@ qp-data 可以同时接入交易网关侧（`qmt_qpd`）和外部行情数据源
 - [ ] A3 L2 重启后，策略子进程随之重启，旧目标转为 `ABORTED{L2_RESTART}`，然后以 FULL 目标重建；不会出现重复路由或跨 book 归因。
 
 **B. 写前落盘与故障注入**（分别注入，均不得重复下单或提前释放预占）
-- [ ] B1 崩溃于 `PREPARED`（未调用 SDK）；B2 崩溃于 `DISPATCHING`；B3 Gateway 已落单但 ACK 丢失；B4 业务事件事务已提交但 SDK 游标未刷盘；B5 DB 损坏或与游标/身份错配 → 拒绝启动。
+- [ ] B1 崩溃于 `PREPARED`（未调用 SDK）；B2 崩溃于 `DISPATCHING`；B3 Gateway 已落单但 ACK 丢失；B4 业务事件事务已提交但 SDK 游标未刷盘；B5 DB 损坏或与游标/身份错配 → 拒绝启动（Windows：报告 `SERVICE_STOPPED` + 服务专用退出码，`fFailureActionsOnNonCrashFailures=FALSE`，SCM 不重启）。
 
 **C. 真实 Gateway 联调**（独立 venv、锁定版本的 Gateway + 模拟 Agent）
 - [ ] C1 部分成交；先收到状态、后收到成交；撤单失败后状态回退；更高版本的状态复活。
@@ -200,7 +246,7 @@ qp-data 可以同时接入交易网关侧（`qmt_qpd`）和外部行情数据源
 - [ ] D1 双账户 SPLIT 不迁移旧仓；旧的资金观测不会被重复放行。
 - [ ] D2 被禁用的业务（全部两融指令）没有任何下单路径。
 - [ ] D3 同一交易主体的同标的反向在途单互锁（不跨账户轧差）；两个 Actor 并发时也不能同时放行反向单（原子登记）。
-- [ ] D4 外部通道未排除时该账户只读。注入外部差额、疑似强平、可卖量被侵占的场景时，monitor（独立用户，经 0660 管理端点 + peer uid 白名单 + 令牌连接）的 `freeze` 必须让 L2 立即关闭对应账户或标的的交易门；冻结在重启后仍然有效；解冻只能由运维在柜台核实之后执行。uid 不在白名单或令牌不符的连接必须被拒绝。
+- [ ] D4 外部通道未排除时该账户只读。注入外部差额、疑似强平、可卖量被侵占的场景时，monitor 的 `freeze` 必须让 L2 立即关闭对应账户或标的的交易门。monitor 以独立服务身份连接本机管理端点，附带令牌：Windows 为命名管道 SID DACL + 客户端 PID→服务账户 SID 核对；POSIX 为 0660 + peer uid 白名单。冻结在重启后仍然有效；解冻只能由运维在柜台核实之后执行。OS 身份（SID/uid）不在白名单或令牌不符的连接必须被拒绝。
 - [ ] D5 内部划转、共享子单、`link_outbox`，以及全部两融业务，在 M1 构建中都没有可达的代码路径。
 
 **F. 数据源**
@@ -211,7 +257,9 @@ qp-data 可以同时接入交易网关侧（`qmt_qpd`）和外部行情数据源
 
 **E. 现场小额核验**（纸面撮合不能代替）
 - [ ] E1 CREDIT 字段的单位与缺失值、资金冻结与解冻、实际费用及归属，均在真实柜台小额核对。
-- [ ] E2 紧急停机手册演练：先关新单 → 逐单撤单 → 核验终态与迟到成交。
+- [ ] E2 紧急停机手册演练：先关新单 → 逐单撤单 → 核验终态与迟到成交。`qp down` 在强停未收敛时必须拒绝停止 L2 服务，收敛前裸 `sc stop` 被 SCM 拒绝（1052）；`qp-data` 重启不得连带 L2 重启（§4.2）。STOP 入队后再注入新成交、换会话或并发 `resume`，STOP 必须被拒绝；原票据已失效、随后生成新 `DRAINED` 时，旧 STOP 也必须被拒绝；强杀或断电后重新打开数据库，按 `exec_meta.(clean_shutdown, l2_lifecycle_state)` 与 `ACTIVE` 暂停冷启动关门；计划停机或关机留下的 `kind=SHUTDOWN` 暂停在重启后仍然有效，`RECOVERING` 完成或 `qp up` 都不能解除它（01 §5 G4 ⑥）。
+- [ ] E3 **L0 `order_loop` 上线门**：生产环境不存在可访问、有效的 L0 `order_loop` 写路径（基线 `qmt-gateway@28ec12d` 不运行包含该路由的生产 L0 Web）。由独立 L0 运维交付验收证据，平台只读核对（§4.2）。
+- [ ] E4 **服务与策略分装**：策略 wheel 及其依赖只在 `venv-strat-<strategy_id>` 中；用合成包证明载入副作用只发生在已隔离的 L3 中（01 §4.1、§5 G4 ②）。
 
 ## 9. 待拍板事项
 
