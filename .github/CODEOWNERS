@@ -1,0 +1,16 @@
+# Last matching pattern wins. Sole maintainer today; replace with teams when they exist.
+*                                   @OkabeRintarou
+/packages/qp-contracts/             @OkabeRintarou
+/packages/qp-exec/                  @OkabeRintarou
+/packages/qp-broker-qmt/            @OkabeRintarou
+/schemas/                           @OkabeRintarou
+/golden/                            @OkabeRintarou
+/pyproject.toml                     @OkabeRintarou
+/uv.lock                            @OkabeRintarou
+/packages/qp-strategies/ruff.toml   @OkabeRintarou
+/packages/qp-contracts/ruff.toml    @OkabeRintarou
+/packages/qp-exec/ruff.toml         @OkabeRintarou
+/tools/ci_gates.py                  @OkabeRintarou
+/tools/secret_allowlist.toml        @OkabeRintarou
+/.github/                           @OkabeRintarou
+/doc/                               @OkabeRintarou

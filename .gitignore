@@ -1,0 +1,30 @@
+# local SDK wheels for integration (doc/01 §1.1, §4.2) — never commit
+.vendor/
+# envs
+.venv/
+.venv-*/
+venv-*/
+# python / tooling caches
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.hypothesis/
+.import_linter_cache/
+.coverage
+.coverage.*
+htmlcov/
+# build outputs
+build/
+dist/
+*.egg-info/
+# secret material must never be tracked (also enforced by ci_gates secrets F001)
+*.dpapi
+*.once
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*

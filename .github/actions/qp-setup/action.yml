@@ -1,0 +1,34 @@
+name: qp-setup
+description: Install pinned uv + Python and sync the locked environment.
+inputs:
+  python-version:
+    required: true
+    description: "3.11 | 3.12"
+  sync-args:
+    required: false
+    default: "--all-packages"
+    description: "extra args for uv sync --locked"
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: "0.13.7"
+        python-version: ${{ inputs.python-version }}
+        enable-cache: true
+        cache-dependency-glob: uv.lock
+    - shell: bash
+      run: uv sync --locked --python "${{ inputs.python-version }}" ${{ inputs.sync-args }}
+    - name: verify synced Python runtime
+      shell: bash
+      env:
+        EXPECTED_PYTHON: ${{ inputs.python-version }}
+      run: |
+        uv run --no-sync python -c '
+        import os, platform, sys
+        expected = os.environ["EXPECTED_PYTHON"]
+        actual = f"{sys.version_info.major}.{sys.version_info.minor}"
+        assert actual == expected, f"Expected Python {expected}, got {actual}"
+        assert platform.python_implementation() == "CPython", f"Expected CPython, got {platform.python_implementation()}"
+        assert sys.maxsize > 2**32, "Expected 64-bit Python"
+        '

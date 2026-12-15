@@ -1,0 +1,31 @@
+[project]
+name = "qp-cli"
+version = "0.1.0.dev0"
+description = "Composition root, CLI commands, strategy host, and Windows SCM service host."
+requires-python = ">=3.11,<3.13"
+dependencies = [
+  "qp-contracts",
+  "qp-exec",
+  "qp-broker-qmt",
+  "qp-broker-sim",
+  "qp-data",
+  "qp-monitor",
+]
+
+[project.scripts]
+qp = "qp_cli.main:main"
+
+[tool.uv.sources]
+qp-contracts = { workspace = true }
+qp-exec = { workspace = true }
+qp-broker-qmt = { workspace = true }
+qp-broker-sim = { workspace = true }
+qp-data = { workspace = true }
+qp-monitor = { workspace = true }
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/qp_cli"]
