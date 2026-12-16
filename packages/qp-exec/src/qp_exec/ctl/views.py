@@ -128,12 +128,28 @@ def operations(conn: sqlite3.Connection, *, active_only: bool, limit: int = 200)
     return LongOperationsView(items=tuple(op_view(r) for r in rows))
 
 
+def _audit_scope_filter(scope: str) -> tuple[str, list[object]]:
+    """Exact scope plus every `<scope>:` child; `STRATEGY:<id>` also covers that strategy's `BOOK:<id>:<book>` rows.
+
+    Prefixes are compared with `substr(...) = ?` (case-sensitive, no LIKE wildcards such as `_` or `%`).
+    """
+    prefixes = [scope + ":"]
+    if scope.startswith("STRATEGY:"):
+        prefixes.append("BOOK:" + scope.removeprefix("STRATEGY:") + ":")
+    clause = " OR ".join(["scope_key = ?", *("substr(scope_key, 1, ?) = ?" for _ in prefixes)])
+    args: list[object] = [scope]
+    for prefix in prefixes:
+        args += [len(prefix), prefix]
+    return f"({clause})", args
+
+
 def audit_tail(conn: sqlite3.Connection, params: AuditTailParams) -> AuditTailPage:
     clauses: list[str] = []
     args: list[object] = []
     if params.scope is not None:
-        clauses.append("(scope_key = ? OR scope_key LIKE ?)")
-        args += [params.scope, params.scope + ":%"]
+        clause, scope_args = _audit_scope_filter(params.scope)
+        clauses.append(clause)
+        args += scope_args
     if params.before is not None:
         clauses.append("audit_id < ?")
         args.append(params.before)
