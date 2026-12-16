@@ -374,6 +374,7 @@ def stack_factory(tmp_path: Path) -> Iterator[StackFactory]:
             trading_day=DAY,
             fee_schedule=FEE,
             accounts=tuple(AccountSpec(a, AccountType.STOCK, "E1", CAP) for a in accounts),
+            refuse_outer_job=False,  # sim, as qp_cli derives it; CI runners (e.g. GitHub Windows) sit in a Job
             link=LinkHubConfig(hb_interval_ms=1000, hb_timeout_ms=600_000, hello_timeout_ms=600_000, tick_ms=10),
             alerts=AlertConfig(webhook_url="http://127.0.0.1:9/hook" if webhook else None),
             timing=TimingConfig(

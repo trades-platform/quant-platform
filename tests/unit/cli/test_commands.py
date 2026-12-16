@@ -16,7 +16,7 @@ from qp_cli import exitcodes
 from qp_cli.commands.admin import AdminUsageError, build_request, check_barrier_target, load_evidence
 from qp_cli.commands.up import ensure_web, request_l2_start, run_down, stop_web, web_running
 from qp_cli.config import load_config
-from qp_cli.procs import is_alive, process_create_us
+from qp_cli.procs import is_alive, process_create_us, wait_gone
 from qp_cli.runstate import L2StatusFile, LaunchRecord, classify_l2, write_json_atomic
 from qp_contracts.model.ctl_views import BarrierRowView, BarriersView
 
@@ -174,5 +174,7 @@ def test_web_only_starts_once_and_down_web_stops_it(tmp_path: Path, write_sim_co
     assert ensure_web(cfg, required=True) == exitcodes.OK
     assert web_running(cfg)["pid"] == rec["pid"]  # type: ignore[index]
     assert stop_web(cfg)
-    os.waitpid(rec["pid"], 0)
+    assert wait_gone(rec["pid"], rec["proc_create_us"], timeout_s=30)
+    if sys.platform != "win32":
+        os.waitpid(rec["pid"], 0)  # reap the zombie of our own (detached) child; Windows has no zombies
     assert web_running(cfg) is None

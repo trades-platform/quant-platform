@@ -25,14 +25,18 @@ from __future__ import annotations
 
 import base64
 import binascii
+import ctypes
 import os
 import re
 import stat
 import sys
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
+from ctypes import wintypes
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, NoReturn, Protocol, TypeVar
+
+from qp_cli.procs import bind_signatures
 
 if TYPE_CHECKING:
     from typing_extensions import override
@@ -133,15 +137,28 @@ def check_posix_permissions(path: Path) -> None:
         raise SecretError("E_SECRET_PERMS", f"{path.name} must not be group/other accessible (chmod 0400)")
 
 
+class _DataBlob(ctypes.Structure):
+    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def dpapi_signatures() -> dict[str, dict[str, tuple[tuple[Any, ...], Any]]]:
+    """Exact DPAPI prototypes per DLL: ctypes defaults to 32-bit `int`, truncating 64-bit pointers/HLOCALs."""
+    pblob = ctypes.POINTER(_DataBlob)
+    protect = ((pblob, wintypes.LPCWSTR, pblob, wintypes.LPVOID, wintypes.LPVOID, wintypes.DWORD, pblob), wintypes.BOOL)
+    unprotect = (
+        (pblob, ctypes.POINTER(wintypes.LPWSTR), pblob, wintypes.LPVOID, wintypes.LPVOID, wintypes.DWORD, pblob),
+        wintypes.BOOL,
+    )
+    return {
+        "crypt32": {"CryptProtectData": protect, "CryptUnprotectData": unprotect},
+        "kernel32": {"LocalFree": ((wintypes.HLOCAL,), wintypes.HLOCAL)},
+    }
+
+
 if sys.platform == "win32":
-    import ctypes
-    from ctypes import wintypes
-
-    class _DataBlob(ctypes.Structure):
-        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
-
-    _crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
-    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _sigs = dpapi_signatures()
+    _crypt32 = bind_signatures(ctypes.WinDLL("crypt32", use_last_error=True), _sigs["crypt32"])
+    _kernel32 = bind_signatures(ctypes.WinDLL("kernel32", use_last_error=True), _sigs["kernel32"])
     _CRYPTPROTECT_UI_FORBIDDEN = 0x1
 
     def _blob(data: bytes) -> tuple[_DataBlob, ctypes.Array[ctypes.c_char]]:

@@ -6,25 +6,52 @@ recorded one", so a reused PID never masquerades as the old L2 / qp-web / build 
 
 from __future__ import annotations
 
+import ctypes
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Mapping, Sequence
+from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+
+def kernel32_signatures() -> dict[str, tuple[tuple[Any, ...], Any]]:
+    """Exact prototypes of every kernel32 call below: ctypes defaults to 32-bit `int`, truncating 64-bit HANDLEs."""
+    handle, ok, lpfiletime = wintypes.HANDLE, wintypes.BOOL, wintypes.LPFILETIME
+    return {
+        "OpenProcess": ((wintypes.DWORD, wintypes.BOOL, wintypes.DWORD), handle),
+        "GetExitCodeProcess": ((handle, wintypes.LPDWORD), ok),
+        "GetProcessTimes": ((handle, lpfiletime, lpfiletime, lpfiletime, lpfiletime), ok),
+        "TerminateProcess": ((handle, wintypes.UINT), ok),
+        "CloseHandle": ((handle,), ok),
+        "GetCurrentProcess": ((), handle),
+        "SetPriorityClass": ((handle, wintypes.DWORD), ok),
+    }
+
+
+def bind_signatures(lib: Any, table: dict[str, tuple[tuple[Any, ...], Any]]) -> Any:
+    for name, (argtypes, restype) in table.items():
+        fn = getattr(lib, name)
+        fn.argtypes = list(argtypes)
+        fn.restype = restype
+    return lib
+
 
 if sys.platform == "win32":
-    import ctypes
-    from ctypes import wintypes
-
-    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32 = bind_signatures(ctypes.WinDLL("kernel32", use_last_error=True), kernel32_signatures())
     _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     _PROCESS_TERMINATE = 0x0001
     _STILL_ACTIVE = 259
     _DETACHED_PROCESS = 0x00000008
     _CREATE_NEW_PROCESS_GROUP = 0x00000200
+    _PROCESS_MODE_BACKGROUND_BEGIN = 0x00100000
 
     def _open(pid: int, access: int) -> int:
+        if pid <= 0 or pid > 0xFFFFFFFF:
+            return 0
         return int(_k32.OpenProcess(access, False, pid) or 0)
 
     def process_create_us(pid: int) -> int | None:
@@ -57,6 +84,9 @@ if sys.platform == "win32":
             return bool(_k32.TerminateProcess(handle, 1))
         finally:
             _k32.CloseHandle(handle)
+
+    def lower_priority_background() -> None:
+        _k32.SetPriorityClass(_k32.GetCurrentProcess(), _PROCESS_MODE_BACKGROUND_BEGIN)
 
     _DETACH_KW: dict[str, object] = {"creationflags": _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP}
 
@@ -97,6 +127,12 @@ else:
             return False
         return True
 
+    def lower_priority_background() -> None:
+        try:
+            os.nice(10)
+        except OSError:
+            return
+
     _DETACH_KW = {"start_new_session": True}
 
 
@@ -111,6 +147,16 @@ def is_alive(pid: int | None, create_us: int | None) -> bool:
         return True
     # Linux clock-tick granularity is 10 ms; Windows FILETIME is exact. Allow one tick of rounding.
     return abs(actual - create_us) <= 10_000
+
+
+def wait_gone(pid: int, create_us: int | None, timeout_s: float = 10.0, poll_s: float = 0.05) -> bool:
+    """Poll until the exact recorded process instance is gone; works for non-child / detached PIDs on every OS."""
+    deadline = time.monotonic() + timeout_s
+    while is_alive(pid, create_us):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll_s)
+    return True
 
 
 def terminate_verified(pid: int, create_us: int | None) -> bool:
