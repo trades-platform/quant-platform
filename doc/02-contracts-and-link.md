@@ -106,6 +106,7 @@ packages/qp-contracts/src/qp_contracts/
 - `TargetState`: `ACCEPTED`, `WORKING`, `REJECTED`, `DONE`, `EXPIRED`, `SUPERSEDED`, `WITHDRAWN`, `ABORTED`
 - `DispatchState`: `PREPARED`, `DISPATCHING`, `UNKNOWN`, `ACKED`, `TERMINAL`, `ABORTED_BEFORE_SEND`
 - `BlockedReason`: `ACCOUNT_GATE_CLOSED`, `T1_UNSELLABLE`, `LIMIT_UP_DOWN`, `QUOTE_STALE`, `REF_UNAVAILABLE`, `SUSPENDED`, `UNSUPPORTED`, `QUOTA`, `INTERLOCK`
+- `BarrierState`: `OPEN`, `SCANNED_1`, `SCANNED_STABLE`, `VIEW_CHECKED`, `VERIFIED`, `MANUAL_HOLD`, `FAILED`（与 `resync_barriers.state` 的 CHECK 一致；视图字段仍是 `ShortStr`，只用于识别）
 - `PauseKind`: `MANUAL`, `SHUTDOWN`, `EMERGENCY`；`L2LifecycleState`: `RUNNING`, `DRAINING`, `STOPPING`, `STOPPED_CLEAN`；`L2State`: `RECOVERING`, `READY`, `PAUSED`；`HostState`: `WARMING`, `READY`, `DEGRADED`
 
 ### 3.2 `BizGroup` 与 M1 启用矩阵
@@ -329,7 +330,12 @@ flowchart TB
 ```
 
 - **传输**：仅监听 **`127.0.0.1:<端口>`** 回环 TCP（stdlib asyncio），共用 `qp_contracts.wire` 严格帧。**内部无鉴权，统一提供单套全量视图**；未知 `t` 关闭连接，写动作 `params` 设置 `forbid_unknown_fields=True`。
-- **握手防错接**：`hello{client, proto_minor, expected_env, expected_execution_group, expected_db_id?}` → `welcome{env, execution_group, db_id, boot_seq, l2_boot_id, proto_minor, lifecycle_state, limits, server_us}`；环境、执行组、`db_id` 或主次协议不兼容即 `reject`（防止仿真与实盘误连）。
+- **握手防错接**：`hello{client, proto_minor, expected_env, expected_execution_group, expected_db_id?, capabilities?}` → `welcome{env, execution_group, db_id, boot_seq, l2_boot_id, proto_minor, lifecycle_state, limits, server_us, capabilities?}`；环境、执行组、`db_id` 或主次协议不兼容即 `reject`（防止仿真与实盘误连）。
+- **次版本**：`CTL_PROTO_MINOR = 1`。线上缺 `proto_minor` 一律按固定常量 `CTL_PROTO_MINOR_ABSENT = 1` 解释（两处默认值引用它，而不是 `CTL_PROTO_MINOR`）；发送方总是写 `CTL_PROTO_MINOR`，只有值为 1 时被 `omit_defaults` 省略。服务端对 `hello.proto_minor` 不符回 `reject{E_MISMATCH}`；客户端对 `welcome.proto_minor` 不符同样以 `E_MISMATCH` 关闭。
+- **能力协商**：`CTL_CAPABILITIES` 列出本版契约定义的全部令牌（`audit_receipt`, `bounded_intents`, `current_targets`, `err_detail`, `long_scope`, `pause_cancel_open`, `resume_preview`, `scoped_writes`, `switch_cas`）。每端只声明自己真正实现的子集（`CtlServerIdentity.capabilities`、`CtlClient(capabilities=…)`，默认都为空）；`welcome.capabilities` 是二者交集（排序、忽略未知与重复令牌），按连接保存。客户端收到不属于自己所发集合的令牌即 `E_PROTOCOL` 关闭。**缺失一律按不支持处理**，不得用字段的业务默认值（`()`、`None`、`false`）推断对端能力。能力为空时握手字节与旧版逐字节相同。
+- **错误详情**：`CtlResp.detail: CtlErrDetail{reason?, operation_id?} | None`，只在 `status = "ERR"` 时允许（`OK` 带 `detail` 解码即失败）；`E_BUSY` 用 `operation_id` 指向占用者，其余拒绝用固定短码 `reason`（如 `VERSION_MISMATCH`、`REQUEST_KEY_DIGEST_MISMATCH`）。客户端事件 `CtlResponseReceived` 附带应答帧的 `Envelope.ts_us`。
+- **范围（`scope_key`）**：每个动作在注册表里带 `scope_kinds` 与 `scope_source ∈ {FIXED_GLOBAL, PARAMS, CHOSEN, DB}`（表见 §9.3）。服务端在信封校验阶段用 `check_scope` 检查：范围类型不在允许集合、或与参数唯一决定的范围（`expected_scope_key`）不等 → `E_SCOPE{field: "scope_key"}`，不进事务；`DB` 类由 L2 在写事务内对真实行核对。读与 `watch` 只接受 `GLOBAL`。视图与 `audit_tail.scope` 中的范围串类型为 `ScopeKeyStr`（与 `ShortStr` 同形、上限 96 字符，`BOOK:<64>:<16>` 共 86 字符），语法另由 `parse_scope_key` 严验。
+- **保留请求键**：以 `sys:` 开头的 `request_key` 留给 L2 自己的确定性系统审计行；外部写请求与 `audit_receipt` 查询使用这种键一律 `E_INVALID_PARAMS{field: "request_key"}`。
 - **公共写语义（全写动作统一）**：
   1. **实例上下文 `ctx{env, execution_group, db_id, boot_seq}`**：由发起方（浏览器或 CLI）传入当时所见值，L2 逐项比对，不符返 `E_STALE_CONTEXT`；
   2. **持久请求键 `request_key`**：每次人为确认生成一次；服务端计算规范摘要 `D`（覆盖动作、规范化 `scope_key`、目标标识、期望版本、参数与证据摘要）。先按 `audit_log.request_key` 查重（同键同 `D` 返回首次业务结果，同键异 `D` 返回 `E_CONFLICT`），再做精确版本 CAS；不跨 `boot_seq` 重放；
@@ -343,11 +349,13 @@ flowchart TB
 | 视图 | 用途与上限 |
 |---|---|
 | `runtime_info` | 固定分段（`env`, `db_id`, `config`, `lifecycle`, `loop`, `journal`, `sessions[]`, `ref`, `recon`, `alert`, `ctl`, `gateway`, `data`）+ 有界数组（`actors[]≤64`, `children[]≤策略上限+2`, `data.sources[]≤16`）；每分段带 `obs{state: DISABLED\|UNOBSERVED\|OK\|STALE, sampled_us}`；编码 ≤ 128 KiB |
-| `account_gates` / `book_ledger` / `open_intents` | `LedgerReadPort` 交易门、子账本、活动单 |
-| `barriers` / `baselines` / `ledger_detail` / `risk_and_queues` | 屏障与 4 项 `trusted_origin` 诊断、基线与未核销异常、全量现金/持仓/预占/互锁、四级暂停与 P0–P3 队列 |
-| `strategy_sessions` / `strategy_catalog` / `strategy_generations` | 进程/租约/`link` 背压与可选触发计划摘要/计数（`api_version`, `plan_hash`, `plan_summary`, `triggers`）、三独立状态与 `last_run`、代次分页（`limit≤50`） |
+| `account_gates` / `book_ledger` / `open_intents` | `LedgerReadPort` 交易门、子账本、活动单；`open_intents` 另带 `truncated?`、`total?`（`bounded_intents`：超过 512 条按 `(created_us, cid)` 升序截断；`truncated is None` 表示完整性未知） |
+| `barriers` / `baselines` / `ledger_detail` / `risk_and_queues` | 屏障、水位与回放标记（`trusted_origin` 只给合取结果与原始输入，不做逐项诊断；`WatermarkRowView.observe_all?` 只是当前事实）、基线与未核销异常、全量现金/持仓/预占/互锁、四级暂停与 P0–P3 队列。三种屏障相关行各带 `domain?: ExecDomain`，屏障行另带 `segment?`，对照键为 `(domain, account_id, segment)`，任一缺失不得并排对照。`BarrierRowView.state` 线上保持 `ShortStr`，识别用枚举 `BarrierState`（未知值按未闭合处理） |
+| `strategy_sessions` / `strategy_catalog` / `strategy_generations` | 进程/租约/`link` 背压与可选触发计划摘要/计数（`api_version`, `plan_hash`, `plan_summary`, `triggers`）、`current_targets[]{book, generation, target_id, state, state_ver, blocked}` 与 `loop_lag_ms?`/`data_lag_ms?`（`current_targets`：每个在册策略恰一行，`()` 表示确无活动目标）；三独立状态、`last_run` 与 `book_ver?`（`switch_cas`：`None` 表示还没有 book 行）；代次分页（`limit≤50`） |
 | `config_blob` / `platform_config` / `target_detail` | 参数或 book 配置规范原文（≤64 KiB）、静态平台配置（无凭据）、目标逐腿路由与算法进度 |
 | `activity` / `audit_tail` / `data_subscribers` / `operation(s)` / `env_refs` | 游标分页历史（`limit≤200`）、含 `BOOK` 范围的审计尾部、`qp-data` 订阅者分页、长动作查询、环境引用展示 |
+| `resume_preview{pause_id, pause_ver}` | 解除一条 `MANUAL` 暂停的影响预览：同一观察点下的其他生效暂停、受影响账户（账户级与标的级未闭合屏障）、策略与当前目标、每条（策略, book, 账户）路径的剩余门（`blockers` / `new_target_blockers`，后者不含只与当前目标有关的三项）、按标的升序的逐腿屏障命中 `(barrier_id, barrier_state_ver)`、`may_trade` / `open_for_new` / `last_gate`；超出上限时 `complete = false` 加 `incomplete_reason`。`evidence_digest = resume_preview_digest(view)`：去掉 `as_of_us` 与它自己后对完整视图做排序键 JSON 的 SHA-256。不符合 `MANUAL`/`ACTIVE`/版本的暂停整个读报错 |
+| `audit_receipt{request_key}` | 按请求键查一条写的首次已提交结果：`COMMITTED` 时带审计行、`digest`、`same_boot` 与**恰好一个**按动作投影的结果字段（`pause` / `freeze` / `deploy` / `accepted` / `barrier` / `ok`），长动作另附当前 `operation`；`NOT_FOUND` 只有 4 个键，含义是“截至此刻未见已提交记录”（从未到达、被拒绝、尚未提交三者无法区分），不等于“未执行” |
 
 - **`watch` / `unwatch`**：主题包括 `gate_changed`, `barrier_updated`, `unknown_detected`, `anomaly_logged`, `strategy_changed`, `pause_changed`, `lifecycle_changed`, `module_changed`, `ledger_changed`, `operation_changed`, `audit_appended`；`watch` 应答带各主题当前 `topic_ver` 作为先订阅后取快照栅栏；队列内按主题合并受影响键集合（超限退化为整主题失效），慢消费者直接断连不反压 Actor。
 
@@ -365,3 +373,18 @@ flowchart TB
 | `shutdown`（长） / `shutdown_abort` | 状态幂等 / 轮次绑定 | — / `shutdown_attempt`（仅 `DRAINING` 接受） | Web + CLI |
 | `resume`（`MANUAL`） | 版本 CAS | `pause_id`, `pause_ver`, `require_kind="MANUAL"`（L2 核对库内真实 `kind`） | Web（带预览）+ CLI |
 | `resume`（`SHUTDOWN`/`EMERGENCY`）、`shutdown_verify`、`barrier_close`、`unfreeze` | 版本 CAS + 核验/柜台证据 | 精确 `pause_id/pause_ver` 或 `barrier_id/state_ver` + 本地导入证据文件 | **仅 CLI**（无 Web 路径） |
+
+**动作 → 范围**（`ActionSpec.scope_kinds` / `scope_source`；黄金向量 `golden/ctl/write_scopes.json`）：
+
+| 动作 | 允许的范围类型 | 来源 | 必须等于 |
+|---|---|---|---|
+| `pause` | GLOBAL, ACCOUNT, STRATEGY, BOOK | CHOSEN | 调用方显式选择；`SYMBOL` → `E_SCOPE` |
+| `freeze` | ACCOUNT, SYMBOL | PARAMS | `ACCOUNT:<account_id>` 或 `SYMBOL:<account_id>:<symbol>` |
+| `resume`, `shutdown_verify` | GLOBAL, ACCOUNT, STRATEGY, BOOK | DB | 库中该暂停行的 `scope_key` |
+| `barrier_close` | ACCOUNT | DB | `ACCOUNT:<屏障的 account_id>`，且屏障为账户级 |
+| `unfreeze` | SYMBOL | DB | `SYMBOL:<account_id>:<symbol>`，且屏障为标的级 |
+| `strat_deploy/switch/start/stop/restart` | STRATEGY | PARAMS | `STRATEGY:<strategy_id>` |
+| `withdraw` | BOOK | PARAMS | `BOOK:<strategy_id>:<book>` |
+| `data_restart`, `shutdown`, `shutdown_abort` | GLOBAL | FIXED_GLOBAL | `GLOBAL` |
+
+`DB` 类在写事务内按固定次序核对：行不存在 → `E_NOT_FOUND`；范围不等 → `E_SCOPE`；种类/状态不符 → `E_CONFLICT{reason}`；版本不符 → `E_CONFLICT{VERSION_MISMATCH}`。摘要 `D` 覆盖 `(action, scope_key, 完整 params)`，因此同一请求键不得换范围重发；全部 15 个写 Params 与现有黄金摘要不变。

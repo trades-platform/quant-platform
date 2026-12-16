@@ -7,6 +7,10 @@
       "name": "account_gates",
       "params_type": "AccountOptParams",
       "result_type": "AccountGatesResult",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -16,6 +20,23 @@
       "name": "activity",
       "params_type": "ActivityParams",
       "result_type": "ActivityPage",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "audit_receipt",
+      "params_type": "AuditReceiptParams",
+      "result_type": "AuditReceiptView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -25,6 +46,10 @@
       "name": "audit_tail",
       "params_type": "AuditTailParams",
       "result_type": "AuditTailPage",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -34,6 +59,10 @@
       "name": "barrier_close",
       "params_type": "BarrierCloseParams",
       "result_type": "BarrierCloseResult",
+      "scope_kinds": [
+        "ACCOUNT"
+      ],
+      "scope_source": "DB",
       "web_allowed": false
     },
     {
@@ -43,6 +72,10 @@
       "name": "barriers",
       "params_type": "EmptyParams",
       "result_type": "BarriersView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -52,6 +85,10 @@
       "name": "baselines",
       "params_type": "EmptyParams",
       "result_type": "BaselinesView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -61,6 +98,10 @@
       "name": "book_ledger",
       "params_type": "AccountReqParams",
       "result_type": "BookLedgerView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -70,6 +111,10 @@
       "name": "config_blob",
       "params_type": "ConfigBlobParams",
       "result_type": "ConfigBlobView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -79,6 +124,10 @@
       "name": "data_restart",
       "params_type": "DataRestartParams",
       "result_type": "OkResult",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -88,6 +137,10 @@
       "name": "data_subscribers",
       "params_type": "DataSubscribersParams",
       "result_type": "DataSubscribersPage",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -97,6 +150,10 @@
       "name": "env_refs",
       "params_type": "EnvRefsParams",
       "result_type": "EnvRefsView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -106,6 +163,11 @@
       "name": "freeze",
       "params_type": "FreezeParams",
       "result_type": "FreezeAck",
+      "scope_kinds": [
+        "ACCOUNT",
+        "SYMBOL"
+      ],
+      "scope_source": "PARAMS",
       "web_allowed": true
     },
     {
@@ -115,6 +177,10 @@
       "name": "ledger_detail",
       "params_type": "StrategyOptParams",
       "result_type": "LedgerDetailView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -124,6 +190,10 @@
       "name": "open_intents",
       "params_type": "AccountReqParams",
       "result_type": "OpenIntentsResult",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -133,6 +203,10 @@
       "name": "operation",
       "params_type": "OperationQueryParams",
       "result_type": "LongOperationView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -142,6 +216,10 @@
       "name": "operations",
       "params_type": "OperationsParams",
       "result_type": "LongOperationsView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -151,6 +229,13 @@
       "name": "pause",
       "params_type": "PauseParams",
       "result_type": "PauseResult",
+      "scope_kinds": [
+        "ACCOUNT",
+        "BOOK",
+        "GLOBAL",
+        "STRATEGY"
+      ],
+      "scope_source": "CHOSEN",
       "web_allowed": true
     },
     {
@@ -160,6 +245,10 @@
       "name": "ping",
       "params_type": "EmptyParams",
       "result_type": "PingResult",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -169,6 +258,10 @@
       "name": "platform_config",
       "params_type": "EmptyParams",
       "result_type": "PlatformConfigView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -178,6 +271,26 @@
       "name": "resume",
       "params_type": "ResumeParams",
       "result_type": "PauseResult",
+      "scope_kinds": [
+        "ACCOUNT",
+        "BOOK",
+        "GLOBAL",
+        "STRATEGY"
+      ],
+      "scope_source": "DB",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "resume_preview",
+      "params_type": "ResumePreviewParams",
+      "result_type": "ResumePreviewView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -187,6 +300,10 @@
       "name": "risk_and_queues",
       "params_type": "EmptyParams",
       "result_type": "RiskQueuesView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -196,6 +313,10 @@
       "name": "runtime_info",
       "params_type": "EmptyParams",
       "result_type": "RuntimeInfoView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -205,6 +326,10 @@
       "name": "shutdown",
       "params_type": "ShutdownParams",
       "result_type": "AcceptedOpResult",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -214,6 +339,10 @@
       "name": "shutdown_abort",
       "params_type": "ShutdownAbortParams",
       "result_type": "OkResult",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -223,6 +352,13 @@
       "name": "shutdown_verify",
       "params_type": "ShutdownVerifyParams",
       "result_type": "OkResult",
+      "scope_kinds": [
+        "ACCOUNT",
+        "BOOK",
+        "GLOBAL",
+        "STRATEGY"
+      ],
+      "scope_source": "DB",
       "web_allowed": false
     },
     {
@@ -232,6 +368,10 @@
       "name": "strat_deploy",
       "params_type": "StratDeployParams",
       "result_type": "StratDeployResult",
+      "scope_kinds": [
+        "STRATEGY"
+      ],
+      "scope_source": "PARAMS",
       "web_allowed": true
     },
     {
@@ -241,6 +381,10 @@
       "name": "strat_restart",
       "params_type": "StratStopParams",
       "result_type": "AcceptedOpResult",
+      "scope_kinds": [
+        "STRATEGY"
+      ],
+      "scope_source": "PARAMS",
       "web_allowed": true
     },
     {
@@ -250,6 +394,10 @@
       "name": "strat_start",
       "params_type": "StratStartParams",
       "result_type": "AcceptedOpResult",
+      "scope_kinds": [
+        "STRATEGY"
+      ],
+      "scope_source": "PARAMS",
       "web_allowed": true
     },
     {
@@ -259,6 +407,10 @@
       "name": "strat_stop",
       "params_type": "StratStopParams",
       "result_type": "AcceptedOpResult",
+      "scope_kinds": [
+        "STRATEGY"
+      ],
+      "scope_source": "PARAMS",
       "web_allowed": true
     },
     {
@@ -268,6 +420,10 @@
       "name": "strat_switch",
       "params_type": "StratSwitchParams",
       "result_type": "AcceptedOpResult",
+      "scope_kinds": [
+        "STRATEGY"
+      ],
+      "scope_source": "PARAMS",
       "web_allowed": true
     },
     {
@@ -277,6 +433,10 @@
       "name": "strat_validate",
       "params_type": "StratValidateParams",
       "result_type": "StratValidateResult",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -286,6 +446,10 @@
       "name": "strategy_catalog",
       "params_type": "StrategyOptParams",
       "result_type": "StrategyCatalogView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -295,6 +459,10 @@
       "name": "strategy_generations",
       "params_type": "StrategyGenerationsParams",
       "result_type": "StrategyGenerationsPage",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -304,6 +472,10 @@
       "name": "strategy_sessions",
       "params_type": "EmptyParams",
       "result_type": "StrategySessionsView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -313,6 +485,10 @@
       "name": "target_detail",
       "params_type": "TargetDetailParams",
       "result_type": "TargetDetailView",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -322,6 +498,10 @@
       "name": "unfreeze",
       "params_type": "BarrierCloseParams",
       "result_type": "BarrierCloseResult",
+      "scope_kinds": [
+        "SYMBOL"
+      ],
+      "scope_source": "DB",
       "web_allowed": false
     },
     {
@@ -331,6 +511,10 @@
       "name": "unwatch",
       "params_type": "UnwatchParams",
       "result_type": "OkResult",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -340,6 +524,10 @@
       "name": "watch",
       "params_type": "WatchParams",
       "result_type": "WatchResult",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
       "web_allowed": true
     },
     {
@@ -349,8 +537,12 @@
       "name": "withdraw",
       "params_type": "WithdrawParams",
       "result_type": "OkResult",
+      "scope_kinds": [
+        "BOOK"
+      ],
+      "scope_source": "PARAMS",
       "web_allowed": true
     }
   ],
-  "count": 39
+  "count": 41
 }

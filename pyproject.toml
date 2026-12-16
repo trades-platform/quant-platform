@@ -61,6 +61,9 @@ outputs = [
   "golden/ctl/actions.json",
   "golden/ctl/frames.json",
   "golden/ctl/handshake.json",
+  "golden/ctl/write_scopes.json",
+  "golden/ctl/capabilities.json",
+  "golden/ctl/resume_preview.json",
   "golden/lifecycle/drain_decisions.json",
   "golden/lifecycle/cold_start.json",
 ]

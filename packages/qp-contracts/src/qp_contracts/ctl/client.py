@@ -8,9 +8,10 @@ from typing import Literal
 
 import msgspec
 
-from qp_contracts.ctl.actions import ACTIONS, InstanceCtx
+from qp_contracts.ctl.actions import ACTIONS, InstanceCtx, is_external_request_key
 from qp_contracts.ctl.errors import CtlCode, from_wire_code
 from qp_contracts.ctl.messages import (
+    CTL_CAPABILITIES,
     CTL_MESSAGES,
     CTL_PROTO_MINOR,
     CtlBye,
@@ -47,6 +48,7 @@ class CtlRejected:
 @dataclass(frozen=True, slots=True)
 class CtlResponseReceived:
     resp: CtlResp
+    ts_us: int | None = None  # Envelope.ts_us of the response frame (L2 clock)
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +75,7 @@ class CtlRequestMeta:
 class CtlClient:
     """Sans-IO client for loopback qp-ctl/1 (no auth; verifies env/group/db_id mismatch)."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only identity/limit/capability settings of one connection
         self,
         *,
         client_name: str,
@@ -81,13 +83,20 @@ class CtlClient:
         expected_execution_group: str,
         expected_db_id: str | None = None,
         max_frame_bytes: int = MAX_FRAME_BYTES,
+        capabilities: tuple[str, ...] = (),
     ) -> None:
+        unknown = sorted(set(capabilities) - set(CTL_CAPABILITIES))
+        if unknown:
+            raise ValueError(f"unknown qp-ctl capabilities: {unknown}")
         self.client_name = client_name
         self.expected_env = expected_env
         self.expected_execution_group = expected_execution_group
         self.expected_db_id = expected_db_id
         self.state: CtlClientState = "INIT"
         self.welcome: CtlWelcome | None = None
+        self.offered_capabilities: tuple[str, ...] = tuple(sorted(set(capabilities)))
+        # Negotiated per connection; empty until welcome (missing token == not supported).
+        self.capabilities: frozenset[str] = frozenset()
         self._max_frame_bytes = max_frame_bytes
         self._decoder = FrameDecoder(max_frame_bytes=max_frame_bytes)
         self._next_req_id = 1
@@ -102,6 +111,7 @@ class CtlClient:
             expected_env=self.expected_env,
             expected_execution_group=self.expected_execution_group,
             expected_db_id=self.expected_db_id,
+            capabilities=self.offered_capabilities,
         )
         self._out.append(encode_frame("hello", hello, ts_us=now_us, max_frame_bytes=self._max_frame_bytes))
         self.state = "AWAIT_WELCOME"
@@ -124,6 +134,8 @@ class CtlClient:
         if spec.kind == "write":
             if m.ctx is None or not m.request_key:
                 raise ValueError(f"write action '{action}' requires ctx and request_key")
+            if not is_external_request_key(m.request_key):
+                raise ValueError("request_key must not use the reserved system prefix")
         elif m.request_key is not None:
             raise ValueError(f"non-write action '{action}' must not supply request_key")
 
@@ -158,6 +170,13 @@ class CtlClient:
             if mismatch:
                 self.close(CtlCode.E_MISMATCH, "welcome identity mismatch", now_us=now_us)
                 return [CtlClosed(CtlCode.E_MISMATCH, "welcome identity mismatch")]
+            if payload.proto_minor != CTL_PROTO_MINOR:
+                self.close(CtlCode.E_MISMATCH, "welcome proto_minor mismatch", now_us=now_us)
+                return [CtlClosed(CtlCode.E_MISMATCH, "welcome proto_minor mismatch")]
+            if not set(payload.capabilities) <= set(self.offered_capabilities):
+                self.close(CtlCode.E_PROTOCOL, "welcome capabilities exceed hello", now_us=now_us)
+                return [CtlClosed(CtlCode.E_PROTOCOL, "welcome capabilities exceed hello")]
+            self.capabilities = frozenset(payload.capabilities)
             self.welcome = payload
             self.state = "OPEN"
             return [CtlConnected(payload)]
@@ -167,15 +186,19 @@ class CtlClient:
         self.close(CtlCode.E_PROTOCOL, f"unexpected '{t}' during handshake", now_us=now_us)
         return [CtlClosed(CtlCode.E_PROTOCOL, f"unexpected '{t}' during handshake")]
 
-    def _handle_open_payload(self, t: str, payload: QpStruct, *, now_us: int) -> list[CtlClientEvent]:
+    def _handle_open_payload(
+        self, t: str, payload: QpStruct, *, now_us: int, ts_us: int | None = None
+    ) -> list[CtlClientEvent]:
         if isinstance(payload, CtlResp):
-            return [CtlResponseReceived(payload)]
+            return [CtlResponseReceived(payload, ts_us)]
         if isinstance(payload, CtlEvent):
             return [CtlEventReceived(payload)]
         self.close(CtlCode.E_PROTOCOL, f"unexpected '{t}' in OPEN", now_us=now_us)
         return [CtlClosed(CtlCode.E_PROTOCOL, f"unexpected '{t}' in OPEN")]
 
-    def _handle_frame(self, t: str, raw_p: msgspec.Raw, *, now_us: int) -> list[CtlClientEvent]:
+    def _handle_frame(
+        self, t: str, raw_p: msgspec.Raw, *, now_us: int, ts_us: int | None = None
+    ) -> list[CtlClientEvent]:
         cls = CTL_MESSAGES.get(("S2C", t))
         if cls is None:
             self.close(CtlCode.E_PROTOCOL, f"unexpected frame '{t}'", now_us=now_us)
@@ -190,7 +213,7 @@ class CtlClient:
             return [CtlClosed(payload.code, payload.reason or "server bye")]
         if self.state == "AWAIT_WELCOME":
             return self._handle_handshake_payload(t, payload, now_us=now_us)
-        return self._handle_open_payload(t, payload, now_us=now_us)
+        return self._handle_open_payload(t, payload, now_us=now_us, ts_us=ts_us)
 
     def _is_closed(self) -> bool:
         return self.state == "CLOSED"
@@ -215,7 +238,7 @@ class CtlClient:
                 self.close(code, exc.detail, now_us=now_us)
                 events.append(CtlClosed(code, exc.detail))
                 break
-            events.extend(self._handle_frame(env.t, env.p, now_us=now_us))
+            events.extend(self._handle_frame(env.t, env.p, now_us=now_us, ts_us=env.ts_us))
         return events
 
     def data_to_send(self) -> bytes:

@@ -18,22 +18,34 @@ from qp_contracts.ctl.actions import (
     ACTIONS,
     AccountOptParams,
     BarrierCloseParams,
+    DataRestartParams,
     EmptyParams,
     FreezeParams,
     InstanceCtx,
     PauseParams,
+    ResumeParams,
+    ShutdownAbortParams,
     ShutdownParams,
+    ShutdownVerifyParams,
     StratDeployParams,
+    StratStartParams,
+    StratStopParams,
     StratSwitchParams,
     WatchParams,
+    WithdrawParams,
+    check_scope,
+    expected_scope_key,
 )
-from qp_contracts.ctl.canonical import ctl_params_digest
-from qp_contracts.ctl.client import CtlClient, CtlRequestMeta
+from qp_contracts.ctl.canonical import ctl_params_digest, with_resume_preview_digest
+from qp_contracts.ctl.client import CtlClient, CtlClosed, CtlRequestMeta
 from qp_contracts.ctl.errors import CtlCode
 from qp_contracts.ctl.messages import (
+    CTL_CAPABILITIES,
     CTL_MESSAGES,
     CTL_PROTO_MINOR,
+    CTL_PROTO_MINOR_ABSENT,
     CtlBye,
+    CtlErrDetail,
     CtlEvent,
     CtlHello,
     CtlLimits,
@@ -56,6 +68,7 @@ from qp_contracts.enums import (
     OrderBiz,
     PauseKind,
     PriceType,
+    Readiness,
     TargetState,
 )
 from qp_contracts.ids import (
@@ -95,6 +108,14 @@ from qp_contracts.link.messages import (
 from qp_contracts.model.ctl_views import (
     EvidenceBlob,
     PlatformConfigView,
+    PreviewAccount,
+    PreviewBarrierRef,
+    PreviewLeg,
+    PreviewPath,
+    PreviewPause,
+    PreviewStrategy,
+    PreviewTarget,
+    ResumePreviewView,
 )
 from qp_contracts.model.market import InstrumentMeta
 from qp_contracts.model.order import OrderRequest
@@ -932,6 +953,41 @@ def _gen_wire_and_link_golden(out_dir: Path) -> None:
     )
 
 
+def _sample_book_config() -> BookConfig:
+    return BookConfig(
+        book="main",
+        capital_e4=1_000_000 * E4,
+        routes=(RouteEntry(account_id="acct_1", share_e8=E8, allocation_e4=1_000_000 * E4),),
+        universe=UniverseConfig(),
+        enabled_biz=(OrderBiz.BUY, OrderBiz.SELL),
+        exec_default=ExecProfile(name="default", params=DirectLimitParams()),
+        exec_allowed={"default": ProfileBounds(algo="DirectLimit")},
+        max_gross_e4=1_000_000 * E4,
+        max_name_e4=200_000 * E4,
+        max_daily_buy_e4=500_000 * E4,
+        max_orders_per_min=60,
+        max_open_orders=100,
+        max_cancels_per_min=60,
+        max_signal_age_ms=5000,
+        max_ttl_ms=300_000,
+    )
+
+
+def _sample_deploy_params() -> StratDeployParams:
+    return StratDeployParams(
+        strategy_id="alpha_1",
+        spec=GenerationSpec(
+            wheel_sha256=_SAMPLE_SHA,
+            entry_point="alpha_1",
+            env_id=_SAMPLE_ENV_ID,
+            params_hash=_SAMPLE_SHA,
+            book_cfg_hash=_SAMPLE_SHA,
+        ),
+        params_canonical='{"lookback":20}',
+        book_config=_sample_book_config(),
+    )
+
+
 def _gen_ctl_and_lifecycle_golden(out_dir: Path) -> None:
     scope_inputs = [
         "GLOBAL",
@@ -968,23 +1024,7 @@ def _gen_ctl_and_lifecycle_golden(out_dir: Path) -> None:
         captured_us=_T0_US,
         content='{"raw_statement":"MUST_NOT_APPEAR_IN_CANONICAL"}',
     )
-    sample_book_cfg = BookConfig(
-        book="main",
-        capital_e4=1_000_000 * E4,
-        routes=(RouteEntry(account_id="acct_1", share_e8=E8, allocation_e4=1_000_000 * E4),),
-        universe=UniverseConfig(),
-        enabled_biz=(OrderBiz.BUY, OrderBiz.SELL),
-        exec_default=ExecProfile(name="default", params=DirectLimitParams()),
-        exec_allowed={"default": ProfileBounds(algo="DirectLimit")},
-        max_gross_e4=1_000_000 * E4,
-        max_name_e4=200_000 * E4,
-        max_daily_buy_e4=500_000 * E4,
-        max_orders_per_min=60,
-        max_open_orders=100,
-        max_cancels_per_min=60,
-        max_signal_age_ms=5000,
-        max_ttl_ms=300_000,
-    )
+    sample_book_cfg = _sample_book_config()
     canon_samples: list[tuple[str, str, msgspec.Struct]] = [
         ("pause", "GLOBAL", PauseParams(reason="manual pause")),
         ("freeze", "ACCOUNT:acct_1", FreezeParams(account_id="acct_1", reason=FreezeReason.OPERATOR)),
@@ -1049,6 +1089,8 @@ def _gen_ctl_and_lifecycle_golden(out_dir: Path) -> None:
                     "web_allowed": spec.web_allowed,
                     "params_type": spec.params_type.__name__,
                     "result_type": spec.result_type.__name__,
+                    "scope_kinds": sorted(spec.scope_kinds),
+                    "scope_source": spec.scope_source,
                 }
                 for _, spec in sorted(ACTIONS.items())
             ],
@@ -1363,6 +1405,248 @@ def _gen_ctl_and_lifecycle_golden(out_dir: Path) -> None:
     _dump_json(out_dir / "golden/lifecycle/cold_start.json", {"cases": cold_cases})
 
 
+def _write_scope_samples() -> list[tuple[str, msgspec.Struct, list[str]]]:
+    ev_blob = EvidenceBlob(
+        media_type="text/csv", source_ref="broker-export", captured_us=_T0_US, content="symbol,qty\n600519.SH,0\n"
+    )
+    close = BarrierCloseParams(barrier_id=7, barrier_state_ver=3, evidence=ev_blob, reason="verified with broker")
+    pause_like = ["GLOBAL", "ACCOUNT:acct_1", "STRATEGY:alpha_1", "BOOK:alpha_1:main", "SYMBOL:acct_1:600519.SH"]
+    strat_scopes = ["STRATEGY:alpha_1", "STRATEGY:beta_1", "GLOBAL", "BOOK:alpha_1:main"]
+    global_scopes = ["GLOBAL", "ACCOUNT:acct_1"]
+    return [
+        ("pause", PauseParams(reason="manual pause", cancel_open=True), pause_like),
+        (
+            "freeze",
+            FreezeParams(account_id="acct_1", reason=FreezeReason.OPERATOR),
+            ["ACCOUNT:acct_1", "ACCOUNT:acct_2", "GLOBAL"],
+        ),
+        (
+            "freeze",
+            FreezeParams(account_id="acct_1", symbol="600519.SH", reason=FreezeReason.OPERATOR),
+            ["SYMBOL:acct_1:600519.SH", "ACCOUNT:acct_1", "SYMBOL:acct_1:000001.SZ"],
+        ),
+        (
+            "resume",
+            ResumeParams(pause_id="p-1", pause_ver=2, reason="resume", require_kind=PauseKind.MANUAL),
+            pause_like,
+        ),
+        ("shutdown_verify", ShutdownVerifyParams(pause_id="p-2", pause_ver=1, reason="verified"), pause_like),
+        ("barrier_close", close, ["ACCOUNT:acct_1", "SYMBOL:acct_1:600519.SH", "GLOBAL"]),
+        ("unfreeze", close, ["SYMBOL:acct_1:600519.SH", "ACCOUNT:acct_1"]),
+        ("strat_deploy", _sample_deploy_params(), strat_scopes),
+        ("strat_switch", StratSwitchParams(strategy_id="alpha_1", target_generation=2), strat_scopes),
+        ("strat_start", StratStartParams(strategy_id="alpha_1", generation=2, expected_desired_ver=4), strat_scopes),
+        (
+            "strat_stop",
+            StratStopParams(strategy_id="alpha_1", generation=2, expected_desired_ver=5, run_id="3:1"),
+            strat_scopes,
+        ),
+        (
+            "strat_restart",
+            StratStopParams(strategy_id="alpha_1", generation=2, expected_desired_ver=5, run_id="3:1"),
+            strat_scopes,
+        ),
+        (
+            "withdraw",
+            WithdrawParams(strategy_id="alpha_1", book="main", generation=2, target_id=9, reason="withdraw"),
+            ["BOOK:alpha_1:main", "BOOK:alpha_1:other", "STRATEGY:alpha_1"],
+        ),
+        ("data_restart", DataRestartParams(run_id="3:2", reason="restart"), global_scopes),
+        ("shutdown", ShutdownParams(reason="eod"), global_scopes),
+        ("shutdown_abort", ShutdownAbortParams(shutdown_attempt=1, reason="abort"), global_scopes),
+    ]
+
+
+def _handshake(
+    client_caps: tuple[str, ...], server_caps: tuple[str, ...]
+) -> tuple[CtlClient, CtlServerConn, bytes, bytes, list[Any]]:
+    ident = CtlServerIdentity(
+        env="paper",
+        execution_group="g1",
+        db_id=_SAMPLE_DB_ID,
+        boot_seq=1,
+        l2_boot_id=_SAMPLE_BOOT_ID,
+        lifecycle_state=L2LifecycleState.RUNNING,
+        capabilities=server_caps,
+    )
+    cli = CtlClient(
+        client_name="qp-web",
+        expected_env="paper",
+        expected_execution_group="g1",
+        expected_db_id=_SAMPLE_DB_ID,
+        capabilities=client_caps,
+    )
+    srv = CtlServerConn(ident)
+    cli.start(now_us=_T0_US)
+    hello = cli.data_to_send()
+    srv.receive_data(hello, now_us=_T0_US + 1)
+    welcome = srv.data_to_send(now_us=_T0_US + 2)
+    events = cli.receive_data(welcome, now_us=_T0_US + 3)
+    return cli, srv, hello, welcome, events
+
+
+def _welcome_frame(**overrides: Any) -> bytes:
+    fields: dict[str, Any] = {
+        "env": "paper",
+        "execution_group": "g1",
+        "db_id": _SAMPLE_DB_ID,
+        "boot_seq": 1,
+        "l2_boot_id": _SAMPLE_BOOT_ID,
+        "lifecycle_state": L2LifecycleState.RUNNING,
+        "limits": CtlLimits(),
+        "server_us": _T0_US,
+    }
+    fields.update(overrides)
+    return encode_frame("welcome", CtlWelcome(**fields), ts_us=_T0_US)
+
+
+def _preview_view(*, held_symbol: str, held_ver: int, as_of_us: int) -> ResumePreviewView:
+    legs = tuple(
+        PreviewLeg(symbol=sym, barrier_id=11, barrier_state_ver=held_ver)
+        if sym == held_symbol
+        else PreviewLeg(symbol=sym)
+        for sym in ("000001.SZ", "600519.SH")
+    )
+    path = PreviewPath(
+        strategy_id="alpha_1",
+        book="main",
+        account_id="acct_1",
+        partial=("SOME_LEGS_SYMBOL_HELD",),
+        legs=legs,
+        legs_total=2,
+        may_trade=True,
+        open_for_new=True,
+    )
+    view = ResumePreviewView(
+        pause=PreviewPause(pause_id="p-1", kind=PauseKind.MANUAL, scope_key="GLOBAL", pause_ver=2),
+        lifecycle_state=L2LifecycleState.RUNNING,
+        l2_state=L2State.READY,
+        as_of_us=as_of_us,
+        complete=True,
+        accounts=(
+            PreviewAccount(
+                account_id="acct_1",
+                readiness=Readiness.READY,
+                unknown_cnt=0,
+                symbol_barriers=(
+                    PreviewBarrierRef(barrier_id=11, state_ver=held_ver, state="MANUAL_HOLD", symbol=held_symbol),
+                ),
+            ),
+        ),
+        strategies=(
+            PreviewStrategy(
+                strategy_id="alpha_1",
+                active_generation=2,
+                desired_state="RUNNING",
+                proc_state="LIVE",
+                lease_live=True,
+                target=PreviewTarget(
+                    book="main",
+                    generation=2,
+                    target_id=9,
+                    state=TargetState.WORKING,
+                    state_ver=4,
+                    abs_deadline_us=_T0_US + 60_000_000,
+                ),
+            ),
+        ),
+        paths=(path,),
+        last_gate=True,
+        evidence_digest="0" * 64,
+    )
+    return with_resume_preview_digest(view)
+
+
+def _gen_ctl_ext_golden(out_dir: Path) -> None:
+    scope_rows: list[dict[str, Any]] = []
+    for action, params, scopes in _write_scope_samples():
+        spec = ACTIONS[action]
+        scope_rows.append(
+            {
+                "action": action,
+                "scope_kinds": sorted(spec.scope_kinds),
+                "scope_source": spec.scope_source,
+                "params": msgspec.to_builtins(params),
+                "expected_scope_key": expected_scope_key(action, params),
+                "cases": [
+                    {"scope_key": sk, "accepted": check_scope(spec, parse_scope_key(sk), params)} for sk in scopes
+                ],
+            }
+        )
+    _dump_json(out_dir / "golden/ctl/write_scopes.json", {"writes": scope_rows})
+
+    all_caps = CTL_CAPABILITIES
+    server_caps = ("audit_receipt", "err_detail", "scoped_writes")
+    flows: dict[str, Any] = {}
+    for name, ccaps, scaps in (
+        ("both_new", all_caps, server_caps),
+        ("old_client_new_server", (), server_caps),
+        ("new_client_old_server", all_caps, ()),
+    ):
+        cli, srv, hello, welcome, events = _handshake(ccaps, scaps)
+        flows[name] = {
+            "client_capabilities": list(ccaps),
+            "server_capabilities": list(scaps),
+            "hello_hex": hello.hex(),
+            "welcome_hex": welcome.hex(),
+            "negotiated": sorted(cli.capabilities),
+            "server_negotiated": sorted(srv.capabilities),
+            "client_events": [type(e).__name__ for e in events],
+            "client_state": cli.state,
+        }
+
+    def _client_reaction(welcome: bytes, offered: tuple[str, ...]) -> dict[str, Any]:
+        cli = CtlClient(client_name="qp-web", expected_env="paper", expected_execution_group="g1", capabilities=offered)
+        cli.start(now_us=_T0_US)
+        cli.data_to_send()
+        events = cli.receive_data(welcome, now_us=_T0_US + 1)
+        closed = [e for e in events if isinstance(e, CtlClosed)]
+        return {
+            "welcome_hex": welcome.hex(),
+            "offered": list(offered),
+            "client_state": cli.state,
+            "close_code": closed[0].code.value if closed else None,
+        }
+
+    flows["superset_welcome"] = _client_reaction(
+        _welcome_frame(capabilities=("err_detail", "scoped_writes")), ("err_detail",)
+    )
+    flows["welcome_minor_2"] = _client_reaction(_welcome_frame(proto_minor=2), ())
+    legacy_hello = CtlHello(client="qp-web", expected_env="paper", expected_execution_group="g1")
+    err = CtlResp(req_id=3, status="ERR", code=CtlCode.E_BUSY, detail=CtlErrDetail(operation_id="op-7"))
+    _dump_json(
+        out_dir / "golden/ctl/capabilities.json",
+        {
+            "proto_minor": CTL_PROTO_MINOR,
+            "proto_minor_absent": CTL_PROTO_MINOR_ABSENT,
+            "capabilities": list(CTL_CAPABILITIES),
+            "flows": flows,
+            "legacy_hello_hex": encode_frame("hello", legacy_hello, ts_us=_T0_US).hex(),
+            "minor_2_hello_hex": encode_frame(
+                "hello", msgspec.structs.replace(legacy_hello, proto_minor=2), ts_us=_T0_US
+            ).hex(),
+            "err_detail_resp_hex": encode_frame("resp", err, ts_us=_T0_US).hex(),
+        },
+    )
+
+    base = _preview_view(held_symbol="000001.SZ", held_ver=1, as_of_us=_T0_US)
+    variants = {
+        "base": base,
+        "later_as_of": _preview_view(held_symbol="000001.SZ", held_ver=1, as_of_us=_T0_US + 5_000_000),
+        "hold_moved_to_other_leg": _preview_view(held_symbol="600519.SH", held_ver=1, as_of_us=_T0_US),
+        "hold_state_ver_bumped": _preview_view(held_symbol="000001.SZ", held_ver=2, as_of_us=_T0_US),
+    }
+    _dump_json(
+        out_dir / "golden/ctl/resume_preview.json",
+        {
+            "cases": [
+                {"name": name, "view": msgspec.to_builtins(view), "evidence_digest": view.evidence_digest}
+                for name, view in variants.items()
+            ]
+        },
+    )
+
+
 def _gen_trigger_golden(out_dir: Path) -> None:
     day = "20260401"
     w5 = bar_windows(day, "5m")
@@ -1449,11 +1733,17 @@ def generate_all(out_dir: Path) -> None:
     _gen_trigger_golden(out_dir)
     _gen_wire_and_link_golden(out_dir)
     _gen_ctl_and_lifecycle_golden(out_dir)
+    _gen_ctl_ext_golden(out_dir)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate qp-contracts JSON Schemas and golden vectors")
-    parser.add_argument("--out-dir", type=Path, required=True, help="Output directory (repo root or temp dir)")
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=Path(__file__).resolve().parent.parent,
+        help="Output directory (default: repo root; the drift gate passes a temp dir)",
+    )
     args = parser.parse_args(argv)
     generate_all(args.out_dir)
     sys.stdout.write(f"generated schemas and golden vectors under {args.out_dir}\n")

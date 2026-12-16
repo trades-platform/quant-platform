@@ -51,9 +51,11 @@ L2 内单一写入队列按单调 `status_ver` 原子替换 `l2.status.json`（�
 | `qp-ctl` 连不上；进程不存在；其余任何状态 | **未运行** | 注明“未见清洁停机记录”，不猜测原因 |
 | `launch.json` 存在比状态文件更新的启动尝试且未连上 `qp-ctl` | 另起一行显示启动尝试与退出码 | 覆盖“上轮清洁停机、本轮一启动就崩”的假清洁陷阱 |
 
+`GET /api/meta` 以 `l2.state ∈ {connecting, live, unresponsive, lost, stopped_clean, not_running}` 给出上表结论：`connecting` 为进程启动后首次连接尚无结果；`unresponsive` 为 TCP 仍连着但 `web 当前时间 − l2_fresh_us > 5 s`（`l2_fresh_us` = 读连接上最近一次收到任何 S2C 帧的 qp-web 时刻）。是否允许从页面启动平台由 `l2.start{allowed, reason}` 唯一给出；`observed_boot_seq` 取同一 `db_id` 下已知的最新非空 `boot_seq`。页面到 qp-web 不通是第五种“控制台已断开”覆盖态，不得显示成 L2 停机。
+
 ## 2. 8 路由页面与全模块可观测
 
-通用展示铁律：定点数右对齐等宽（`--font-mono` + `tabular-nums`）；`null` 一律显示 `—` 绝不填 `0`；过期视图整块变灰标 `STALE`；模块状态严格区分 `DISABLED` / `UNOBSERVED` / `OK` / `STALE`。
+通用展示铁律：定点数右对齐等宽（`--font-mono` + `tabular-nums`）；`null` 一律显示 `—` 绝不填 `0`；过期视图整块变灰标 `STALE`（只熄灭安心色，`UNKNOWN` / `MANUAL_HOLD` 等危险标识保留并注“最近已知”，不靠降低透明度）；模块状态严格区分 `DISABLED` / `UNOBSERVED` / `OK` / `STALE`。未协商能力、`UNOBSERVED`、`null`、`0 / false / []`、未加载、截断、`STALE` 七种情况各有不同的文字，不得互相替代；契约里没有的字段显示「未接入（M1）」，不与 `UNOBSERVED` 混用。
 
 - **常驻顶栏**：环境徽章、执行组、`db_id` 尾 6 位、平台状态、`UNKNOWN` 数量与最长滞留计时、`MANUAL_HOLD` 屏障数与生效暂停数、数据新鲜度（`l2_fresh_us`）、进行中长动作数、皮肤切换器、外链 `打开 L0 Gateway 工作台 ↗`。
 
@@ -63,7 +65,7 @@ L2 内单一写入队列按单调 `status_ver` 原子替换 `l2.status.json`（�
 | `/strategies` 列表 | 顶部“上次运行清单”（仅 `last_run.boot_seq == 当前 boot_seq - 1`）；每策略分列展示 `desired_state`、`proc_state`、`cleared`、代次、心跳、blocked 与进行中长动作 | 新建策略、启/停/重启、按清单逐个确认恢复 |
 | `/strategies/<id>` 详情 | ① 代次分页与任意两代参数/book 配置差异；② PID、`run_id`、租约、`link` 背压、只读触发计划与当日定点状态/触发计数、清理进度；③ 当前目标逐腿路由结果与母单算法进度；④ 子账本与活动单；⑤ 策略及 `BOOK` 范围审计 | 启动（确认框提示“此刻之前定点触发不补”）、停止、重启、切代、撤回、暂停、解除 `MANUAL` 暂停、登记新代次 |
 | `/strategies/new`、`/strategies/<id>/deploy` | 8 步创建与新代次向导（§5.1） | 备环境、校验、登记、激活、启动（独立确认） |
-| `/accounts`、`/accounts/<id>` | 交易门、屏障（含 4 项 `trusted_origin` 诊断）、物理资产 vs 子账本与 `UNALLOCATED`、预占、互锁、标的冻结、策略分配额与上限 | 冻结账户/标的；关屏障与解冻生成带参数的 CLI 命令 |
+| `/accounts`、`/accounts/<id>` | 交易门、屏障（回放标记的 `trusted_origin` 合取结果与原始输入，另栏标明“当前”水位与屏障；仅在 `(domain, account_id, segment)` 三者都已知且相等时并排对照，缺任一项单列）、子账本与 `UNALLOCATED`（柜台物理资产「未接入（M1）」，绝不反推）、预占、互锁、标的冻结、策略分配额（激活代次 `routes[].allocation_e4`）与上限 | 冻结账户/标的；关屏障与解冻生成带参数的 CLI 命令 |
 | `/orders` | 活动单（含完整归属）、P0–P3 队列与令牌桶、最近成交与目标（游标分页） | 无（撤单走停止/撤回/暂停） |
 | `/modules` 内部状态 | L2 事件循环、每账户 Actor、Journal（`synchronous`、WAL 大小、提交分位）、`qpx`/`qpm` 会话、`RefCache`、对账器、告警与机外心跳、`qp-ctl`、`qp-data`（自带 `sampled_us`，TickFlow 与 `qpd` 独立成行，外源故障标注“仅影响信号不冻账户”）及分页订阅者、各 L3 进程、Gateway 已知事实（未知标 `UNOBSERVED`）、`qp-web` 自身、部署任务 | 重启 `qp-data` |
 | `/control` 运维 | 四级暂停、停机轮次与剩余挂单、长动作、审计尾部、wheelhouse/环境引用（`env_refs`）与构建日志 | 暂停、解除 `MANUAL` 暂停、停机、中止停机（仅 `DRAINING`）；`SHUTDOWN`/`EMERGENCY` 解除生成 CLI 命令 |
@@ -104,17 +106,20 @@ sequenceDiagram
    - 无浏览器订阅的键只记失效不读（首个订阅接入先刷新）；读失败保持 `dirty + STALE` 按 `0.5s → 1s → 2s → 5s` 退避重试，**其他键或 `ping` 成功绝不刷新失败键**；
    - 读连接每 2s 发 `ping`，连续 5s 无应答则整份缓存标 `STALE`；`boot_seq` 变更、重连或 `topic_ver` 跳号时清空全量重取。`runtime_info` 有浏览器 2s 轮询、闲时 10s（首连立即刷新）。
 3. **浏览器侧一致性**：
-   - SSE `GET /api/events` 发送 `hello` / `upd` / `stale` / `job` / `link` 及 15s 保活（带 `l2_fresh_us`）；每客户端有界 256 条队列同键合并，满则断连不反压 L2；
+   - SSE `GET /api/events` 发送 `hello{web_instance, web_ver, build_id, client_id, cache_epoch, boot_seq}` / `upd` / `stale` / `job` / `link` / `fresh`（`l2_fresh_us` 每次前进即推送，限速 1 次/秒）及每 15s 一次的命名事件 `ping`（不用注释行，JS 看不到注释）；每客户端有界 256 条队列同键合并，满则断连不反压 L2；并发流上限 4，满员时仍以 200 流应答一条 `capacity` 事件后关闭；
+   - **订阅**：浏览器收到 `hello` 后以 `POST /api/subscriptions {client_id, rev, keys}` 声明式全量替换本页订阅（与写接口同一套防护，不触达 qp-ctl 写连接，SSE 断开即清空）；`GET /api/views/<key>` 对未订阅键也可读穿；
    - 浏览器按 `(boot_seq, ver)` 单调丢弃迟到的旧 GET 应答；ETag 含 `stale` 位防止 304 掩盖过期；休眠或切回可见页先全量重取屏幕视图。
-4. **全方向十进制字符串整数**：超过 JS `2⁵³` 的定点数、时间戳、版本号与序号在 HTTP 视图、SSE、动作参数与 CAS 字段中**全部以十进制字符串传输**（布尔保持布尔）；`qp-web` 按目标 Struct Schema 仅对声明为整数的字段转回 `int`，JSON 编辑框原文以文本直交 Python 解析，杜绝 JS 精度舍入。
+4. **全方向十进制字符串整数**：HTTP 视图、SSE、`/api/meta`、动作参数与 CAS 字段中的**全部整数**（不只是超过 JS `2⁵³` 的定点数、时间戳、版本号与序号）都以十进制字符串传输（布尔保持布尔，数字形标识符与 JSON 原文不转）；`qp-web` 按目标 Struct Schema 仅对声明为整数的字段转回 `int`，JSON 编辑框原文以文本直交 Python 解析，杜绝 JS 精度舍入。
 
 ## 4. Web 写操作边界与 HTTP 浏览器防护
 
 - **开门动作划分（按前提能否由 L2 自证）**：
   - **允许 Web**：`strat_deploy`、`strat_switch`、`strat_start`、`strat_stop`、`strat_restart`、`withdraw`、`data_restart`、`pause`、`freeze`、`shutdown`、`shutdown_abort`，以及 **`resume` 仅限 `kind = MANUAL`**（显式路由 `POST /api/actions/resume-manual`，`qp-web` 固定注入 `require_kind = "MANUAL"`，L2 核对库中真实 `kind`；确认前展示影响预览——覆盖范围、受影响账户、剩余门控及可能立即恢复下单的目标，视图过期即禁用确认按钮）；
   - **仅限 CLI（无任何 Web 路由，POST 返回 404）**：`barrier_close`、`unfreeze`、`shutdown_verify`、以及 `SHUTDOWN`/`EMERGENCY` 暂停的 `resume`。
-- **写透传纪律**：每条写动作使用显式独立路由（无通配写路径）；请求体 `{ctx, request_key, params}` 原样转发 `qp-ctl`，`qp-web` 绝不代填 `ctx`、不生成新 `request_key`、不自动重试、断连不排队；视图过期时仅允许对当前明确范围执行 `pause` 与 `freeze`。
-- **浏览器防跨站利用（非鉴权）**：① 仅监听 `127.0.0.1`；② 校验 `Host` 为 `127.0.0.1:<端口>` 或 `localhost:<端口>`（防 DNS 重绑定）；③ 全部写接口仅接受 `POST` + `Content-Type: application/json` + 自定义头 `X-QP-Web: 1`，若带 `Origin` 必须同源，不应答 CORS 预检；④ 不设 Cookie、不发 CORS 允许头；⑤ `Content-Security-Policy: default-src 'self'`，零外链、零内联脚本；⑥ 平台文本一律纯文本节点渲染；⑦ `qp-web` 不解析 `secrets.toml`，日志尾部展示前经平台脱敏规则过滤。
+- **写透传纪律**：每条写动作使用显式独立路由（无通配写路径）；请求体 `{ctx, request_key, scope_key, params}`，`scope_key` **必填、无默认值**（线上缺省的 `GLOBAL` 无法证明“人选了全局”），原样转发 `qp-ctl`，`qp-web` 绝不代填 `ctx`、不生成新 `request_key`、不自动重试、断连不排队；以 `sys:` 开头的请求键本地拒绝。视图过期时仅允许对当前明确范围执行 `pause` 与 `freeze`（`DRAINING` 只放当前轮的 `shutdown_abort` 与 `freeze`，`STOPPING` 起全部禁用）。
+- **能力门控（在路由里强制，不只是禁用控件）**：全部写路由要求 L2 声明 `scoped_writes`；`strat-switch` 另需 `switch_cas`，`resume-manual` 另需 `resume_preview`，`pause` 且 `cancel_open = true` 另需 `pause_cancel_open`。未协商到时路由直接回 `503 {origin: "web", forwarded: false, code: "E_CAPABILITY", capability, advice: "CLI"}`，不产生 qp-ctl 请求，页面给出等价 CLI 命令。
+- **结果未知**：发出前把待定收据写入 `sessionStorage`；没收到应答、`502`、`E_INTERNAL` 都按“可能已生效”处理，只经 `audit_receipt` / `operation` 只读查询恢复，**任何情况下都不用旧键重新提交**。
+- **浏览器防跨站利用（非鉴权）**：① 仅监听 `127.0.0.1`；② 校验 `Host` 为 `127.0.0.1:<端口>` 或 `localhost:<端口>`（防 DNS 重绑定）；③ 全部写接口仅接受 `POST` + `Content-Type: application/json` + 自定义头 `X-QP-Web: 1`，若带 `Origin` 必须同源，不应答 CORS 预检；④ 不设 Cookie、不发 CORS 允许头；⑤ 每个应答（含错误、304 与单页回退）都带 `Content-Security-Policy: default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'` 与 `X-Content-Type-Options: nosniff`；静态文件用 qp-web 自带的扩展名 → MIME 固定表（不查系统 `mimetypes`），零外链、零内联脚本、零 `data:` URI；`data-theme` 只写在 `<html>` 上；⑥ 平台文本一律纯文本节点渲染；⑦ `qp-web` 不解析 `secrets.toml`，日志尾部展示前经平台脱敏规则过滤。
 
 ## 5. 静态策略发布、6 阶段不可变环境构建与两阶段校验
 
@@ -164,8 +169,8 @@ flowchart LR
 |---|---|---|
 | 后端 | **Starlette + uvicorn**（纯 h11 + asyncio，不含 `standard` extra） | 单 worker、不开 reload、纯 Python 零编译、放 `qp-web[server]` extra |
 | 序列化 | `msgspec`（复用 `qp-contracts`） | 全量视图/动作参数直接复用 |
-| 前端 | **原生 ES 模块 + Preact + htm** | 无 Node/打包构建步骤；两库固定版本随包分发至 `static/vendor/` 并由 `MANIFEST.json` 锁 SHA-256，断网可用；UI 端到端测试用 Python 版 Playwright（仅开发与 CI） |
-| 样式 | 纯 CSS Custom Properties | 零硬编码色值，100% 消费语义 Token |
+| 前端 | **原生 ES 模块 + Preact + htm** | 无 Node/打包构建步骤；**一个 vendor 模块** `htm@3.1.1/preact/standalone.module.js`（内含 Preact + hooks + htm，零 `import`，SHA-256 `72284e8e9079c87817145df1110f74e8a2aa040b2fc384922e18dfcb46fc1fd7`，许可证 htm Apache-2.0 + Preact MIT 两份原文），不用 importmap；应用代码只经一个再导出垫片引入它，M1 不用动态 `import()`；随包分发至 `static/vendor/` 并由 `MANIFEST.json` 锁 URL、版本、许可证与 SHA-256，断网可用；`build_id` 或 `web_instance` 与页面加载时不同即锁写并提示刷新；UI 端到端测试用 Python 版 Playwright（仅开发与 CI） |
+| 样式 | **Pico CSS** `@picocss/pico@2.1.1` `pico.min.css`（MIT，SHA-256 `fbc9a63fc9fc9f72d12fd7fc9806e11fa9f77ae4f9cad146b27003a1119ba3db`）+ 纯 CSS Custom Properties | vendor 字节不改；10 个 `--pico-icon-*` 的 `data:` 图标在 `html:root[data-theme]`（特异性高于 Pico）下全部改指同源 SVG；组件零硬编码色值，100% 消费语义 Token |
 
 ### 6.2 CSS Token 可换肤引擎（4 套内置浅色预设 + 双安全守卫）
 
@@ -179,13 +184,14 @@ flowchart LR
 | **`warm-oat-gold`** | 暖燕麦金工作台 | `#F6F2E9` / `#FFFFFF` / `#D9D0BE` | 柔和燕麦金棕顶栏 `#ECE3CE` / `#1F2937` + 3px `#B45309` 细线 |
 
 **锁定基准与语义 Token（`static/styles/tokens.css`）**：
-- **外观层（随预设切换）**：`--bg`, `--panel`, `--panel-hd`, `--line`, `--line-strong`, `--fg`, `--fg2`, `--strip-bg`, `--topbar-bg`, `--topbar-fg`, `--nav-active-bg`, `--nav-active-fg`, `--brand-bg`, `--brand-fg`；
+- **外观层（随预设切换，4 套预设定义完全相同的 16 个变量）**：`--bg`, `--panel`, `--panel-hd`, `--line`, `--line-strong`, `--fg`, `--fg2`, `--strip-bg`, `--topbar-bg`, `--topbar-fg`, `--nav-active-bg`, `--nav-active-fg`, `--brand-bg`, `--brand-fg`，以及第 15 项 `--topbar-line`（顶栏底边线）、第 16 项 `--nav-active-bar`（导航激活左色条）；
 - **锁定交易与风控语义层（严禁被预设混淆，正文对比度 `>= 4.5:1`）**：
-  - `--up: #dc2626`（A 股红涨/买）、`--down: #059669`（绿跌/卖）；
-  - `--ok: #15803d` / `--ok-bg: #dcfce7`；`--warn: #b45309` / `--warn-bg: #fef08a`；`--danger: #b91c1c` / `--danger-bg: #fee2e2`；
+  - `--up: #dc2626`（A 股红涨/买，**作文字色只允许用在 `--panel` `#FFFFFF` 上**，画布与卡头上仅 4.08–4.39:1）、`--down: #047857`（绿跌/卖，原 `#059669` 白底仅 3.77:1；不得用于燕麦顶栏、`--danger-bg` 与燕麦卡头）；其他背景上的方向用 `--fg` 加 ▲/▼ 或“买/卖”字形表达；
+  - `--ok: #15803d` / `--ok-bg: #dcfce7`；`--warn: #92400e` / `--warn-bg: #fef08a`（原 `#b45309` 在 `--warn-bg` 上仅 4.32:1）；`--danger: #b91c1c` / `--danger-bg: #fee2e2`；
   - `--unknown: #7c3aed` / `--unknown-bg: #ede9fe`（洋紫警徽 + 滞留秒表）；
   - `--hold-fg: #991b1b` / `--hold-bd: #b91c1c` / `--hold-bg` 红白斜纹底（`MANUAL_HOLD` 锁门标识）。
-- **防混淆守卫**：不跟随 `prefers-color-scheme: dark`，禁止任何暗黑预设；`SIGNAL` 故障用琥珀虚线胶囊（仅影响信号不冻账户），`REFERENCE` 故障用绯红实心胶囊（阻塞 L2 定价）。
+- **对比度门禁**：对 4 套预设的实际背景（含 hover、选中行、斜纹底较暗的一色）逐对计算 WCAG 对比度，未舍入值 ≥ 4.5 才通过；预设新增背景必须先加入验算表。
+- **防混淆守卫**：不跟随 `prefers-color-scheme: dark`，禁止任何暗黑预设；`index.html` 静态写死默认 `data-theme`，JS 加载前的首帧也不会落入 Pico 的暗色分支；`SIGNAL` 故障用琥珀虚线胶囊（仅影响信号不冻账户），`REFERENCE` 故障用绯红实心胶囊（阻塞 L2 定价）。
 
 ## 7. 对 L2 的负担封顶与 Web/部署验收摘要
 
