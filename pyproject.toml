@@ -1,5 +1,5 @@
 # quant-platform workspace root (virtual: no [project]).
-# Dev:  uv sync --locked --all-packages      Prod: explicit per-package manifests (M0-04).
+# Dev:  uv sync --locked --all-packages      Prod: explicit per-package manifests.
 
 [tool.uv]
 required-version = ">=0.13.7,<0.14"
@@ -7,7 +7,7 @@ required-version = ">=0.13.7,<0.14"
 [tool.uv.workspace]
 members = ["packages/*"]
 
-# [tool.uv.sources] — qmt-gateway-sdk source is added by X1/AD-01 (see M0-01-SPEC §7).
+# [tool.uv.sources] — qmt-gateway-sdk source is added once the first release wheel is pinned.
 # NEVER commit a local path, directory, git, or local-file source here (G1: ci_gates lock).
 
 [dependency-groups]
@@ -21,13 +21,13 @@ dev = [
 
 # ---------------------------------------------------------------- gates config
 [tool.qp-gates.sdk]
-required = false                    # AD-01/X1 flips to true in the SAME PR that adds the pin
+required = false                    # Flips to true in the SAME PR that adds the SDK pin
 version = ""                        # e.g. "0.1.0"   (must equal qp-broker-qmt's ==pin)
 sha256 = ""                         # 64 hex, must equal uv.lock wheel hash
 allowed-url-prefixes = ["https://github.com/trades-platform/qmt-gateway/releases/download/"]
 allowed-indexes = []                # e.g. ["https://<private-index>/simple"] once qp-private exists
 
-# Drift generators (M0-02/03 register here). Each is run as:
+# Drift generators register here. Each is run as:
 #   <sys.executable> <argv...> --out-dir <tmp>   with cwd = repo root
 # [[tool.qp-gates.drift.generators]]
 # id = "qp_link_schema"
@@ -36,70 +36,117 @@ allowed-indexes = []                # e.g. ["https://<private-index>/simple"] on
 
 # ---------------------------------------------------------------- import-linter (G1)
 [tool.importlinter]
-root_packages = ["qp_contracts","qp_exec","qp_broker_qmt","qp_broker_sim","qp_data","qp_monitor","qp_strategies","qp_cli"]
+root_packages = [
+  "qp_contracts", "qp_exec", "qp_broker_qmt", "qp_broker_sim",
+  "qp_data", "qp_monitor", "qp_strategies", "qp_cli", "qp_web",
+]
 include_external_packages = true
 exclude_type_checking_imports = false
 
-# 规则 1：六边形分层。只有 qp_cli 负责组装；中间 6 个包互相独立；都只能依赖 qp_contracts
+# R1：六边形分层。qp_cli 为组装根；7 个功能包互相独立；统一只依赖 qp_contracts
 [[tool.importlinter.contracts]]
 name = "R1-hexagonal-layers"
 type = "layers"
 layers = [
   "qp_cli",
-  "qp_exec | qp_broker_qmt | qp_broker_sim | qp_data | qp_monitor | qp_strategies",
+  "qp_exec | qp_broker_qmt | qp_broker_sim | qp_data | qp_monitor | qp_strategies | qp_web",
   "qp_contracts",
 ]
 
-# 规则 2：只有 qp_broker_qmt 可以**直接** import qmt_gateway（SDK wheel）
-#   这里只检查直接 import：允许组装根经由 qp_cli → qp_broker_qmt → qmt_gateway 这条间接链路加载 SDK。
-#   其他功能包无法经由 qp_broker_qmt 间接导入 SDK，因为规则 1 已经禁止它们导入 qp_broker_qmt。
+# R2：全仓仅 qp_broker_qmt 可直接 import qmt_gateway
 [[tool.importlinter.contracts]]
 name = "R2-only-broker-qmt-imports-sdk"
 type = "forbidden"
-source_modules = ["qp_contracts","qp_exec","qp_broker_sim","qp_data","qp_monitor","qp_strategies","qp_cli"]
+source_modules = [
+  "qp_contracts", "qp_exec", "qp_broker_sim", "qp_data",
+  "qp_monitor", "qp_strategies", "qp_cli", "qp_web",
+]
 forbidden_modules = ["qmt_gateway"]
-allow_indirect_imports = "True"     # import-linter 的语义：True = 只检查直接导入；默认值 False 会连间接链路一起禁止，组装根就无法加载 SDK
+allow_indirect_imports = "True"
 
-# 规则 3：契约包纯净（只允许 msgspec + 标准库；规则 3 之外再由 G1 闭包脚本做白名单校验）
+# R3：契约包纯净（仅 msgspec + stdlib；另由 ci_gates closure 做正向白名单）
 [[tool.importlinter.contracts]]
 name = "R3-contracts-pure"
 type = "forbidden"
 source_modules = ["qp_contracts"]
-forbidden_modules = ["numpy","pandas","polars","pyarrow","duckdb","torch","zmq","yaml","pydantic","fastapi","requests","httpx","aiohttp","websockets"]
+forbidden_modules = [
+  "numpy", "pandas", "polars", "pyarrow", "duckdb", "torch",
+  "zmq", "yaml", "pydantic", "fastapi", "starlette", "uvicorn",
+  "requests", "httpx", "aiohttp", "websockets",
+]
 
-# 规则 4：L2 精简且可确定（整数运算，不用科学计算与消息库）
+# R4：L2 精简确定（纯整数运算与标准库 sqlite3）
 [[tool.importlinter.contracts]]
 name = "R4-exec-lean-deterministic"
 type = "forbidden"
 source_modules = ["qp_exec"]
-forbidden_modules = ["numpy","pandas","polars","pyarrow","duckdb","torch","zmq","yaml","requests","httpx","aiohttp","websockets"]   # L2 只经 BrokerPort/DataFeed 与外部交互
+forbidden_modules = [
+  "numpy", "pandas", "polars", "pyarrow", "duckdb", "torch",
+  "zmq", "yaml", "starlette", "uvicorn", "requests", "httpx", "aiohttp", "websockets",
+]
 
-# 规则 5：策略沙箱。不得自带网络/消息/存储客户端，数据只能通过 DataFeed 获取
+# R5：策略确定性与单一数据入口（不得自带网络/消息/存储客户端）
 [[tool.importlinter.contracts]]
 name = "R5-strategies-sandbox"
 type = "forbidden"
 source_modules = ["qp_strategies"]
-forbidden_modules = ["zmq","requests","httpx","aiohttp","websockets","grpc","pyarrow","duckdb","sqlalchemy"]
+forbidden_modules = [
+  "zmq", "requests", "httpx", "aiohttp", "websockets",
+  "grpc", "pyarrow", "duckdb", "sqlalchemy",
+]
 
-# 规则 6：策略宿主与数据客户端必须轻量，不得把 L2/券商/存储代码带进策略进程
+# R6：策略宿主与数据客户端轻量，不得把执行/券商/存储/Web 带入策略进程
 [[tool.importlinter.contracts]]
 name = "R6-light-strategy-host"
 type = "forbidden"
-source_modules = ["qp_cli.host","qp_data.client"]
-forbidden_modules = ["qp_exec","qp_broker_qmt","qp_broker_sim","qp_monitor","qp_data.service","qp_data.store","qp_data.sources","pyarrow","duckdb"]
+source_modules = ["qp_cli.host", "qp_data.client"]
+forbidden_modules = [
+  "qp_exec", "qp_broker_qmt", "qp_broker_sim", "qp_monitor", "qp_web",
+  "qp_data.service", "qp_data.store", "qp_data.sources", "pyarrow", "duckdb",
+]
 
-# 规则 7：qp_exec 内部分层（03 可以细化模块，但不得改变方向）
+# R7：qp_exec 内部分层（含 ctl 与 ref）
 [[tool.importlinter.contracts]]
 name = "R7-exec-internal-layers"
 type = "layers"
 layers = [
   "qp_exec.app",
-  "qp_exec.link | qp_exec.admin",
+  "qp_exec.link | qp_exec.ctl",
   "qp_exec.router",
   "qp_exec.actor",
-  "qp_exec.algo | qp_exec.reserve | qp_exec.ledger | qp_exec.risk",
+  "qp_exec.algo | qp_exec.reserve | qp_exec.ledger | qp_exec.risk | qp_exec.ref",
   "qp_exec.journal",
 ]
+
+# R8：qp_web 间接禁区（另由 ci_gates 强制直接导入 qp_contracts 白名单仅限 ctl/wire/model/ids/enums/money）
+[[tool.importlinter.contracts]]
+name = "R8-web-contracts-boundary"
+type = "forbidden"
+source_modules = ["qp_web"]
+forbidden_modules = [
+  "qmt_gateway", "zmq", "sqlite3",
+  "qp_contracts.ports",
+  "qp_contracts.link",
+]
+
+# R9：qp_web 与核心包、Web 框架双向解耦
+[[tool.importlinter.contracts]]
+name = "R9-web-entry-isolated"
+type = "forbidden"
+source_modules = ["qp_web"]
+forbidden_modules = [
+  "qp_cli", "qmt_gateway", "qp_broker_qmt", "qp_broker_sim",
+  "qp_exec", "qp_data", "qp_monitor", "qp_strategies",
+]
+
+[[tool.importlinter.contracts]]
+name = "R9b-no-web-framework-in-core"
+type = "forbidden"
+source_modules = [
+  "qp_contracts", "qp_exec", "qp_broker_qmt", "qp_broker_sim",
+  "qp_data", "qp_monitor", "qp_strategies", "qp_cli",
+]
+forbidden_modules = ["qp_web", "starlette", "uvicorn", "h11", "anyio"]
 
 # ---------------------------------------------------------------- ruff (G1)
 [tool.ruff]
@@ -125,6 +172,7 @@ explicit_package_bases = true
 mypy_path = [
   "packages/qp-contracts/src", "packages/qp-exec/src", "packages/qp-broker-qmt/src", "packages/qp-broker-sim/src",
   "packages/qp-data/src", "packages/qp-monitor/src", "packages/qp-strategies/src", "packages/qp-cli/src",
+  "packages/qp-web/src",
 ]
 
 # 01 §5: qp-strategies relaxed to --check-untyped-defs. Only these keys may be relaxed (ci_gates policy).

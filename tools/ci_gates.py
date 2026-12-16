@@ -38,10 +38,20 @@ CORE_PACKAGES: frozenset[str] = frozenset(
         "qp-monitor",
         "qp-strategies",
         "qp-cli",
+        "qp-web",
     }
 )
 
 CORE_ROOT_MODULES: frozenset[str] = frozenset(p.replace("-", "_") for p in CORE_PACKAGES)
+
+WEB_ALLOWED_CONTRACTS_SUBMODULES: frozenset[str] = frozenset({"ctl", "wire", "model", "ids", "enums", "money"})
+WEB_CONTRACT_NAMES: frozenset[str] = frozenset(
+    {
+        "R8-web-contracts-boundary",
+        "R9-web-entry-isolated",
+        "R9b-no-web-framework-in-core",
+    }
+)
 
 # Hook for M0-03 if architect decides to deny specific stdlib modules in qp_contracts.
 CONTRACTS_STDLIB_DENY: frozenset[str] = frozenset()
@@ -155,7 +165,7 @@ EXPECTED_CONTRACTS: tuple[dict[str, Any], ...] = (
         "type": "layers",
         "layers": [
             "qp_cli",
-            "qp_exec | qp_broker_qmt | qp_broker_sim | qp_data | qp_monitor | qp_strategies",
+            "qp_exec | qp_broker_qmt | qp_broker_sim | qp_data | qp_monitor | qp_strategies | qp_web",
             "qp_contracts",
         ],
     },
@@ -170,6 +180,7 @@ EXPECTED_CONTRACTS: tuple[dict[str, Any], ...] = (
             "qp_monitor",
             "qp_strategies",
             "qp_cli",
+            "qp_web",
         ],
         "forbidden_modules": ["qmt_gateway"],
         "allow_indirect_imports": True,
@@ -189,6 +200,8 @@ EXPECTED_CONTRACTS: tuple[dict[str, Any], ...] = (
             "yaml",
             "pydantic",
             "fastapi",
+            "starlette",
+            "uvicorn",
             "requests",
             "httpx",
             "aiohttp",
@@ -208,6 +221,8 @@ EXPECTED_CONTRACTS: tuple[dict[str, Any], ...] = (
             "torch",
             "zmq",
             "yaml",
+            "starlette",
+            "uvicorn",
             "requests",
             "httpx",
             "aiohttp",
@@ -239,6 +254,7 @@ EXPECTED_CONTRACTS: tuple[dict[str, Any], ...] = (
             "qp_broker_qmt",
             "qp_broker_sim",
             "qp_monitor",
+            "qp_web",
             "qp_data.service",
             "qp_data.store",
             "qp_data.sources",
@@ -251,27 +267,22 @@ EXPECTED_CONTRACTS: tuple[dict[str, Any], ...] = (
         "type": "layers",
         "layers": [
             "qp_exec.app",
-            "qp_exec.link | qp_exec.admin",
+            "qp_exec.link | qp_exec.ctl",
             "qp_exec.router",
             "qp_exec.actor",
-            "qp_exec.algo | qp_exec.reserve | qp_exec.ledger | qp_exec.risk",
+            "qp_exec.algo | qp_exec.reserve | qp_exec.ledger | qp_exec.risk | qp_exec.ref",
             "qp_exec.journal",
         ],
     },
-)
-
-WEB_EXTRA_CONTRACTS: tuple[dict[str, Any], ...] = (
     {
-        "name": "R8-web-no-trading-no-secrets",
+        "name": "R8-web-contracts-boundary",
         "type": "forbidden",
         "source_modules": ["qp_web"],
         "forbidden_modules": [
             "qmt_gateway",
             "zmq",
             "sqlite3",
-            "qp_contracts.ports.broker",
-            "qp_contracts.ports.data_source",
-            "qp_contracts.ports.monitor",
+            "qp_contracts.ports",
             "qp_contracts.link",
         ],
     },
@@ -288,6 +299,27 @@ WEB_EXTRA_CONTRACTS: tuple[dict[str, Any], ...] = (
             "qp_data",
             "qp_monitor",
             "qp_strategies",
+        ],
+    },
+    {
+        "name": "R9b-no-web-framework-in-core",
+        "type": "forbidden",
+        "source_modules": [
+            "qp_contracts",
+            "qp_exec",
+            "qp_broker_qmt",
+            "qp_broker_sim",
+            "qp_data",
+            "qp_monitor",
+            "qp_strategies",
+            "qp_cli",
+        ],
+        "forbidden_modules": [
+            "qp_web",
+            "starlette",
+            "uvicorn",
+            "h11",
+            "anyio",
         ],
     },
 )
@@ -449,10 +481,10 @@ def _check_member_extras(
                 )
             if dname == "qmt-gateway-sdk" and pkg_name != "qp-broker-qmt":
                 findings.append(Finding(rel_toml, 1, "M005", f"forbidden SDK dep in extra '{extra_name}'"))
-            if pkg_name == "qp-cli" and dname == "qp-strategies":
-                findings.append(Finding(rel_toml, 1, "M005", "qp-cli must not depend on qp-strategies"))
+            if pkg_name == "qp-cli" and dname in {"qp-strategies", "qp-web"}:
+                findings.append(Finding(rel_toml, 1, "M005", f"qp-cli must not depend on {dname}"))
 
-        if pkg_name in {"qp-contracts", "qp-exec", "qp-broker-sim", "qp-cli"}:
+        if pkg_name in {"qp-contracts", "qp-exec", "qp-broker-sim", "qp-monitor", "qp-cli"}:
             findings.append(Finding(rel_toml, 1, "M004", f"{pkg_name} must not declare extra '{extra_name}'"))
         elif pkg_name == "qp-broker-qmt":
             if extra_name != "split" or not dep_names.issubset({"pyzmq"}):
@@ -468,9 +500,6 @@ def _check_member_extras(
                 for dname in sorted(dep_names):
                     if dname.startswith("qmt-gateway") or dname.startswith("qp-"):
                         findings.append(Finding(rel_toml, 1, "M004", f"qp-data extra '{extra_name}' forbids '{dname}'"))
-        elif pkg_name == "qp-monitor":
-            if extra_name != "prometheus" or not dep_names.issubset({"prometheus-client"}):
-                findings.append(Finding(rel_toml, 1, "M004", f"disallowed extra '{extra_name}' on qp-monitor"))
         elif pkg_name == "qp-strategies":
             if not dep_names.issubset({"numpy", "polars"}):
                 findings.append(
@@ -479,6 +508,13 @@ def _check_member_extras(
         elif pkg_name == "qp-web":
             if extra_name != "server":
                 findings.append(Finding(rel_toml, 1, "M004", f"qp-web only allows extra 'server', got '{extra_name}'"))
+            for spec in raw_reqs:
+                if isinstance(spec, str) and _parse_req_name(spec) == "uvicorn" and "[" in spec:
+                    findings.append(
+                        Finding(
+                            rel_toml, 1, "M004", "qp-web.server must use pure uvicorn without extras (no [standard])"
+                        )
+                    )
             for dname in sorted(dep_names):
                 if dname.startswith("qmt-gateway") or dname.startswith("qp-") or dname in {"pyzmq", "zmq"}:
                     findings.append(Finding(rel_toml, 1, "M004", f"qp-web.server extra forbids '{dname}'"))
@@ -535,7 +571,7 @@ def check_meta(root: Path) -> list[Finding]:
     for req_pkg in sorted(CORE_PACKAGES - found_names):
         findings.append(Finding(f"packages/{req_pkg}", 1, "M001", f"missing required core package '{req_pkg}'"))
 
-    allowed_pkg_names = set(CORE_PACKAGES) | {"qp-web"}
+    allowed_pkg_names = set(CORE_PACKAGES)
     for pkg_dir in pkg_dirs:
         pkg_name = pkg_dir.name
         toml_path = pkg_dir / "pyproject.toml"
@@ -613,8 +649,8 @@ def check_meta(root: Path) -> list[Finding]:
                                 "qmt-gateway-sdk dependency must be unconditional exact pin 'qmt-gateway-sdk==X.Y.Z'",
                             )
                         )
-            elif pkg_name == "qp-cli" and dname == "qp-strategies":
-                findings.append(Finding(rel_toml, 1, "M005", "qp-cli must not depend on qp-strategies (D3-1)"))
+            elif pkg_name == "qp-cli" and dname in {"qp-strategies", "qp-web"}:
+                findings.append(Finding(rel_toml, 1, "M005", f"qp-cli must not depend on {dname}"))
 
         expected = _expected_deps_for(pkg_name, sdk_required=sdk_required)
         allowed_sets = [expected]
@@ -713,25 +749,6 @@ def _pattern_matches_strategies(pattern: str) -> bool:
     return False
 
 
-def _expected_contracts_for_repo(*, has_web: bool) -> list[dict[str, Any]]:
-    contracts: list[dict[str, Any]] = []
-    for base in EXPECTED_CONTRACTS:
-        item = dict(base)
-        if has_web:
-            if item["name"] == "R1-hexagonal-layers":
-                layers = list(item["layers"])
-                layers[1] = layers[1] + " | qp_web"
-                item["layers"] = layers
-            elif item["name"] == "R2-only-broker-qmt-imports-sdk":
-                item["source_modules"] = [*item["source_modules"], "qp_web"]
-            elif item["name"] == "R6-light-strategy-host":
-                item["forbidden_modules"] = [*item["forbidden_modules"], "qp_web"]
-        contracts.append(item)
-    if has_web:
-        contracts.extend(dict(c) for c in WEB_EXTRA_CONTRACTS)
-    return contracts
-
-
 def check_policy(root: Path) -> list[Finding]:
     findings: list[Finding] = []
     root_toml = _load_toml(root / "pyproject.toml")
@@ -739,14 +756,12 @@ def check_policy(root: Path) -> list[Finding]:
     if not isinstance(tool, dict):
         return [Finding("pyproject.toml", 1, "P001", "missing [tool] section")]
 
-    has_web = (root / "packages" / "qp-web").is_dir()
-
-    # P001: import-linter root settings
+    # P001: import-linter root settings (all 9 packages mandatory)
     il = tool.get("importlinter", {})
     if not isinstance(il, dict):
         findings.append(Finding("pyproject.toml", 1, "P001", "missing [tool.importlinter]"))
     else:
-        expected_roots = set(CORE_ROOT_MODULES) | ({"qp_web"} if has_web else set())
+        expected_roots = set(CORE_ROOT_MODULES)
         actual_roots = set(il.get("root_packages", [])) if isinstance(il.get("root_packages"), list) else set()
         if actual_roots != expected_roots:
             findings.append(
@@ -764,7 +779,7 @@ def check_policy(root: Path) -> list[Finding]:
                 Finding("pyproject.toml", 1, "P001", "importlinter.exclude_type_checking_imports must be false")
             )
 
-        # P002 / P003: contracts
+        # P002 / P003: contracts (R1-R9 + R9b)
         raw_contracts = il.get("contracts", [])
         if not isinstance(raw_contracts, list):
             findings.append(Finding("pyproject.toml", 1, "P002", "importlinter.contracts must be a list"))
@@ -779,7 +794,7 @@ def check_policy(root: Path) -> list[Finding]:
                 findings.append(Finding("pyproject.toml", 1, "P002", f"duplicate contract name '{cname}'"))
             by_name[cname] = c
             if cname != "R2-only-broker-qmt-imports-sdk" and _is_truthy_il_bool(c.get("allow_indirect_imports")):
-                code = "P003" if cname in {"R8-web-no-trading-no-secrets", "R9-web-entry-isolated"} else "P002"
+                code = "P003" if cname in WEB_CONTRACT_NAMES else "P002"
                 findings.append(
                     Finding("pyproject.toml", 1, code, f"contract '{cname}' must not set allow_indirect_imports=true")
                 )
@@ -788,21 +803,9 @@ def check_policy(root: Path) -> list[Finding]:
                     Finding("pyproject.toml", 1, "P002", f"contract '{cname}' must not set as_packages=false")
                 )
 
-        for exp in _expected_contracts_for_repo(has_web=has_web):
+        for exp in EXPECTED_CONTRACTS:
             ename = exp["name"]
-            code = (
-                "P003"
-                if has_web
-                and ename
-                in {
-                    "R1-hexagonal-layers",
-                    "R2-only-broker-qmt-imports-sdk",
-                    "R6-light-strategy-host",
-                    "R8-web-no-trading-no-secrets",
-                    "R9-web-entry-isolated",
-                }
-                else "P002"
-            )
+            code = "P003" if ename in WEB_CONTRACT_NAMES else "P002"
             actual = by_name.get(ename)
             if actual is None:
                 findings.append(Finding("pyproject.toml", 1, code, f"missing required contract '{ename}'"))
@@ -1127,6 +1130,102 @@ def _classify_contract_import(
         findings.append(Finding(rel_path, line, "C001", f"forbidden third-party import '{target}'"))
 
 
+def _is_ctl_module(mod_name: str) -> bool:
+    return mod_name == "qp_contracts.ctl" or mod_name.startswith("qp_contracts.ctl.")
+
+
+def _check_ctl_isolation(rel: str, line: int, target: str, mod_name: str, findings: list[Finding]) -> None:
+    """Enforce doc/01 §2: qp_contracts.ctl must not import qp_contracts.link or qp_contracts.ports."""
+    if not _is_ctl_module(mod_name):
+        return
+    if (
+        target == "qp_contracts.link"
+        or target.startswith("qp_contracts.link.")
+        or target == "qp_contracts.ports"
+        or target.startswith("qp_contracts.ports.")
+    ):
+        findings.append(Finding(rel, line, "C007", f"qp_contracts.ctl must not import '{target}' (breaks R8 boundary)"))
+
+
+def _scan_qp_web_contracts_allowlist(root: Path, findings: list[Finding]) -> None:
+    """Enforce doc/01 §2 R8 part 1: qp_web direct qp_contracts imports allow only ctl/wire/model/ids/enums/money."""
+    web_root = root / "packages" / "qp-web" / "src" / "qp_web"
+    if not web_root.is_dir():
+        return
+    for fpath in sorted(web_root.rglob("*")):
+        if not fpath.is_file() or fpath.suffix not in {".py", ".pyi"}:
+            continue
+        if not _is_within_root(fpath, root):
+            continue
+        rel = _rel_posix(fpath, root)
+        try:
+            src = fpath.read_text(encoding="utf-8")
+            tree = ast.parse(src, filename=rel)
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            findings.append(Finding(rel, 1, "C008", f"failed to parse {rel}: {exc}"))
+            continue
+
+        bare_contracts_aliases: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "qp_contracts":
+                        bare_contracts_aliases.add(alias.asname or "qp_contracts")
+                    elif alias.name.startswith("qp_contracts."):
+                        sub = alias.name.split(".", 2)[1]
+                        if sub not in WEB_ALLOWED_CONTRACTS_SUBMODULES:
+                            findings.append(
+                                Finding(
+                                    rel,
+                                    node.lineno,
+                                    "C008",
+                                    f"qp_web direct import '{alias.name}' outside allowed qp_contracts submodules",
+                                )
+                            )
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                if node.module == "qp_contracts":
+                    for alias in node.names:
+                        if alias.name == "*" or alias.name not in WEB_ALLOWED_CONTRACTS_SUBMODULES:
+                            findings.append(
+                                Finding(
+                                    rel,
+                                    node.lineno,
+                                    "C008",
+                                    f"qp_web direct import 'qp_contracts.{alias.name}' outside R8 allowlist",
+                                )
+                            )
+                elif node.module.startswith("qp_contracts."):
+                    sub = node.module.split(".", 2)[1]
+                    if sub not in WEB_ALLOWED_CONTRACTS_SUBMODULES:
+                        findings.append(
+                            Finding(
+                                rel,
+                                node.lineno,
+                                "C008",
+                                f"qp_web direct import '{node.module}' outside allowed qp_contracts submodules",
+                            )
+                        )
+
+        if bare_contracts_aliases:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute):
+                    chain = _attr_chain(node)
+                    if (
+                        chain
+                        and len(chain) == 2
+                        and chain[0] in bare_contracts_aliases
+                        and chain[1] not in WEB_ALLOWED_CONTRACTS_SUBMODULES | {"__version__"}
+                    ):
+                        findings.append(
+                            Finding(
+                                rel,
+                                node.lineno,
+                                "C008",
+                                f"qp_web attribute access 'qp_contracts.{chain[1]}' outside R8 allowlist",
+                            )
+                        )
+
+
 def _scan_out_of_root_sdk(root: Path, findings: list[Finding]) -> None:
     """Scan Python files in tools/ and tests/ for direct qmt_gateway imports (dot boundary)."""
     for sub in ("tools", "tests"):
@@ -1295,6 +1394,7 @@ def check_closure(root: Path) -> list[Finding]:
                     elif alias.name == "builtins":
                         builtins_aliases.add(bound)
                     _classify_contract_import(rel, node.lineno, alias.name, contracts_modules, allowed_stdlib, findings)
+                    _check_ctl_isolation(rel, node.lineno, alias.name, mod_name, findings)
 
             elif isinstance(node, ast.ImportFrom):
                 if any(a.name == "*" for a in node.names):
@@ -1319,6 +1419,11 @@ def check_closure(root: Path) -> list[Finding]:
                             Finding(rel, node.lineno, "C004", f"relative import target '{resolved}' does not exist")
                         )
                         continue
+                    _check_ctl_isolation(rel, node.lineno, resolved, mod_name, findings)
+                    if resolved == "qp_contracts":
+                        for alias in node.names:
+                            if alias.name != "*":
+                                _check_ctl_isolation(rel, node.lineno, f"{resolved}.{alias.name}", mod_name, findings)
                     # Also validate parent package initializers along resolved path.
                     parts = resolved.split(".")
                     for i in range(1, len(parts)):
@@ -1333,11 +1438,14 @@ def check_closure(root: Path) -> list[Finding]:
                         findings.append(Finding(rel, node.lineno, "C004", "ImportFrom missing module name"))
                         continue
                     _classify_contract_import(rel, node.lineno, base, contracts_modules, allowed_stdlib, findings)
+                    _check_ctl_isolation(rel, node.lineno, base, mod_name, findings)
                     for alias in node.names:
                         if alias.name == "*":
                             continue
                         bound = alias.asname or alias.name
                         full = f"{base}.{alias.name}"
+                        if base == "qp_contracts":
+                            _check_ctl_isolation(rel, node.lineno, full, mod_name, findings)
                         if _is_dynamic_import_target(full):
                             direct_dyn_aliases.add(bound)
                             findings.append(
@@ -1362,6 +1470,7 @@ def check_closure(root: Path) -> list[Finding]:
                     elif chain[0] in builtins_aliases and chain[1] == "__import__":
                         findings.append(Finding(rel, node.lineno, "C003", "builtins.__import__ reference forbidden"))
 
+    _scan_qp_web_contracts_allowlist(root, findings)
     _scan_out_of_root_sdk(root, findings)
     return _dedupe_findings(findings)
 

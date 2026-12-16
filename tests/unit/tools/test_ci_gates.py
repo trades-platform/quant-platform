@@ -177,6 +177,45 @@ def test_closure_fail_out_of_root_qmt_gateway_import(tmp_path: Path) -> None:
     assert sum(1 for f in findings if f.code == "C006") == 2
 
 
+def test_closure_ctl_isolation_and_web_contracts_allowlist(tmp_path: Path) -> None:
+    root = tmp_path
+    pkg = root / "packages" / "qp-contracts" / "src" / "qp_contracts"
+    web = root / "packages" / "qp-web" / "src" / "qp_web"
+    _write(pkg / "__init__.py", '"""contracts."""\n')
+    _write(pkg / "wire" / "__init__.py", '"""wire."""\n')
+    _write(pkg / "ctl" / "__init__.py", '"""ctl."""\n')
+    _write(pkg / "ctl" / "ok.py", "from ..wire import __doc__\n")
+    _write(pkg / "link" / "__init__.py", '"""link."""\n')
+    (pkg / "ports").mkdir(parents=True, exist_ok=True)
+    (pkg / "ports" / "__init__.py").write_bytes(b"")
+    _write(
+        web / "ok_web.py",
+        "import qp_contracts.ctl\n"
+        "from qp_contracts import wire, model, ids, enums, money\n"
+        "import qp_contracts as qc\n"
+        "_ = (qc.__version__, wire, model, ids, enums, money)\n",
+    )
+    assert gates.check_closure(root) == []
+
+    # C007: qp_contracts.ctl importing link or ports (absolute & relative)
+    _write(
+        pkg / "ctl" / "bad_ctl.py",
+        "import qp_contracts.link\nfrom .. import ports\nfrom ..link import __doc__\n_ = ports\n",
+    )
+    # C008: qp_web direct imports outside {ctl, wire, model, ids, enums, money}
+    _write(
+        web / "bad_web.py",
+        "import qp_contracts.rules\n"
+        "from qp_contracts import lifecycle\n"
+        "from qp_contracts.strategy_api import Strategy\n"
+        "import qp_contracts as qc\n"
+        "_ = (qc.algo, lifecycle, Strategy)\n",
+    )
+    findings = gates.check_closure(root)
+    assert sum(1 for f in findings if f.code == "C007") == 3
+    assert sum(1 for f in findings if f.code == "C008") == 4
+
+
 # ---------------------------------------------------------------------------
 # 3. strategies-ast
 # ---------------------------------------------------------------------------
@@ -241,6 +280,31 @@ def test_meta_pass_and_fail_cases(tmp_path: Path) -> None:
     codes3 = _codes(gates.check_meta(ws3))
     assert {"M005", "M006"}.issubset(codes3)
 
+    # v2 9-package rules: qp-cli -> qp-web (M005), qp-monitor prometheus extra (M004), uvicorn[standard] (M004)
+    ws4 = _copy_minimal_workspace(tmp_path / "ws4")
+    cli4 = ws4 / "packages" / "qp-cli" / "pyproject.toml"
+    cli4.write_text(
+        cli4.read_text(encoding="utf-8").replace('"qp-monitor",', '"qp-monitor",\n  "qp-web",'),
+        encoding="utf-8",
+    )
+    mon4 = ws4 / "packages" / "qp-monitor" / "pyproject.toml"
+    mon4.write_text(
+        mon4.read_text(encoding="utf-8") + '\n[project.optional-dependencies]\nprometheus = ["prometheus-client"]\n',
+        encoding="utf-8",
+    )
+    web4 = ws4 / "packages" / "qp-web" / "pyproject.toml"
+    web4.write_text(
+        web4.read_text(encoding="utf-8").replace('"uvicorn>=0.32"', '"uvicorn[standard]>=0.32"'),
+        encoding="utf-8",
+    )
+    codes4 = _codes(gates.check_meta(ws4))
+    assert {"M004", "M005"}.issubset(codes4)
+
+    # Missing mandatory 9th package qp-web (M001)
+    ws5 = _copy_minimal_workspace(tmp_path / "ws5")
+    shutil.rmtree(ws5 / "packages" / "qp-web")
+    assert "M001" in _codes(gates.check_meta(ws5))
+
 
 # ---------------------------------------------------------------------------
 # 5. policy
@@ -276,10 +340,29 @@ def test_policy_pass_and_fail_cases(tmp_path: Path) -> None:
     codes3 = _codes(gates.check_policy(ws3))
     assert {"P001", "P002"}.issubset(codes3)
 
-    # Adding packages/qp-web without R8/R9 triggers P003
+    # Weakening R7 (removing qp_exec.ctl / qp_exec.ref) triggers P002
     ws4 = _copy_minimal_workspace(tmp_path / "ws4")
-    (ws4 / "packages" / "qp-web").mkdir(parents=True)
-    assert "P003" in _codes(gates.check_policy(ws4))
+    root4 = ws4 / "pyproject.toml"
+    root4.write_text(
+        root4.read_text(encoding="utf-8")
+        .replace('"qp_exec.link | qp_exec.ctl"', '"qp_exec.link"')
+        .replace(
+            'name = "R9b-no-web-framework-in-core"',
+            'name = "R9b-no-web-framework-in-core"\nallow_indirect_imports = "True"',
+        ),
+        encoding="utf-8",
+    )
+    codes4 = _codes(gates.check_policy(ws4))
+    assert {"P002", "P003"}.issubset(codes4)
+
+    # Removing mandatory R8-web-contracts-boundary triggers P003
+    ws4b = _copy_minimal_workspace(tmp_path / "ws4b")
+    root4b = ws4b / "pyproject.toml"
+    root4b.write_text(
+        root4b.read_text(encoding="utf-8").replace('name = "R8-web-contracts-boundary"', 'name = "R8-renamed-missing"'),
+        encoding="utf-8",
+    )
+    assert "P003" in _codes(gates.check_policy(ws4b))
 
     # mypy ignore_errors = true triggers P007
     ws5 = _copy_minimal_workspace(tmp_path / "ws5")

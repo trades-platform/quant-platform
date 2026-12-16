@@ -4,7 +4,7 @@ on:
   pull_request:
   merge_group:
   push:
-    branches: [main, feat/arch-design]
+    branches: [main, feat/arch-v2]
   workflow_dispatch:
 
 permissions:
@@ -46,7 +46,7 @@ jobs:
         run: uv run ruff check --ignore-noqa --output-format=github packages/qp-strategies
       - name: mypy --strict
         run: uv run mypy
-      - name: import-linter (R1-R7)
+      - name: import-linter (R1-R9)
         run: uv run lint-imports
       - name: ci_gates (meta, policy, closure, strategies-ast, lock, secrets, drift)
         run: uv run python tools/ci_gates.py --all
@@ -72,8 +72,8 @@ jobs:
       - name: pytest (unit / property / contract)
         run: uv run pytest
 
-  # Single required status check for branch protection. New jobs (M0-05 web-boundary,
-  # G3/G4) are added to `needs` only; protection rules never change.
+  # Single required status check for branch protection. Future jobs (G3/G4)
+  # are added to `needs` only; protection rules never change.
   ci-ok:
     name: ci-ok
     if: always()
