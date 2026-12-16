@@ -7,6 +7,7 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -74,6 +75,7 @@ def test_symlink_lockfile_refused(tmp_path: Path, db_path: Path) -> None:
         ExecDbLock.acquire(db_path)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows refuses to rename a held lockfile")
 def test_replaced_lockfile_detected(db_path: Path) -> None:
     lock = ExecDbLock.acquire(db_path)
     try:
@@ -82,6 +84,48 @@ def test_replaced_lockfile_detected(db_path: Path) -> None:
         path.write_text("")
         with pytest.raises(LockConflictError, match="identity"):
             lock.verify()
+    finally:
+        lock.release()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows share-mode semantics only")
+def test_held_lockfile_cannot_be_renamed_on_windows(db_path: Path) -> None:
+    lock = ExecDbLock.acquire(db_path)
+    try:
+        path = lock_path_for(db_path)
+        with pytest.raises(PermissionError):
+            path.rename(path.with_suffix(".moved"))
+        assert path.exists()
+        lock.verify()
+    finally:
+        lock.release()
+
+
+@pytest.mark.parametrize("mismatch", ["inode", "device", "unreadable"])
+def test_verify_fails_closed_on_identity_mismatch(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch: str
+) -> None:
+    lock = ExecDbLock.acquire(db_path)
+    try:
+        lock.verify()
+        path = lock_path_for(db_path)
+        real_stat = os.stat
+
+        def fake_stat(target: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            st = real_stat(target, *args, **kwargs)
+            if Path(target) != path:
+                return st
+            if mismatch == "unreadable":
+                raise FileNotFoundError(target)
+            fields = list(tuple(st))
+            fields[1 if mismatch == "inode" else 2] += 1
+            return os.stat_result(fields)
+
+        monkeypatch.setattr(os, "stat", fake_stat)
+        with pytest.raises(LockConflictError, match="identity"):
+            lock.verify()
+        monkeypatch.undo()
+        lock.verify()
     finally:
         lock.release()
 
