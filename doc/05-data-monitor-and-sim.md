@@ -22,8 +22,8 @@ flowchart TB
   subgraph DATA_PROC["子进程 qp-data (继承 L2 Job · 仅解 secrets[data] · 无独立管理口)"]
     TF_AD["qp_data.sources.tickflow<br/>(SIGNAL 主源, extra: tickflow)"]
     QPD_AD["QmtMarketDataSource<br/>(qmt_qpd, 策略参考/历史兜底)"]
-    AGG["SourceRouter + 唯一 Bar 聚合器<br/>四步防混料 (SOURCE_CHANGED + GAP)"]
-    FEED["回环 TCP DataFeed (127.0.0.1)"]
+    AGG["SourceRouter + 唯一多周期 Bar 聚合与封窗<br/>换源(SOURCE_CHANGED+GAP) / 重连(仅GAP)"]
+    FEED["回环 TCP DataFeed + WindowFeed (127.0.0.1)"]
     TF_AD & QPD_AD --> AGG --> FEED
   end
 
@@ -67,12 +67,15 @@ flowchart TB
    - `tickflow` 若上游提供单调序号则直映 `Quote.(src_gen, src_seq)`，兼检上游丢包与下行丢帧；无原生序号则依赖心跳与时间戳间隔；
    - `qmt_qpd` 因 SDK `gen.quotes` 为 per-symbol 最新值合并缓冲，本地 `(src_gen, src_seq)` 仅检下行丢帧与旧 `src_gen` 迟到，上游断流靠 `Quote.stale`、重连 `src_gen += 1` 与 `exch_ts_ms` 间隔；
    - `Bar` 回调按 `TradingCalendar` 交易窗口连续性 + `src_gen` 单调性检缺口，丢弃旧 `src_gen` 并标 `GAP`。
-2. **唯一分钟 Bar 聚合与四步防混料**：`qp_data.service` 是全平台唯一分钟 Bar 聚合点（策略严禁自行合 Bar）；过滤 `stale=True` 与非交易时段；同一 Bar 窗口只允许来自单一 `(source, src_gen)`。切源或重连时原子执行：① 截断旧源未闭合窗口并重置累计 `volume`/`amount_e4` 差分基线；② 受打断 Bar 标 `complete = False`，新首帧置 `source_changed = True`；③ 经 `on_status` 同发 `SOURCE_CHANGED` + `GAP`；④ `BarBatch`/`TickBatch` 携带逐行 `sources`、`derivations`（`NATIVE | AGGREGATED | STORE`）、`segments` 与 `gaps`，`require_single_source = True` 跨源直接报错。
+2. **唯一多周期 Bar 聚合、封窗与防混料**：
+   - `qp_data.service` 是全平台唯一分钟与跨周期 Bar 聚合点（策略严禁自行合 Bar）；窗口严格按 `qp_contracts.rules.bar_windows`（A 股 09:30–11:30、13:00–15:00 时段起点锚定；M1 开放 `5m` 48 窗与 `60m` 4 窗；普通窗 `[start, end)`、11:30/15:00 尾窗 `[start, end]`，过滤 `stale=True` 与非交易时段），同一窗口只允许来自单一 `(source, src_gen)`；
+   - **封窗与缺失结论**：有上游真实完整性证明（尾窗须覆盖到 `T` 本身）按 `WATERMARK` 封窗，否则一律在固定截止 `T + allowed_lateness`（`allowed_lateness > 0`，确保 `released_us > T`）按 `DEADLINE` 封窗（11:30/15:00 无下笔行情照常按钟封窗）；每个 `(周期, 标的)` 恰出一根真实 `Bar(final=True)` 或一条显式 `Missing`（`SUSPENDED` / `NO_TRADE` / `NO_DATA` / `GAP` / `PARTIAL_START`，绝不填 0 或昨收）；每个封窗批次编单调 `feed_seq` 并随批次与心跳发送 `delivered_upto` 供宿主冻结回调快照，拉取请求携带 `(feed_instance, visible_seq)`；
+   - **换源 vs 同源重连统一口径**：① 截断旧窗口并重置累计 `volume`/`amount_e4` 差分基线；② 被打断的各周期窗口（含包含该区间的 `60m`）均标 `complete = False`（不混入新来源数据）；③ **换供应商**（数据源名变更）先于受影响闭合回调发 `SOURCE_CHANGED` + `GAP` 且切换后首根 bar 标 `source_changed = True`；**同源重连**（数据源名不变、`src_gen += 1`）**只发 `GAP`，不发 `SOURCE_CHANGED`**；④ `BarBatch`/`TickBatch` 携带逐行 `sources`、`derivations`（`NATIVE | AGGREGATED | STORE`）、`segments` 与 `gaps`，`require_single_source = True` 跨源直接报错。
 
 ### 2.3 `qp-data` 子进程控制、无独立管理管道与 `feed_changed`
 
-- **控制通道**：`qp-data` 不暴露独立管理端口，经与父进程 `qp-l2` 的 stdio 控制通道上报 `ready{feed_addr, run_id}` 及 1 Hz 健康帧（自带 `qp-data` 自身 `sampled_us`、各源 `sources[]` 与分页订阅者指标，L2 原样转存供 `runtime_info` 与 `data_subscribers` 展示）。
-- **换源与重启**：M1 `SIGNAL` 数据集静态绑定单一源；换源 = 改配置 + 经 `qp-ctl` 发 `data_restart(run_id)` 让 L2 重启 `qp-data` 子进程（不连带 L2）。重启后若回环 TCP 端口变化，L2 立即通过 `qp-link` 有序控制帧 `feed_changed{addr, instance}` 通知全部 L3 切换到新地址、重置累计基线并向策略发 `GAP`（数据源变更另发 `SOURCE_CHANGED`）。
+- **控制通道**：`qp-data` 不暴露独立管理端口，经与父进程 `qp-l2` 的 stdio 控制通道上报 `ready{feed_addr, run_id}` 及 1 Hz 健康帧（自带 `qp-data` 自身 `sampled_us`、各源 `sources[]` 水位证明能力/按封窗方式计数/迟到条数与分页订阅者指标，L2 原样转存供 `runtime_info` 与 `data_subscribers` 展示）。
+- **换源与重启**：M1 `SIGNAL` 数据集静态绑定单一源；换源 = 改配置 + 经 `qp-ctl` 发 `data_restart(run_id)` 让 L2 重启 `qp-data` 子进程（不连带 L2）。重启后 L2 通过 `qp-link` 有序控制帧 `feed_changed{addr, instance}` 通知全部 L3 切换到新实例（以 **`instance` 变化**为准，即便端口复用亦丢弃旧实例迟到数据、重新订阅 `WindowFeed`、重置累计基线并向策略发 `GAP`，数据源变更另发 `SOURCE_CHANGED`）。
 - **M1 vs M2**：M1 用本机回环 TCP（`127.0.0.1`）+ 按需缓存 + 静态单源；M2 增加 `qp_data.store`（原始不复权 Parquet + 独立除权因子表 + DuckDB 动态复权）、ZMQ PUB/SUB 实时总线与带 `failback_stable_ms` 的优先级自动主备切换。
 
 ## 3. `qp_monitor`：进程内独立对账器与机外死人开关
@@ -105,9 +108,9 @@ M1 不部署独立指标服务器与告警套件，改由 `qp-l2` 内的**独立
 | `Clock` / `DataFeed` / `BrokerPort` / `qp-link` 传输 | `SimClock` / `HistoricalFeed` / `SimBrokerPort` / `loopback.shuttle` | `SystemClock` / `LiveFeed` / `SimBrokerPort` / 继承 stdio | `SystemClock` / `LiveFeed` / `QmtBrokerPort` / 继承 stdio | 替换 |
 
 ### 4.2 `SimClock` 四条确定性规则
-所有归档报告记录 `(strategy_id, code_ver, params_hash, data_snapshot_id, source, derivation, sim_cfg_hash, seed)`：
-1. **同时间戳 5 步事件序**：`(1) 行情/Bar 闭合 → (2) 已挂委托撮合与成交回报 → (3) 定时器与 ExecAlgo 唤醒 → (4) L3 策略回调与新目标提交 → (5) L2 新发单与撤单入队`；同层按 `(account_id, strategy_id, book_id, symbol, cid)` 字典序打破平局。
-2. **下单前 Bar 不可食**：时刻 $t$ 提交的委托只能与 `bar_start_us >= t + order_latency_us` 的新 Bar 撮合，杜绝前视成交。
+所有归档报告记录 `(strategy_id, code_ver, params_hash, plan_hash, session_template_ver, calendar_ver, delay_model, data_snapshot_id, source, derivation, sim_cfg_hash, seed)`：
+1. **同时间戳 5 步事件序**：`(1) 发布此刻可见行情与已封窗口 → (2) 已挂委托撮合与成交回报 → (3) 定时器与 ExecAlgo 唤醒（只产生计划事件，不直接执行策略）→ (4) L3 策略串行回调与新目标提交（同刻固定序：on_data_status → on_target_status → on_schedule(按 id) → on_bar_close(按组内最短周期分钟数、再按组 id)，且回调内拉取严格受冻结快照 visible_seq 约束，按到达记录或合成延迟 bar_end_us + allowed_lateness 排定）→ (5) L2 新发单与撤单入队`；同层按 `(account_id, strategy_id, book_id, symbol, cid)` 字典序打破平局。
+2. **下单前 Bar 不可食与多周期不重算流动性**：时刻 $t$ 提交的委托只能与 `bar_start_us >= t + order_latency_us` 的新 Bar 撮合（不能食刚触发它的 5m 或包含同一区间的 60m）；5m 与 60m 是同一批成交的两种视图，撮合只使用基础执行行情与共享成交量池，多订 60m 不多吃流动性。
 3. **同 Bar 多策略共享成交量池**：竞争同一根 Bar 时按到达优先 → 价格优先 → `cid` 字典序共享 `max_participation_bp * bar.volume` 上限。
 4. **市场硬约束与缺口停撮**：遇 `Bar.complete == False`/停牌/缺口停撮；落实涨跌停、T+1/T+0、与预占一致的向上取整 `FeeSchedule` 及 **1.9s 撤单传播延迟 / `DEFERRED`**。纸面撮合不替代 E1 小额柜台核验。
 

@@ -119,6 +119,7 @@ from qp_contracts.model.target import (
     TwapFixedParams,
     UniverseConfig,
 )
+from qp_contracts.model.trigger import ScheduleSpec, TriggerPlan, WindowSpec
 from qp_contracts.money import (
     CENT_E4,
     E4,
@@ -138,10 +139,14 @@ from qp_contracts.money import (
 )
 from qp_contracts.rules import (
     BIZ_GROUPS,
+    CN_A_SESSION_TEMPLATE_VER,
+    CN_A_UTC_OFFSET_SEC,
     FeeComponent,
     FeeSchedule,
     PriceCheck,
     RuleError,
+    at_us,
+    bar_windows,
     biz_risk_class,
     biz_side,
     check_buy_qty,
@@ -154,6 +159,7 @@ from qp_contracts.rules import (
     fee_upper_bound_e4,
     limits_valid,
     lot_rule,
+    normalize_trigger_plan,
     notional_to_shares,
     reference_block,
     resolve_biz,
@@ -161,6 +167,7 @@ from qp_contracts.rules import (
     t1_applies,
     validate_price_fields,
     weight_to_shares,
+    window_for_event_us,
 )
 from qp_contracts.wire.errors import WireCode, WireError
 from qp_contracts.wire.frame import (
@@ -1356,12 +1363,90 @@ def _gen_ctl_and_lifecycle_golden(out_dir: Path) -> None:
     _dump_json(out_dir / "golden/lifecycle/cold_start.json", {"cases": cold_cases})
 
 
+def _gen_trigger_golden(out_dir: Path) -> None:
+    day = "20260401"
+    w5 = bar_windows(day, "5m")
+    w60 = bar_windows(day, "60m")
+    norm_ok, errs_ok = normalize_trigger_plan(
+        TriggerPlan(
+            schedules=(
+                ScheduleSpec(id="rebalance", at="14:50:00"),
+                ScheduleSpec(id="open_prep", at="09:25:00", max_delay_ms=10_000),
+            ),
+            windows=(
+                WindowSpec(
+                    id="main",
+                    symbols=("600519.SH", "000001.SZ"),
+                    periods=("60m", "5m"),
+                ),
+            ),
+        )
+    )
+    _, errs_dup_focus = normalize_trigger_plan(
+        TriggerPlan(
+            windows=(
+                WindowSpec(id="g1", symbols=("600519.SH",), periods=("5m",)),
+                WindowSpec(id="g2", symbols=("600519.SH",), periods=("5m",)),
+            )
+        )
+    )
+    _dump_json(
+        out_dir / "golden/rules/triggers.json",
+        {
+            "cn_a_utc_offset_sec": CN_A_UTC_OFFSET_SEC,
+            "session_template_ver": CN_A_SESSION_TEMPLATE_VER,
+            "at_us_cases": [
+                {"day": d, "hms": h, "us": at_us(d, h)}
+                for d, h in [
+                    ("20240101", "00:00:00"),
+                    ("20240229", "14:50:00"),
+                    ("20251231", "23:59:59"),
+                    ("20260401", "09:30:00"),
+                    ("20260401", "10:30:00"),
+                    ("20260401", "11:30:00"),
+                    ("20260401", "13:00:00"),
+                    ("20260401", "15:00:00"),
+                ]
+            ],
+            "day": day,
+            "windows_5m_count": len(w5),
+            "windows_5m": [list(pair) for pair in w5],
+            "windows_60m_count": len(w60),
+            "windows_60m": [list(pair) for pair in w60],
+            "event_routing": [
+                {
+                    "period": p,
+                    "hms": h,
+                    "win": list(res) if (res := window_for_event_us(day, p, at_us(day, h))) is not None else None,
+                }
+                for p, h in [
+                    ("5m", "09:30:00"),
+                    ("5m", "10:30:00"),
+                    ("5m", "11:30:00"),
+                    ("5m", "12:00:00"),
+                    ("5m", "15:00:00"),
+                    ("60m", "10:30:00"),
+                    ("60m", "11:30:00"),
+                    ("60m", "15:00:00"),
+                ]
+            ],
+            "normalized_ok": {
+                "plan_json": full_canonical_json(norm_ok).decode("utf-8"),
+                "plan_hash": sha256_hex(full_canonical_json(norm_ok)),
+                "errors": [_rule_err_dict(e) for e in errs_ok],
+            },
+            "dup_focus_errors": [_rule_err_dict(e) for e in errs_dup_focus],
+        },
+    )
+
+
 def generate_all(out_dir: Path) -> None:
     _gen_schemas(out_dir)
     _gen_money_golden(out_dir)
     _gen_rules_ids_and_classify(out_dir)
     _gen_rules_trading_golden(out_dir)
     _gen_rules_orders_tags_ref_fees(out_dir)
+    _gen_trigger_golden(out_dir)
     _gen_wire_and_link_golden(out_dir)
     _gen_ctl_and_lifecycle_golden(out_dir)
 

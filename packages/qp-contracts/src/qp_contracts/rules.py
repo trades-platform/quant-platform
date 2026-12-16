@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta, timezone
 from types import MappingProxyType
 from typing import Literal
 
@@ -20,6 +22,20 @@ from qp_contracts.model.base import QpStruct
 from qp_contracts.model.market import InstrumentMeta
 from qp_contracts.model.order import OrderRequest
 from qp_contracts.model.target import StrategyTarget
+from qp_contracts.model.trigger import (
+    HHMMSS_PATTERN,
+    TRIGGER_ID_PATTERN,
+    BarCloseEvent,
+    PeriodSlice,
+    ScheduleSpec,
+    ScheduleSummary,
+    TriggerPeriod,
+    TriggerPlan,
+    TriggerPlanLimits,
+    TriggerPlanSummary,
+    WindowSpec,
+    WindowSummary,
+)
 from qp_contracts.money import (
     CENT_E4,
     E8,
@@ -43,6 +59,10 @@ RuleErrorCode = Literal[
     "UNSUPPORTED",
     "E_INVALID_TARGET",
     "E_UNSUPPORTED",
+    "E_INVALID_TRIGGER_PLAN",
+    "E_TRIGGER_CAPABILITY",
+    "E_API_VERSION",
+    "E_BAD_EVENT",
 ]
 
 
@@ -539,3 +559,287 @@ def fee_est_e4(
             continue
         total += max(comp.min_e4, round_half_up_cent_e4(notional * comp.rate_e8, E8))
     return total
+
+
+# -----------------------------------------------------------------------------
+# CN_A session template, UTC+8 conversion, bar windows, and trigger plan rules
+# -----------------------------------------------------------------------------
+
+CN_A_UTC_OFFSET_SEC: int = 8 * 3600
+CN_A_SESSION_TEMPLATE_VER: str = "cn_a_v1"
+CN_A_SESSIONS_HMS: tuple[tuple[str, str], ...] = (
+    ("09:30:00", "11:30:00"),
+    ("13:00:00", "15:00:00"),
+)
+TRIGGER_PERIOD_MINUTES: Mapping[TriggerPeriod, int] = MappingProxyType({"5m": 5, "60m": 60})
+_PERIOD_MIN_LOOKUP: Mapping[str, int] = MappingProxyType({"5m": 5, "60m": 60})
+
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
+_ONE_US = timedelta(microseconds=1)
+_TRIGGER_ID_RE = re.compile(TRIGGER_ID_PATTERN, re.ASCII)
+_HHMMSS_RE = re.compile(HHMMSS_PATTERN, re.ASCII)
+
+
+def at_us(day: str, hms: str, *, utc_offset_sec: int = CN_A_UTC_OFFSET_SEC) -> int:
+    """Convert `(YYYYMMDD, HH:MM:SS)` in fixed exchange offset (default UTC+8) to exact UTC int64 us.
+
+    Pure calendar arithmetic: strictly invariant to OS/process timezone environment variables and DST.
+    """
+    if not is_valid("trading_day", day):
+        raise ValueError(f"invalid trading_day: {day!r}")
+    if _HHMMSS_RE.fullmatch(hms) is None:
+        raise ValueError(f"invalid HH:MM:SS time: {hms!r}")
+    tz = timezone(timedelta(seconds=utc_offset_sec))
+    dt = datetime(
+        int(day[0:4]),
+        int(day[4:6]),
+        int(day[6:8]),
+        int(hms[0:2]),
+        int(hms[3:5]),
+        int(hms[6:8]),
+        tzinfo=tz,
+    )
+    return (dt - _EPOCH_UTC) // _ONE_US
+
+
+def cn_a_sessions(day: str) -> tuple[tuple[int, int], ...]:
+    """Return CN_A regular continuous-trading session intervals in UTC microseconds."""
+    return tuple((at_us(day, start), at_us(day, end)) for start, end in CN_A_SESSIONS_HMS)
+
+
+def bar_windows(
+    day: str,
+    period: str,
+    *,
+    sessions: tuple[tuple[int, int], ...] | None = None,
+) -> tuple[tuple[int, int], ...]:
+    """Compute session-anchored bar windows `(start_us, end_us)` for a supported trigger period.
+
+    Anchored to each session's start (never Unix-time modulo, never spanning lunch or midnight).
+    """
+    minutes = _PERIOD_MIN_LOOKUP.get(period)
+    if minutes is None:
+        raise ValueError(f"unsupported trigger period: {period!r}")
+    step_us = minutes * 60 * 1_000_000
+    active_sessions = cn_a_sessions(day) if sessions is None else sessions
+    out: list[tuple[int, int]] = []
+    for sess_start, sess_end in active_sessions:
+        span = sess_end - sess_start
+        if span <= 0 or span % step_us != 0:
+            raise ValueError(f"session [{sess_start}, {sess_end}] is not divisible by period {period!r}")
+        for cur in range(sess_start, sess_end, step_us):
+            out.append((cur, cur + step_us))
+    return tuple(out)
+
+
+def window_for_event_us(
+    day: str,
+    period: str,
+    exch_ts_us: int,
+    *,
+    sessions: tuple[tuple[int, int], ...] | None = None,
+) -> tuple[int, int] | None:
+    """Map an exchange event timestamp (UTC us) to its bar window: `[start, end)` regular, `[start, end]` tail."""
+    active_sessions = cn_a_sessions(day) if sessions is None else sessions
+    session_ends = {end for _, end in active_sessions}
+    for start, end in bar_windows(day, period, sessions=active_sessions):
+        is_tail = end in session_ends
+        if start <= exch_ts_us < end or (is_tail and exch_ts_us == end):
+            return (start, end)
+    return None
+
+
+def _validate_schedules(
+    schedules: Sequence[ScheduleSpec],
+    limits: TriggerPlanLimits,
+    seen_ids: set[str],
+    errors: list[RuleError],
+) -> tuple[ScheduleSpec, ...]:
+    if len(schedules) > limits.max_schedules:
+        errors.append(
+            RuleError(code="E_INVALID_TRIGGER_PLAN", field="schedules", detail=f"exceeds max={limits.max_schedules}")
+        )
+    seen_at: set[str] = set()
+    valid: list[ScheduleSpec] = []
+    for idx, sc in enumerate(schedules):
+        prefix = f"schedules[{idx}]"
+        ok = True
+        if _TRIGGER_ID_RE.fullmatch(sc.id) is None or sc.id in seen_ids:
+            errors.append(RuleError(code="E_INVALID_TRIGGER_PLAN", field=f"{prefix}.id", detail="invalid or duplicate"))
+            ok = False
+        else:
+            seen_ids.add(sc.id)
+        if _HHMMSS_RE.fullmatch(sc.at) is None or sc.at in seen_at:
+            errors.append(RuleError(code="E_INVALID_TRIGGER_PLAN", field=f"{prefix}.at", detail="invalid or duplicate"))
+            ok = False
+        else:
+            seen_at.add(sc.at)
+        if sc.max_delay_ms < limits.min_delay_ms or sc.max_delay_ms > limits.max_delay_ms:
+            errors.append(
+                RuleError(
+                    code="E_INVALID_TRIGGER_PLAN",
+                    field=f"{prefix}.max_delay_ms",
+                    detail=f"must be in [{limits.min_delay_ms}, {limits.max_delay_ms}]",
+                )
+            )
+            ok = False
+        if ok:
+            valid.append(sc)
+    valid.sort(key=lambda item: (item.at, item.id))
+    return tuple(valid)
+
+
+def _validate_one_window(
+    idx: int,
+    win: WindowSpec,
+    seen_ids: set[str],
+    errors: list[RuleError],
+) -> WindowSpec | None:
+    prefix = f"windows[{idx}]"
+    ok = True
+    if _TRIGGER_ID_RE.fullmatch(win.id) is None or win.id in seen_ids:
+        errors.append(RuleError(code="E_INVALID_TRIGGER_PLAN", field=f"{prefix}.id", detail="invalid or duplicate"))
+        ok = False
+    else:
+        seen_ids.add(win.id)
+
+    if (
+        not win.symbols
+        or len(set(win.symbols)) != len(win.symbols)
+        or not all(is_valid("symbol", s) for s in win.symbols)
+    ):
+        errors.append(
+            RuleError(code="E_INVALID_TRIGGER_PLAN", field=f"{prefix}.symbols", detail="non-empty unique Symbols req")
+        )
+        ok = False
+
+    bad_periods = (
+        not win.periods
+        or len(set(win.periods)) != len(win.periods)
+        or any(p not in TRIGGER_PERIOD_MINUTES for p in win.periods)
+    )
+    if bad_periods:
+        errors.append(
+            RuleError(code="E_INVALID_TRIGGER_PLAN", field=f"{prefix}.periods", detail="non-empty unique 5m/60m req")
+        )
+        ok = False
+
+    if not ok:
+        return None
+    norm_syms = tuple(sorted(win.symbols))
+    norm_periods = tuple(sorted(win.periods, key=lambda p: TRIGGER_PERIOD_MINUTES[p]))
+    return WindowSpec(id=win.id, symbols=norm_syms, periods=norm_periods)
+
+
+def _validate_windows(
+    windows: Sequence[WindowSpec],
+    limits: TriggerPlanLimits,
+    seen_ids: set[str],
+    errors: list[RuleError],
+) -> tuple[WindowSpec, ...]:
+    if len(windows) > limits.max_windows:
+        errors.append(
+            RuleError(code="E_INVALID_TRIGGER_PLAN", field="windows", detail=f"exceeds max={limits.max_windows}")
+        )
+    seen_focus: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
+    valid: list[WindowSpec] = []
+    total_syms = 0
+    for idx, win in enumerate(windows):
+        norm = _validate_one_window(idx, win, seen_ids, errors)
+        if norm is None:
+            continue
+        focus = (norm.symbols, norm.periods)
+        if focus in seen_focus:
+            errors.append(
+                RuleError(
+                    code="E_INVALID_TRIGGER_PLAN",
+                    field=f"windows[{idx}]",
+                    detail="duplicate (symbols, periods) focus set",
+                )
+            )
+            continue
+        seen_focus.add(focus)
+        total_syms += len(norm.symbols)
+        valid.append(norm)
+    if total_syms > limits.max_total_symbols:
+        errors.append(
+            RuleError(
+                code="E_INVALID_TRIGGER_PLAN",
+                field="windows",
+                detail=f"total symbols {total_syms} exceeds max={limits.max_total_symbols}",
+            )
+        )
+    valid.sort(key=lambda item: item.id)
+    return tuple(valid)
+
+
+def normalize_trigger_plan(
+    plan: TriggerPlan,
+    limits: TriggerPlanLimits | None = None,
+) -> tuple[TriggerPlan, list[RuleError]]:
+    """Validate and canonically normalize a TriggerPlan (numeric period sort, canonical symbol sort)."""
+    eff = limits or TriggerPlanLimits()
+    seen_ids: set[str] = set()
+    errors: list[RuleError] = []
+    norm_schedules = _validate_schedules(plan.schedules, eff, seen_ids, errors)
+    norm_windows = _validate_windows(plan.windows, eff, seen_ids, errors)
+    return TriggerPlan(schedules=norm_schedules, windows=norm_windows), errors
+
+
+def trigger_plan_warnings(plan: TriggerPlan) -> list[str]:
+    """Non-blocking warnings for schedule times outside CN_A continuous trading sessions."""
+    warnings: list[str] = []
+    for sc in plan.schedules:
+        in_session = any(start <= sc.at <= end for start, end in CN_A_SESSIONS_HMS)
+        if not in_session:
+            warnings.append(f"schedule '{sc.id}' at {sc.at} is outside CN_A continuous trading sessions")
+    return warnings
+
+
+def trigger_plan_summary(plan: TriggerPlan) -> TriggerPlanSummary:
+    """Build compact read-only summary for Hello and strategy_sessions."""
+    return TriggerPlanSummary(
+        schedules=tuple(ScheduleSummary(id=s.id, at=s.at) for s in plan.schedules),
+        windows=tuple(WindowSummary(id=w.id, periods=w.periods, symbol_count=len(w.symbols)) for w in plan.windows),
+    )
+
+
+def _check_slice_invariants(
+    idx: int,
+    sl: PeriodSlice,
+    expected_set: set[str],
+    errors: list[RuleError],
+) -> None:
+    prefix = f"slices[{idx}]"
+    bar_syms = [b.symbol for b in sl.bars]
+    miss_syms = [m.symbol for m in sl.missing]
+    if bar_syms != sorted(bar_syms) or miss_syms != sorted(miss_syms):
+        errors.append(RuleError(code="E_BAD_EVENT", field=prefix, detail="bars and missing must be sorted by symbol"))
+    if set(bar_syms) & set(miss_syms):
+        errors.append(RuleError(code="E_BAD_EVENT", field=prefix, detail="bars and missing overlap"))
+    if (set(bar_syms) | set(miss_syms)) != expected_set:
+        errors.append(RuleError(code="E_BAD_EVENT", field=prefix, detail="bars U missing must equal frozen symbols"))
+    if any(not b.final for b in sl.bars):
+        errors.append(RuleError(code="E_BAD_EVENT", field=prefix, detail="every bar in PeriodSlice must be final"))
+    expected_complete = (not sl.missing) and all(b.complete for b in sl.bars)
+    if sl.complete != expected_complete:
+        errors.append(RuleError(code="E_BAD_EVENT", field=f"{prefix}.complete", detail="complete flag inconsistent"))
+
+
+def check_bar_close_invariants(ev: BarCloseEvent, expected_symbols: Sequence[str]) -> list[RuleError]:
+    """Verify BarCloseEvent structural invariants (strictly late release, disjoint full symbol partition)."""
+    errors: list[RuleError] = []
+    if ev.released_us <= ev.end_us:
+        errors.append(RuleError(code="E_BAD_EVENT", field="released_us", detail="must be strictly > end_us"))
+    if not ev.slices:
+        errors.append(RuleError(code="E_BAD_EVENT", field="slices", detail="must be non-empty"))
+        return errors
+    mins = [TRIGGER_PERIOD_MINUTES[s.period] for s in ev.slices]
+    if mins != sorted(mins) or len(set(mins)) != len(mins):
+        errors.append(RuleError(code="E_BAD_EVENT", field="slices", detail="periods must be unique and short-to-long"))
+    expected_set = set(expected_symbols)
+    for idx, sl in enumerate(ev.slices):
+        _check_slice_invariants(idx, sl, expected_set, errors)
+    if ev.complete != all(s.complete for s in ev.slices):
+        errors.append(RuleError(code="E_BAD_EVENT", field="complete", detail="must equal all(s.complete)"))
+    return errors

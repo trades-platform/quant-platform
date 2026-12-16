@@ -50,6 +50,7 @@ outputs = [
   "golden/rules/tags.json",
   "golden/rules/reference.json",
   "golden/rules/fees.json",
+  "golden/rules/triggers.json",
   "golden/wire/limits.json",
   "golden/link/frames.json",
   "golden/link/session_basic.json",

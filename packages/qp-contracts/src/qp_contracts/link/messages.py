@@ -21,6 +21,7 @@ from qp_contracts.ids import (
 from qp_contracts.link.errors import LinkCode
 from qp_contracts.model.base import QpStruct
 from qp_contracts.model.target import BookView, StrategyTarget, TargetAck, TargetStatus
+from qp_contracts.model.trigger import TriggerCounters, TriggerPlanSummary
 
 LinkDirection = Literal["H2S", "S2H"]
 
@@ -50,6 +51,9 @@ class Hello(QpStruct, frozen=True, kw_only=True):
     spec_hash: Sha256Hex
     host_ver: ShortStr
     codecs: tuple[Literal["msgpack"], ...] = ("msgpack",)
+    api_version: PosI64 | None = None
+    plan_hash: Sha256Hex | None = None
+    plan_summary: TriggerPlanSummary | None = None
 
 
 class Withdraw(QpStruct, frozen=True, kw_only=True):
@@ -61,6 +65,7 @@ class HostHeartbeat(QpStruct, frozen=True, kw_only=True):
     state: HostState
     loop_lag_ms: NonNegI64
     data_lag_ms: NonNegI64
+    triggers: TriggerCounters | None = None
 
 
 class WelcomeBook(QpStruct, frozen=True, kw_only=True):

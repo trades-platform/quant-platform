@@ -1,12 +1,19 @@
-"""DataFeed and Clock protocols consumed by strategies (doc/02 §6.3)."""
+"""DataFeed, SessionCalendar, WindowFeed, and Clock protocols (doc/02 §6.3)."""
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Protocol
 
-from qp_contracts.ids import Symbol
-from qp_contracts.model.market import Bar, BarBatch, DataStatusEvent, HistoryRequest, Quote, TickBatch
+from qp_contracts.ids import Symbol, TradingDay
+from qp_contracts.model.market import BarBatch, HistoryRequest, TickBatch, TradingCalendar
+from qp_contracts.model.trigger import (
+    FeedStatus,
+    TriggerId,
+    TriggerPeriod,
+    WindowClose,
+    WindowSubscribeAck,
+)
 
 
 class Clock(Protocol):
@@ -15,8 +22,26 @@ class Clock(Protocol):
     def now_us(self) -> int: ...
 
 
+class SessionCalendar(Protocol):
+    """Read-only exchange calendar and session/window schedule exposed on StrategyContext."""
+
+    def trading_day(self) -> TradingDay | None: ...
+
+    def is_trading_day(self, day: TradingDay) -> bool: ...
+
+    def next_trading_day(self, day: TradingDay) -> TradingDay | None: ...
+
+    def prev_trading_day(self, day: TradingDay) -> TradingDay | None: ...
+
+    def at_us(self, day: TradingDay, hms: str) -> int: ...
+
+    def sessions(self, day: TradingDay) -> tuple[tuple[int, int], ...]: ...
+
+    def windows(self, day: TradingDay, period: TriggerPeriod) -> tuple[tuple[int, int], ...]: ...
+
+
 class DataFeed(Protocol):
-    """Read-only market data feed consumed by L3 strategies (never carries control commands)."""
+    """Pull-only read-only market data feed consumed by L3 strategies (bound to callback snapshot)."""
 
     async def bars(
         self,
@@ -29,12 +54,29 @@ class DataFeed(Protocol):
 
     async def history(self, req: HistoryRequest) -> BarBatch | TickBatch: ...
 
-    async def subscribe(
-        self,
-        symbols: Sequence[Symbol],
-        *,
-        on_quote: Callable[[Quote], Awaitable[None]] | None = None,
-        on_bar: Callable[[Bar], Awaitable[None]] | None = None,
-    ) -> None: ...
 
-    def on_status(self, callback: Callable[[DataStatusEvent], Awaitable[None]]) -> None: ...
+class WindowSubscription(Protocol):
+    """Closable host-side window subscription handle returned by WindowFeed.subscribe_windows."""
+
+    @property
+    def ack(self) -> WindowSubscribeAck: ...
+
+    async def close(self) -> None: ...
+
+
+class WindowFeed(Protocol):
+    """Host-only read-only window subscription capability (never exposed directly to strategies)."""
+
+    async def subscribe_windows(
+        self,
+        *,
+        group_id: TriggerId,
+        symbols: Sequence[Symbol],
+        periods: Sequence[TriggerPeriod],
+        on_close: Callable[[WindowClose], Awaitable[None]],
+        on_status: Callable[[FeedStatus], Awaitable[None]],
+    ) -> WindowSubscription: ...
+
+    async def calendar(self) -> TradingCalendar: ...
+
+    async def sessions(self, day: TradingDay) -> tuple[tuple[int, int], ...]: ...

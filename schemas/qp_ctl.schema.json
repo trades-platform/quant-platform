@@ -4211,6 +4211,24 @@
       "title": "RuntimeRefView",
       "type": "object"
     },
+    "ScheduleSummary": {
+      "properties": {
+        "at": {
+          "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "at"
+      ],
+      "title": "ScheduleSummary",
+      "type": "object"
+    },
     "SessionFact": {
       "properties": {
         "domain": {
@@ -4807,6 +4825,19 @@
           ],
           "default": null
         },
+        "api_version": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "blocked": {
           "default": [],
           "items": {
@@ -4861,12 +4892,46 @@
           ],
           "default": null
         },
+        "plan_hash": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "plan_summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TriggerPlanSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "process": {
           "$ref": "#/$defs/StrategyProcessView"
         },
         "strategy_id": {
           "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
           "type": "string"
+        },
+        "triggers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TriggerCounters"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -5051,6 +5116,101 @@
         "WORKING"
       ],
       "title": "TargetState"
+    },
+    "TriggerCounters": {
+      "description": "Observational trigger telemetry reported on HostHeartbeat and strategy_sessions.",
+      "properties": {
+        "clock_suspect": {
+          "default": false,
+          "type": "boolean"
+        },
+        "dispatched": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "halted": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_callback": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "last_callback_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_delay_ms": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "missed_late": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "missed_start": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped_windows": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "title": "TriggerCounters",
+      "type": "object"
+    },
+    "TriggerPlanSummary": {
+      "description": "Compact read-only trigger plan overview echoed on Hello and strategy_sessions.",
+      "properties": {
+        "schedules": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ScheduleSummary"
+          },
+          "type": "array"
+        },
+        "windows": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/WindowSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [],
+      "title": "TriggerPlanSummary",
+      "type": "object"
     },
     "TwapFixedParams": {
       "properties": {
@@ -5337,6 +5497,35 @@
         "verified_by"
       ],
       "title": "WatermarkRowView",
+      "type": "object"
+    },
+    "WindowSummary": {
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "type": "string"
+        },
+        "periods": {
+          "items": {
+            "enum": [
+              "5m",
+              "60m"
+            ]
+          },
+          "type": "array"
+        },
+        "symbol_count": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "periods",
+        "symbol_count"
+      ],
+      "title": "WindowSummary",
       "type": "object"
     },
     "WithdrawParams": {

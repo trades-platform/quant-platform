@@ -32,6 +32,8 @@ from qp_contracts.rules import (
     FeeSchedule,
     PriceCheck,
     RuleError,
+    at_us,
+    bar_windows,
     check_buy_qty,
     check_limit_price,
     check_sell_qty,
@@ -42,6 +44,7 @@ from qp_contracts.rules import (
     resolve_biz,
     validate_price_fields,
     weight_to_shares,
+    window_for_event_us,
 )
 from qp_contracts.wire.errors import WireError
 from qp_contracts.wire.frame import FrameDecoder, decode_envelope, encode_frame
@@ -151,6 +154,15 @@ def test_golden_money_and_rules_recompute_exact() -> None:
         ub = fee_upper_bound_e4(sched, case["side"], case["px_e4"], case["qty"], n_orders=case["n_orders"])
         assert ub == case["upper_bound_e4"]
         assert fee_est_e4(sched, case["side"], case["px_e4"], case["qty"]) == case["est_e4"]
+
+    trig = _load(GOLDEN_DIR / "rules/triggers.json")
+    for case in trig["at_us_cases"]:
+        assert at_us(case["day"], case["hms"]) == case["us"]
+    assert [list(pair) for pair in bar_windows(trig["day"], "5m")] == trig["windows_5m"]
+    assert [list(pair) for pair in bar_windows(trig["day"], "60m")] == trig["windows_60m"]
+    for case in trig["event_routing"]:
+        got = window_for_event_us(trig["day"], case["period"], at_us(trig["day"], case["hms"]))
+        assert (list(got) if got is not None else None) == case["win"]
 
 
 def test_golden_link_frames_sessions_and_invalid_vectors() -> None:
