@@ -1,4 +1,4 @@
-"""L2 alignment with the qp-ctl extensions: CTL digest in the audit log, post-commit isolation, typed detail,
+"""qp-exec alignment with the qp-ctl extensions: CTL digest in the audit log, post-commit isolation, typed detail,
 DB-sourced scopes, freeze reuse, `pause(cancel_open)` upgrade, `resume_preview`, `audit_receipt`, views."""
 
 from __future__ import annotations

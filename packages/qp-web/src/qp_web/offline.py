@@ -1,4 +1,4 @@
-"""Offline semantics from <qp_home>/run/l2.status.json and run/launch.json (doc/06 §1.2, WEB-UI-ARCH-FINAL §5.1).
+"""Offline semantics from <qp_home>/run/exec.status.json and run/launch.json (doc/06 §1.2, WEB-UI-ARCH-FINAL §5.1).
 
 These files are only "last known, timestamped" display inputs; they never decide a cold start. Process liveness is
 judged by (pid, creation time), never by pid alone; when it cannot be judged the answer is None (not "alive").
@@ -172,7 +172,7 @@ def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
 
 @dataclass(frozen=True, slots=True)
 class Observed:
-    """Inputs for the offline decision, gathered by the L2 link."""
+    """Inputs for the offline decision, gathered by the qp-exec link."""
 
     connected: bool
     responsive: bool
@@ -184,7 +184,7 @@ class Observed:
     launch_in_flight: bool
 
 
-def resolve_l2(
+def resolve_exec(
     obs: Observed,
     expected_env: str,
     expected_group: str,
@@ -249,9 +249,9 @@ def resolve_l2(
     if state == "connecting":
         reason = "CONNECTING"
     elif state in ("live", "unresponsive"):
-        reason = "L2_LIVE"
+        reason = "EXEC_LIVE"
     elif state == "lost":
-        reason = "L2_LOST"
+        reason = "EXEC_LOST"
     elif obs.launch_in_flight:
         reason = "LAUNCH_IN_FLIGHT"
     elif uncertain:

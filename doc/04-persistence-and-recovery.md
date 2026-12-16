@@ -5,7 +5,7 @@
 
 ## 1. SQLite WAL 工程规范与生命周期锁
 
-1. **进程互斥文件锁（`<exec_db>.lock`）**：`qp l2 run` 开库前必须获取固定本地路径上的独占文件锁——Windows 采用 `CreateFileW(dwShareMode=0)` 或 `msvcrt.locking(LK_NBLCK)` + 进程内锁登记表，POSIX 对等采用 `fcntl.flock(LOCK_EX|LOCK_NB)`。持锁覆盖完整业务生命周期直至全部连接、发单/撤单任务与数据库关闭；仅支持本地文件系统。**严禁按 PID 或 `mtime` 判定“陈旧锁”后自动删锁/替换锁**；拿不到锁一律按 B5 专用退出码拒启。
+1. **进程互斥文件锁（`<exec_db>.lock`）**：`qp exec run` 开库前必须获取固定本地路径上的独占文件锁——Windows 采用 `CreateFileW(dwShareMode=0)` 或 `msvcrt.locking(LK_NBLCK)` + 进程内锁登记表，POSIX 对等采用 `fcntl.flock(LOCK_EX|LOCK_NB)`。持锁覆盖完整业务生命周期直至全部连接、发单/撤单任务与数据库关闭；仅支持本地文件系统。**严禁按 PID 或 `mtime` 判定“陈旧锁”后自动删锁/替换锁**；拿不到锁一律按 B5 专用退出码拒启。
 2. **连接 PRAGMA**：
    ```sql
    PRAGMA journal_mode = WAL;
@@ -16,13 +16,13 @@
    ```
 3. **两阶段 `UnitOfWork`**：所有写操作在单个短事务（`BEGIN IMMEDIATE`）内完成，事务内严禁 `await` 或网络 I/O；仅 `COMMIT` 成功后依次触发内存投影更新与网络发送。任何 `sqlite3.Error` 或 `OSError` 立即关闭全部账户交易门（`FROZEN`）并告警。
 4. **身份强绑定**：`exec_meta` 持久化 `broker_id`、`gateway_id`、`exec_identity`（`qpx-<execution_group>`）、`db_id`、`boot_seq`、`current_trading_day`；握手验签后若 `hello_ack.gateway_id != exec_meta.gateway_id` 立即按 B5 拒启。
-5. **只读隔离**：外部进程（含 `qp-web` 与 CLI）**严禁直接打开 `exec.db`/WAL 或 `seq_store`**；一切只读查询经 `qp-ctl/1` 由 L2 从不可变内存快照或内部独立只读连接（`mode=ro` + `PRAGMA query_only=ON`，有界超时）提供。
+5. **只读隔离**：外部进程（含 `qp-web` 与 CLI）**严禁直接打开 `exec.db`/WAL 或 `seq_store`**；一切只读查询经 `qp-ctl/1` 由 qp-exec 从不可变内存快照或内部独立只读连接（`mode=ro` + `PRAGMA query_only=ON`，有界超时）提供。
 
 ## 2. 可执行 SQLite WAL Schema（`PRAGMA user_version = 1`）
 
 ### 2.1 核心映射约定
 - `ExecDomain` → `(broker_id, gateway_id, exec_identity)`；book 归因列统一为 `(strategy_id, book_id)`；
-- 实时策略租约 `conn_gen = "<l2_boot_id>:<n>"` 仅存 L2 内存（重启自动作废）；`outbound_orders.conn_gen` 仅作意图创建时的审计与复核快照；
+- 实时策略租约 `conn_gen = "<exec_boot_id>:<n>"` 仅存 qp-exec 内存（重启自动作废）；`outbound_orders.conn_gen` 仅作意图创建时的审计与复核快照；
 - M1 禁用 `link_outbox`（不建表）；控制面写请求幂等与审计统一落在只追加的 `audit_log`（`request_key UNIQUE`），长动作状态落在 `long_operations`。
 
 ### 2.2 完整权威 DDL（`exec_v1.sql`）
@@ -30,7 +30,7 @@
 ```sql
 PRAGMA foreign_keys = ON;
 
--- 0) 元数据与身份绑定（全新库初始化写入 boot_seq='0', l2_lifecycle_state='STOPPED_CLEAN', clean_shutdown='1', shutdown_attempt='0'）
+-- 0) 元数据与身份绑定（全新库初始化写入 boot_seq='0', exec_lifecycle_state='STOPPED_CLEAN', clean_shutdown='1', shutdown_attempt='0'）
 CREATE TABLE exec_meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -39,7 +39,7 @@ CREATE TABLE exec_meta (
 --   db_id (128-bit hex), broker_id, gateway_id, exec_identity (qpx-<execution_group>),
 --   boot_seq (持久单调整数字符串), current_trading_day, schema_version ('1'),
 --   clean_shutdown ('0'|'1', 启动置 '0', 仅正常 STOPPING 收尾写 '1'),
---   l2_lifecycle_state ('RUNNING'|'DRAINING'|'STOPPING'|'STOPPED_CLEAN'),
+--   exec_lifecycle_state ('RUNNING'|'DRAINING'|'STOPPING'|'STOPPED_CLEAN'),
 --   shutdown_attempt (当前 boot_seq 内单调排空轮次，启动归 '0')
 
 -- 1) 不可变配置正文（参数与 BookConfig 按 (kind, sha256) 内容寻址）
@@ -630,7 +630,7 @@ CREATE TABLE audit_log (
   params_canonical  TEXT    NOT NULL,
   digest            TEXT    NOT NULL CHECK (length(digest) = 64), -- 服务端重算规范参数摘要 D
   operation_id      TEXT,                      -- 长动作受理与终结关联键
-  os_user           TEXT    NOT NULL,          -- 仅审计（或 'system:l2'）
+  os_user           TEXT    NOT NULL,          -- 仅审计（或 'system:exec'）
   peer_pid          INTEGER NOT NULL DEFAULT 0,
   evidence_sha256   TEXT,
   before_state_json TEXT,
@@ -747,7 +747,7 @@ PRAGMA user_version = 1;
 
 ```mermaid
 flowchart TB
-  BOOT["L2 启动: 取 exec.db.lock + 验 gateway_id/DB/DPAPI"] --> B5{"B5: 锁冲突 / DB 损 /<br/>身份错配 / 解密失败?"}
+  BOOT["qp-exec 启动: 取 exec.db.lock + 验 gateway_id/DB/DPAPI"] --> B5{"B5: 锁冲突 / DB 损 /<br/>身份错配 / 解密失败?"}
   B5 -->|"是"| EXIT_B5["拒绝启动 (B5 专用退出码, 绝不删锁)"]
   B5 -->|"否"| CUR{"比对 seq_store vs<br/>stream_watermarks.verified_seq"}
   CUR -->|"seq_store > verified_seq"| HOLD["resync_barriers(state=MANUAL_HOLD)<br/>立即关账户新单门"]
@@ -792,14 +792,14 @@ flowchart TB
 
 ## 6. 停机状态机与冷启动对照表
 
-H1 与 H2 均**不接受外部异步停机信号**（H2 单 SCM 亦不开放外部停止控制），停机完全由 `qp-l2` 内部按 `boot_seq + shutdown_attempt` 轮次隔离与 Actor 串行提交点驱动：
+H1 与 H2 均**不接受外部异步停机信号**（H2 单 SCM 亦不开放外部停止控制），停机完全由 `qp-exec` 内部按 `boot_seq + shutdown_attempt` 轮次隔离与 Actor 串行提交点驱动：
 
 ```mermaid
 stateDiagram-v2
-  [*] --> ColdStart: L2 启动事务 (boot_seq+1, 所有策略重置 STOPPED 并记 last_run)
+  [*] --> ColdStart: qp-exec 启动事务 (boot_seq+1, 所有策略重置 STOPPED 并记 last_run)
 
   state ColdStart {
-    [*] --> CheckPrev: 读取上次 l2_lifecycle_state 与 clean_shutdown
+    [*] --> CheckPrev: 读取上次 exec_lifecycle_state 与 clean_shutdown
     CheckPrev --> CleanPath: STOPPED_CLEAN 且 clean=1 (保留既有暂停, 按水位核验)
     CheckPrev --> InterruptedPath: STOPPING 且 clean=0 (补全局 SHUTDOWN + 全账户 MANUAL_HOLD)
     CheckPrev --> UncleanPath: 其余异常组合 (补全局 EMERGENCY + 全账户 MANUAL_HOLD)
@@ -813,7 +813,7 @@ stateDiagram-v2
 
   DRAINING --> STOPPING: 串行提交点复核排空谓词全过 (同事务写核验审计 + STOPPING)
   STOPPING --> STOPPING: 永久拒绝全部写动作 (含 shutdown_abort)
-  STOPPING --> STOPPED_CLEAN: 回收子进程 → 关会话 → 写 clean=1 与 l2.status.json → 释锁自停
+  STOPPING --> STOPPED_CLEAN: 回收子进程 → 关会话 → 写 clean=1 与 exec.status.json → 释锁自停
   STOPPED_CLEAN --> [*]
 
   RUNNING --> Crashed: 强杀 / 断电 / 崩溃 (clean=0)
@@ -823,19 +823,19 @@ stateDiagram-v2
 ```
 
 1. **发起 `shutdown`（`RUNNING → DRAINING`）**：
-   - 同事务写入 `audit_log`、`long_operations(action='shutdown', phase='CANCELLING')`、递增 `exec_meta.shutdown_attempt`、置 `l2_lifecycle_state = 'DRAINING'`，并新建或复用 `ACTIVE` 全局 `pauses(kind='SHUTDOWN')`（复用时 `pause_ver += 1` 且 `verify_audit_id = NULL`）；
+   - 同事务写入 `audit_log`、`long_operations(action='shutdown', phase='CANCELLING')`、递增 `exec_meta.shutdown_attempt`、置 `exec_lifecycle_state = 'DRAINING'`，并新建或复用 `ACTIVE` 全局 `pauses(kind='SHUTDOWN')`（复用时 `pause_ver += 1` 且 `verify_audit_id = NULL`）；
    - `DRAINING` 期间外部写只允许针对当前 `shutdown_attempt` 的 `shutdown_abort`（回 `RUNNING`，**保留 `SHUTDOWN` 暂停**）与 `freeze`；内部券商事实照常处理。
 2. **排空编排（不持写事务）**：逐单 P0 撤所有已知非终态委托（不用 `cancel_all`）→ 静默窗内两次完整分页扫描（订单+成交），要求全达 `BROKER` 实证终态、无 `UNKNOWN`、无未齐成交、无新异常。
 3. **串行提交点（`DRAINING → STOPPING`）**：
    - 回调携带 `(boot_seq, shutdown_attempt)`；与当前轮次不符的过期双扫回调一律丢弃，绝不替新一轮完成停机；
    - 在 Actor 串行事务内一次性复核全部排空谓词（仍在 `DRAINING` 且轮次匹配、会话与 `conn_instance` 未变、Actor 邮箱无待处理输入、全账户零非终态/零 `UNKNOWN`/零未齐成交/零未决撤单/零新异常）；
-   - 通过则**同事务原子写入**：系统核验审计 `audit_log(action='shutdown_drain_verified')` → 更新 `pauses.verify_audit_id`（`pause_ver += 1`）→ `exec_meta.l2_lifecycle_state = 'STOPPING'` → `long_operations` 推进阶段。
+   - 通过则**同事务原子写入**：系统核验审计 `audit_log(action='shutdown_drain_verified')` → 更新 `pauses.verify_audit_id`（`pause_ver += 1`）→ `exec_meta.exec_lifecycle_state = 'STOPPING'` → `long_operations` 推进阶段。
    - **进入 `STOPPING` 后永久拒绝一切写动作（含 `shutdown_abort`）**。
-4. **清洁收尾（`STOPPING → STOPPED_CLEAN`）**：回收 `qp-data` 与 L3 子进程 → 关闭网关会话 → 最后一个事务写 `exec_meta.(l2_lifecycle_state='STOPPED_CLEAN', clean_shutdown='1')` 与 `long_operations(state='SUCCEEDED')` → 原子更新 `l2.status.json` → 关库释锁 → 进程自停退出。
+4. **清洁收尾（`STOPPING → STOPPED_CLEAN`）**：回收 `qp-data` 与 L3 子进程 → 关闭网关会话 → 最后一个事务写 `exec_meta.(exec_lifecycle_state='STOPPED_CLEAN', clean_shutdown='1')` 与 `long_operations(state='SUCCEEDED')` → 原子更新 `exec.status.json` → 关库释锁 → 进程自停退出。
 
 ### 6.1 冷启动转移对照表（开库后、开放任何请求前单个启动事务完成）
 
-三行均原子写入 `boot_seq += 1`、`shutdown_attempt = '0'`、`clean_shutdown = '0'`、`l2_lifecycle_state = 'RUNNING'`，把上次遗留的未完成 `long_operations` 标为 `INTERRUPTED(L2_RESTART)`，并把全部 `desired_state = 'RUNNING'` 的策略重置为 `STOPPED(PLATFORM_RESTART)` 并记录 `last_run`（**绝不自动派生任何策略**）：
+三行均原子写入 `boot_seq += 1`、`shutdown_attempt = '0'`、`clean_shutdown = '0'`、`exec_lifecycle_state = 'RUNNING'`，把上次遗留的未完成 `long_operations` 标为 `INTERRUPTED(EXEC_RESTART)`，并把全部 `desired_state = 'RUNNING'` 的策略重置为 `STOPPED(PLATFORM_RESTART)` 并记录 `last_run`（**绝不自动派生任何策略**）：
 
 | 上次退出场景 | `pauses` 转移 | 恢复屏障与 `last_run.prev_exit` |
 |---|---|---|
@@ -843,5 +843,5 @@ stateDiagram-v2
 | **停机途中中断**：`STOPPING` 且 `clean_shutdown='0'` | 保留既有暂停；若缺 `ACTIVE` 全局 `SHUTDOWN` 则同事务补记 `SHUTDOWN` | 全账户置入 `resync_barriers(reason='startup', state='MANUAL_HOLD')` + `cold_start` 审计；`prev_exit = 'UNCLEAN'` |
 | **其余所有异常组合**（`RUNNING`/`DRAINED`/缺失/未知字符串等） | 保留既有暂停；若缺 `ACTIVE` 全局 `EMERGENCY` 则同事务补记 `EMERGENCY`（即使已有 `SHUTDOWN` 也补） | 全账户置入 `resync_barriers(reason='startup', state='MANUAL_HOLD')` + `cold_start` 审计；`prev_exit = 'UNCLEAN'` |
 
-- **全新库初始化**：建库事务写入 `boot_seq='0'`、`l2_lifecycle_state='STOPPED_CLEAN'`、`clean_shutdown='1'`、`shutdown_attempt='0'`，使首次启动走正常停机行。
+- **全新库初始化**：建库事务写入 `boot_seq='0'`、`exec_lifecycle_state='STOPPED_CLEAN'`、`clean_shutdown='1'`、`shutdown_attempt='0'`，使首次启动走正常停机行。
 - **解除 `SHUTDOWN`/`EMERGENCY` 暂停（仅 CLI）**：缺有效 `verify_audit_id` 的 `SHUTDOWN` 暂停（如强关机/中断）须先执行 CLI `shutdown_verify` 完成双扫写入核验审计，再以精确 `(pause_id, pause_ver)` 解除；`qp up` 与恢复完成均绝不解除任何暂停。

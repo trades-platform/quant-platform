@@ -12,7 +12,7 @@ const RI = liveView({ lifecycle: { state: 'RUNNING' } });
 const views = (over = {}) => ({ runtime_info: RI, risk_and_queues: liveView({ pauses: [] }), operations: liveView({ items: [] }), ...over });
 const snap = (over = {}) => ({
   writesLocked: false, live: true, transport: 'stream', capabilities: new Set(['scoped_writes', 'pause_cancel_open']),
-  meta: { l2: { state: 'live', connected: { lifecycle_state: 'RUNNING' } } }, ...over,
+  meta: { exec: { state: 'live', connected: { lifecycle_state: 'RUNNING' } } }, ...over,
 });
 const UNREADY = {
   NOT_LOADED: { state: 'NOT_LOADED', data: undefined, meta: null },

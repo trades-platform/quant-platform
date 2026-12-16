@@ -18,7 +18,9 @@ from qp_contracts.ids import HEX16_PATTERN
 WEB_VER: Final[str] = "0.1.0"
 SSE_CLIENTS_MAX: Final[int] = 4
 
-L2_STATES: Final[tuple[str, ...]] = ("connecting", "live", "unresponsive", "lost", "stopped_clean", "not_running")
+EXEC_LINK_STATES: Final[tuple[str, ...]] = (
+    "connecting", "live", "unresponsive", "lost", "stopped_clean", "not_running"
+)
 
 _HEX16 = re.compile(HEX16_PATTERN)
 

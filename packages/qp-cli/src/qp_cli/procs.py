@@ -1,7 +1,7 @@
 """Process identity (`pid` + creation time) and detached launches (doc/06 §1.1, §1.4).
 
 A PID alone is never trusted: liveness is "a process with this PID exists *and* its creation time equals the
-recorded one", so a reused PID never masquerades as the old L2 / qp-web / build job.
+recorded one", so a reused PID never masquerades as the old qp-exec / qp-web / build job.
 """
 
 from __future__ import annotations

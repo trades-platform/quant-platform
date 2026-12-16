@@ -18,14 +18,14 @@ REQUIRED_KEYS: frozenset[str] = frozenset(
         "current_trading_day",
         "schema_version",
         "clean_shutdown",
-        "l2_lifecycle_state",
+        "exec_lifecycle_state",
         "shutdown_attempt",
     }
 )
 
 
 # Missing/unknown lifecycle keys are an UNCLEAN cold start, not a B5 refusal (doc/04 §6.1 row 3).
-LIFECYCLE_KEYS: frozenset[str] = frozenset({"clean_shutdown", "l2_lifecycle_state", "shutdown_attempt"})
+LIFECYCLE_KEYS: frozenset[str] = frozenset({"clean_shutdown", "exec_lifecycle_state", "shutdown_attempt"})
 IDENTITY_KEYS: frozenset[str] = REQUIRED_KEYS - LIFECYCLE_KEYS
 
 
@@ -71,7 +71,7 @@ def initial_rows(identity: JournalIdentity, db_id: str, trading_day: str) -> dic
         "current_trading_day": trading_day,
         "schema_version": "1",
         "clean_shutdown": "1",
-        "l2_lifecycle_state": STOPPED_CLEAN,
+        "exec_lifecycle_state": STOPPED_CLEAN,
         "shutdown_attempt": "0",
     }
 

@@ -1,4 +1,4 @@
-"""Static L2 runtime configuration handed in by the assembly root (`qp_cli`; doc/03 §1, doc/06 §1.2)."""
+"""Static qp-exec runtime configuration handed in by the assembly root (`qp_cli`; doc/03 §1, doc/06 §1.2)."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ class TimingConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class L2Config:
+class ExecRuntimeConfig:
     env: str
     execution_group: str
     db_path: Path
@@ -68,7 +68,7 @@ class L2Config:
 
     @property
     def status_path(self) -> Path:
-        return self.run_dir / "l2.status.json"
+        return self.run_dir / "exec.status.json"
 
     def account(self, account_id: str) -> AccountSpec | None:
         for spec in self.accounts:

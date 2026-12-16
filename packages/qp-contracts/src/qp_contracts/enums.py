@@ -131,7 +131,7 @@ class AbortReason(StrEnum):
     DISCONNECTED = "DISCONNECTED"
     FENCED = "FENCED"
     PAUSED = "PAUSED"
-    L2_RESTART = "L2_RESTART"
+    EXEC_RESTART = "EXEC_RESTART"
 
 
 class BlockedReason(StrEnum):
@@ -173,14 +173,14 @@ class BarrierState(StrEnum):
     FAILED = "FAILED"
 
 
-class L2LifecycleState(StrEnum):
+class ExecLifecycleState(StrEnum):
     RUNNING = "RUNNING"
     DRAINING = "DRAINING"
     STOPPING = "STOPPING"
     STOPPED_CLEAN = "STOPPED_CLEAN"
 
 
-class L2State(StrEnum):
+class ExecState(StrEnum):
     RECOVERING = "RECOVERING"
     READY = "READY"
     PAUSED = "PAUSED"

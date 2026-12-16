@@ -146,10 +146,10 @@ def finish(uow: UnitOfWork, operation_id: str, state: str, reason: str | None, f
 
 
 def interrupt_unfinished(uow: UnitOfWork) -> list[str]:
-    """Startup: every leftover ACCEPTED/RUNNING row becomes INTERRUPTED(L2_RESTART); never resumed."""
+    """Startup: every leftover ACCEPTED/RUNNING row becomes INTERRUPTED(EXEC_RESTART); never resumed."""
     ids = [op.operation_id for op in list_unfinished(uow.conn)]
     uow.conn.execute(
-        "UPDATE long_operations SET state = 'INTERRUPTED', reason = 'L2_RESTART', updated_us = ?, finished_us = ?"
+        "UPDATE long_operations SET state = 'INTERRUPTED', reason = 'EXEC_RESTART', updated_us = ?, finished_us = ?"
         " WHERE state IN ('ACCEPTED','RUNNING')",
         (uow.now_us, uow.now_us),
     )

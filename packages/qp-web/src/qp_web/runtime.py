@@ -31,7 +31,7 @@ from qp_web.offline import (
     process_create_us,
     read_json,
     read_status,
-    resolve_l2,
+    resolve_exec,
     write_json_atomic,
 )
 from qp_web.sse import SseHub
@@ -130,11 +130,11 @@ class Budget:
         return False
 
 
-# ---------------------------------------------------------------------------------------------- L2 link
+# ---------------------------------------------------------------------------------------------- qp-exec link
 
 
-class L2Link:
-    """Read/watch connection plus write connection to one L2 instance; both must agree on identity and caps."""
+class ExecLink:
+    """Read/watch connection plus write connection to one qp-exec instance; both must agree on identity and caps."""
 
     def __init__(self, cfg: WebConfig, runtime: WebRuntime) -> None:
         self.cfg = cfg
@@ -143,7 +143,7 @@ class L2Link:
         self.write: CtlConn | None = None
         self.attempted = False
         self.last_welcome: CtlWelcome | None = None
-        self.l2_fresh_us: int | None = None
+        self.exec_fresh_us: int | None = None
         self.reconnects = 0
         self.capabilities: frozenset[str] = frozenset()
         self._stopping = False
@@ -156,7 +156,7 @@ class L2Link:
         return self.read is not None and self.read.is_open and self.write is not None and self.write.is_open
 
     def responsive(self) -> bool:
-        fresh = self.l2_fresh_us
+        fresh = self.exec_fresh_us
         return fresh is not None and now_us() - fresh <= int(self.cfg.timing.unresponsive_after_s * 1_000_000)
 
     def is_live(self) -> bool:
@@ -177,7 +177,7 @@ class L2Link:
 
     def _on_frame(self, ts: int) -> None:
         was_live = self.is_live()
-        self.l2_fresh_us = ts
+        self.exec_fresh_us = ts
         self.rt.on_fresh(ts)
         if not was_live and self.is_live():
             self.rt.on_link_maybe_changed()
@@ -230,10 +230,10 @@ class L2Link:
         # The link is published (connected / live, usable for cache reads) only once the watch is established.
         self.read, self.write = read, write
         self.capabilities = read.capabilities
-        self.l2_fresh_us = now_us()
+        self.exec_fresh_us = now_us()
 
     def check_event(self, event: CtlEvent) -> str:
-        """'ok', 'gap' (topic_ver not exactly last+1: new cache epoch) or 'boot' (another L2 boot: drop the link)."""
+        """'ok', 'gap' (topic_ver not exactly last+1: new cache epoch) or 'boot' (another qp-exec boot: drop link)."""
         w = self.last_welcome
         if w is None or event.boot_seq != w.boot_seq:
             return "boot"
@@ -246,7 +246,7 @@ class L2Link:
 
     def drop(self, reason: str) -> None:
         """Abandon the current pair from inside an event callback: not live at once, reconnect re-watches."""
-        self.l2_fresh_us = None
+        self.exec_fresh_us = None
         if self._drop_task is None or self._drop_task.done():
             self._drop_task = asyncio.ensure_future(self._close_pair(reason))
 
@@ -331,9 +331,9 @@ class Entry:
     data: bytes | None = None
     ver: int | None = None
     as_of_us: int | None = None
-    as_of_src: str = "l2_frame"
+    as_of_src: str = "exec_frame"
     stale: bool = True
-    stale_reason: str | None = "L2_LINK"
+    stale_reason: str | None = "EXEC_LINK"
     dirty: bool = True
     dirty_since: float = field(default_factory=mono)
     in_flight: bool = False
@@ -392,7 +392,7 @@ class ViewCache:
 
     def effective_stale(self, e: Entry) -> tuple[bool, str | None]:
         if not self.rt.link.is_live():
-            return True, "L2_LINK"
+            return True, "EXEC_LINK"
         return e.stale, e.stale_reason if e.stale else None
 
     def meta(self, e: Entry) -> dict[str, Any]:
@@ -431,7 +431,7 @@ class ViewCache:
             e.dirty = True
             e.dirty_since = mono()
             e.stale = True
-            e.stale_reason = "L2_LINK"
+            e.stale_reason = "EXEC_LINK"
             e.data = None
             e.ver = None
             e.as_of_us = None
@@ -442,7 +442,7 @@ class ViewCache:
         """Link lost or unresponsive: every entry is stale and must be re-read once the link is live again."""
         for e in self.entries.values():
             e.stale = True
-            e.stale_reason = "L2_LINK"
+            e.stale_reason = "EXEC_LINK"
             self._mark_dirty(e)
 
     def invalidate_topic(self, topic: str) -> None:
@@ -511,7 +511,7 @@ class ViewCache:
         if answer.ts_us is None or answer.ts_us > now + 1_000_000:
             e.as_of_us, e.as_of_src = now, "web_recv"
         else:
-            e.as_of_us, e.as_of_src = answer.ts_us, "l2_frame"
+            e.as_of_us, e.as_of_src = answer.ts_us, "exec_frame"
         e.stale, e.stale_reason = False, None
         e.last_ok = mono()
         e.fails = 0
@@ -607,7 +607,7 @@ class ViewCache:
         if not self.rt.link.is_live():
             if e.data is not None:
                 return e
-            raise ViewError(503, "E_L2_UNAVAILABLE")
+            raise ViewError(503, "E_EXEC_UNAVAILABLE")
         self._check_cap(parsed)
         if not e.dirty and e.data is not None and not e.stale and not self._expired(e):
             return e
@@ -642,10 +642,10 @@ class ViewCache:
         return timer is not None and mono() - e.last_ok >= timer
 
     async def fresh_read(self, parsed: ParsedKey) -> tuple[Entry, msgspec.Struct]:
-        """Bypass the cache (resume_preview confirmation): one new L2 read, not joined with in-flight reads."""
+        """Bypass the cache (resume_preview confirmation): one new qp-exec read, not joined with in-flight reads."""
         link = self.rt.link
         if not link.is_live() or link.read is None:
-            raise ViewError(503, "E_L2_UNAVAILABLE")
+            raise ViewError(503, "E_EXEC_UNAVAILABLE")
         self._check_cap(parsed)
         if not self.rt.budget.take("P1"):
             raise ViewError(503, "E_VIEW_PENDING", retry_after=1)
@@ -662,7 +662,7 @@ class ViewCache:
         result = self._commit(e, answer, epoch, seq)
         if result is None:
             if e.stale_reason == "DECODE_ERROR":
-                raise ViewError(502, "E_L2_BAD_RESULT")
+                raise ViewError(502, "E_EXEC_BAD_RESULT")
             if e.stale_reason == "DIGEST_MISMATCH":
                 raise ViewError(502, "E_DIGEST_MISMATCH")
             raise ViewError(503, "E_VIEW_PENDING", retry_after=1)
@@ -1082,7 +1082,7 @@ class WebRuntime:
             ping=self.ping_payload,
             on_disconnect=self._client_gone,
         )
-        self.link = L2Link(cfg, self)
+        self.link = ExecLink(cfg, self)
         self.cache = ViewCache(self)
         self.subs: dict[str, ClientSubs] = {}
         self.launcher = Launcher(self)
@@ -1095,7 +1095,7 @@ class WebRuntime:
     # ---------------- helpers for payloads
     def status_file(self) -> StatusFile | None | str:
         rd = self.cfg.run_dir
-        return None if rd is None else read_status(rd / "l2.status.json")
+        return None if rd is None else read_status(rd / "exec.status.json")
 
     def resolve(self) -> tuple[str, int | None, dict[str, Any] | None, str | None]:
         link = self.link
@@ -1111,9 +1111,9 @@ class WebRuntime:
             launch_in_flight=self.launcher.in_flight,
         )
         exp = self.cfg.expected
-        return resolve_l2(obs, exp.env, exp.execution_group, exp.db_id, self.status_file())
+        return resolve_exec(obs, exp.env, exp.execution_group, exp.db_id, self.status_file())
 
-    def l2_state(self) -> str:
+    def exec_link_state(self) -> str:
         return self.resolve()[0]
 
     def hello(self, client_id: str) -> dict[str, Any]:
@@ -1128,24 +1128,24 @@ class WebRuntime:
         }
 
     def ping_payload(self) -> dict[str, Any]:
-        fresh = self.link.l2_fresh_us
-        return {"web_now_us": dec(now_us()), "l2_fresh_us": None if fresh is None else dec(fresh)}
+        fresh = self.link.exec_fresh_us
+        return {"web_now_us": dec(now_us()), "exec_fresh_us": None if fresh is None else dec(fresh)}
 
     def link_payload(self, state: str) -> dict[str, Any]:
         w = self.link.welcome
-        fresh = self.link.l2_fresh_us
+        fresh = self.link.exec_fresh_us
         return {
             "state": state,
             "boot_seq": None if w is None else dec(w.boot_seq),
             "cache_epoch": dec(self.cache.epoch),
-            "l2_fresh_us": None if fresh is None else dec(fresh),
+            "exec_fresh_us": None if fresh is None else dec(fresh),
         }
 
     def meta(self) -> dict[str, Any]:
         state, observed, last_known, reason = self.resolve()
         w = self.link.welcome
         exp = self.cfg.expected
-        fresh = self.link.l2_fresh_us
+        fresh = self.link.exec_fresh_us
         connected = None
         if w is not None and state in ("live", "unresponsive"):
             connected = {
@@ -1153,7 +1153,7 @@ class WebRuntime:
                 "execution_group": w.execution_group,
                 "db_id": w.db_id,
                 "boot_seq": dec(w.boot_seq),
-                "l2_boot_id": w.l2_boot_id,
+                "exec_boot_id": w.exec_boot_id,
                 "lifecycle_state": w.lifecycle_state.value,
                 "capabilities": sorted(self.link.capabilities),
             }
@@ -1170,14 +1170,14 @@ class WebRuntime:
                 "sse_clients": dec(len(self.hub.clients)),
                 "sse_clients_max": dec(self.cfg.max_sse_clients),
                 "cache_entries": dec(len(self.cache.entries)),
-                "l2_reconnects": dec(self.link.reconnects),
+                "exec_reconnects": dec(self.link.reconnects),
                 "l0_url": self.cfg.l0_url,
             },
             "expected": {"env": exp.env, "execution_group": exp.execution_group, "db_id": exp.db_id},
-            "l2": {
+            "exec": {
                 "state": state,
                 "cache_epoch": dec(self.cache.epoch),
-                "l2_fresh_us": None if fresh is None else dec(fresh),
+                "exec_fresh_us": None if fresh is None else dec(fresh),
                 "observed_boot_seq": None if observed is None else dec(observed),
                 "start": {"allowed": reason is None and state in ("stopped_clean", "not_running"), "reason": reason},
                 "connected": connected,
@@ -1198,7 +1198,7 @@ class WebRuntime:
         if verdict == "gap":
             self.cache.reset()
             self.hub.rehello()
-            self.hub.broadcast("link", self.link_payload(self.l2_state()), "link")
+            self.hub.broadcast("link", self.link_payload(self.exec_link_state()), "link")
             return
         self.cache.invalidate_topic(event.topic)
 
@@ -1206,7 +1206,7 @@ class WebRuntime:
         now = mono()
         if now - self._last_fresh_push >= self.cfg.timing.fresh_push_min_interval_s:
             self._last_fresh_push = now
-            self.hub.broadcast("fresh", {"web_now_us": dec(now_us()), "l2_fresh_us": dec(ts)}, "fresh")
+            self.hub.broadcast("fresh", {"web_now_us": dec(now_us()), "exec_fresh_us": dec(ts)}, "fresh")
 
     def on_connected(self) -> None:
         self.cache.reset()
@@ -1219,7 +1219,7 @@ class WebRuntime:
         self.on_link_maybe_changed()
 
     def on_link_maybe_changed(self) -> None:
-        state = self.l2_state()
+        state = self.exec_link_state()
         if state != self._last_state:
             if self._last_state == "live":
                 self.cache.mark_all_stale()

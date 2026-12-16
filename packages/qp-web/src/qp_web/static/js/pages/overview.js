@@ -29,22 +29,22 @@ export function platformGate(snap, views) {
 /** Hook-free platform card body (state and callbacks come from `Platform`). */
 export function PlatformView({ snap, views, dlg, setDlg, note, start, shutdown }) {
   const ri = views.runtime_info;
-  const l2 = snap.meta?.l2;
+  const execMeta = snap.meta?.exec;
   const { life, block } = platformGate(snap, views);
   return html`<${Panel} title="平台" testid="card-platform">
-    <p>状态 <code>${l2?.state ?? '—'}</code> · 生命周期 <code>${life ?? '—'}</code> · L2 <code>${ri.data?.l2_state ?? '—'}</code>
-      · 最近已知 boot <code>${l2?.observed_boot_seq ?? '—'}</code></p>
-    ${l2?.start?.allowed
+    <p>状态 <code>${execMeta?.state ?? '—'}</code> · 生命周期 <code>${life ?? '—'}</code> · 执行态 <code>${ri.data?.exec_state ?? '—'}</code>
+      · 最近已知 boot <code>${execMeta?.observed_boot_seq ?? '—'}</code></p>
+    ${execMeta?.start?.allowed
       ? html`<button type="button" onClick=${() => setDlg('start')} data-testid="btn-start-platform">启动平台…</button>`
-      : html`<small class="qp-why">启动不可用：${l2?.start?.reason ?? '未知'}</small>`}
+      : html`<small class="qp-why">启动不可用：${execMeta?.start?.reason ?? '未知'}</small>`}
     ${life === 'RUNNING' ? html` <${ActionButton} label="停机…" block=${block} onClick=${() => setDlg('shutdown')} />` : null}
     ${note ? html`<p role="status">${note}</p>` : null}
     ${dlg === 'start' ? html`<${ConfirmDialog} title="启动平台" reason=${false} onClose=${() => setDlg(null)} onConfirm=${start}
         ack="启动后全部策略保持停止，需按上次运行清单手动恢复">
-      <p>只请求 L2 启动；L2 用 exec.db.lock 自行裁定，不会杀进程或删锁。observed_boot_seq = <code>${l2.observed_boot_seq ?? 'null'}</code></p>
+      <p>只请求 qp-exec 启动；qp-exec 用 exec.db.lock 自行裁定，不会杀进程或删锁。observed_boot_seq = <code>${execMeta.observed_boot_seq ?? 'null'}</code></p>
     </${ConfirmDialog}>` : null}
-    ${dlg === 'shutdown' ? html`<${ConfirmDialog} title="停机（排空后 L2 自停）" blockedWhy=${block} onClose=${() => setDlg(null)} onConfirm=${shutdown}
-        ack="排空后 L2 停止；qp-web 保持运行；策略不会自动恢复">
+    ${dlg === 'shutdown' ? html`<${ConfirmDialog} title="停机（排空后 qp-exec 自停）" blockedWhy=${block} onClose=${() => setDlg(null)} onConfirm=${shutdown}
+        ack="排空后 qp-exec 停止；qp-web 保持运行；策略不会自动恢复">
       <p>范围 <code>GLOBAL</code>。</p></${ConfirmDialog}>` : null}
   </${Panel}>`;
 }
@@ -53,10 +53,10 @@ function Platform({ views }) {
   const snap = useSnapshot();
   const [dlg, setDlg] = useState(null);
   const [note, setNote] = useState(null);
-  const l2 = snap.meta?.l2;
+  const execMeta = snap.meta?.exec;
   const start = async () => {
-    const r = await postJson('/api/platform/start', { launch_key: newRequestKey(), observed_boot_seq: l2.observed_boot_seq });
-    setNote(r.status === 202 ? '已请求启动；L2 自行裁定能否启动（exec.db.lock）。' : errorText(r.body?.code) + (r.body?.reason ? ` · ${r.body.reason}` : ''));
+    const r = await postJson('/api/platform/start', { launch_key: newRequestKey(), observed_boot_seq: execMeta.observed_boot_seq });
+    setNote(r.status === 202 ? '已请求启动；qp-exec 自行裁定能否启动（exec.db.lock）。' : errorText(r.body?.code) + (r.body?.reason ? ` · ${r.body.reason}` : ''));
     setDlg(null);
   };
   const shutdown = async (reason) => {
@@ -78,7 +78,7 @@ function exceptions({ ri, sessions, gates, barriers, baselines, ops }) {
     if (c.proc_state === 'CRASHED') rows.push({ lvl: 'P1', kind: '子进程崩溃', obj: c.name, text: c.last_exit_reason ?? 'CRASHED', since: c.started_us });
   }
   for (const s of ri.data?.data?.sources ?? []) {
-    if (s.status !== 'OK') rows.push({ lvl: s.role === 'REFERENCE' ? 'P1' : 'P3', kind: `${s.role} 源`, obj: s.source_id, text: s.role === 'REFERENCE' ? `${s.status} · 阻塞 L2 定价` : `${s.status} · 仅影响信号，不冻账户`, since: s.last_recv_us });
+    if (s.status !== 'OK') rows.push({ lvl: s.role === 'REFERENCE' ? 'P1' : 'P3', kind: `${s.role} 源`, obj: s.source_id, text: s.role === 'REFERENCE' ? `${s.status} · 阻塞 qp-exec 定价` : `${s.status} · 仅影响信号，不冻账户`, since: s.last_recv_us });
   }
   for (const op of ops.data?.items ?? []) {
     if (['FAILED', 'TIMED_OUT', 'INTERRUPTED'].includes(op.state)) rows.push({ lvl: 'P2', kind: '长动作', obj: `${op.action} ${op.scope_key}`, text: `${op.state}${op.reason ? ` · ${op.reason}` : ''}`, since: op.updated_us });
@@ -116,8 +116,8 @@ export function OverviewPage({ onNavigate }) {
           { key: 'proc', label: '进程', render: (s) => html`<${ProcBadge} state=${s.process.proc_state} host=${s.host_state} />` },
         ]} />
       </${Card}>
-      <${Card} title="L2" v=${ri}>
-        ${ri.data ? html`<p>生命周期 <code>${ri.data.lifecycle.state}</code> · <code>${ri.data.l2_state}</code></p>
+      <${Card} title="qp-exec" v=${ri}>
+        ${ri.data ? html`<p>生命周期 <code>${ri.data.lifecycle.state}</code> · <code>${ri.data.exec_state}</code></p>
           <p>事件循环 <${ObsBadge} obs=${ri.data.loop.obs} /> lag <span class="num">${ri.data.loop.lag_ms ?? '—'}</span> ms</p>
           <p>Journal <${ObsBadge} obs=${ri.data.journal.obs} /> 写错误 <span class="num">${ri.data.journal.write_errors}</span></p>` : null}
       </${Card}>

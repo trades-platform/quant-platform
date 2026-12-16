@@ -3,8 +3,8 @@
     "AbortReason": {
       "enum": [
         "DISCONNECTED",
+        "EXEC_RESTART",
         "FENCED",
-        "L2_RESTART",
         "PAUSED"
       ],
       "title": "AbortReason"
@@ -308,6 +308,14 @@
       "title": "ExecProfile",
       "type": "object"
     },
+    "ExecState": {
+      "enum": [
+        "PAUSED",
+        "READY",
+        "RECOVERING"
+      ],
+      "title": "ExecState"
+    },
     "FeedChanged": {
       "properties": {
         "addr": {
@@ -524,14 +532,6 @@
       ],
       "title": "Init",
       "type": "object"
-    },
-    "L2State": {
-      "enum": [
-        "PAUSED",
-        "READY",
-        "RECOVERING"
-      ],
-      "title": "L2State"
     },
     "LegProgress": {
       "properties": {
@@ -827,8 +827,8 @@
           "minimum": 1,
           "type": "integer"
         },
-        "l2_state": {
-          "$ref": "#/$defs/L2State"
+        "exec_state": {
+          "$ref": "#/$defs/ExecState"
         },
         "server_us": {
           "maximum": 9223372036854775807,
@@ -838,7 +838,7 @@
       },
       "required": [
         "server_us",
-        "l2_state",
+        "exec_state",
         "active_generation"
       ],
       "title": "ServerHeartbeat",
@@ -1318,6 +1318,9 @@
           "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
           "type": "string"
         },
+        "exec_state": {
+          "$ref": "#/$defs/ExecState"
+        },
         "hb_interval_ms": {
           "maximum": 9223372036854775807,
           "minimum": 1,
@@ -1327,9 +1330,6 @@
           "maximum": 9223372036854775807,
           "minimum": 1,
           "type": "integer"
-        },
-        "l2_state": {
-          "$ref": "#/$defs/L2State"
         },
         "limits": {
           "$ref": "#/$defs/LinkLimits"
@@ -1347,7 +1347,7 @@
         "hb_interval_ms",
         "hb_timeout_ms",
         "limits",
-        "l2_state"
+        "exec_state"
       ],
       "title": "Welcome",
       "type": "object"

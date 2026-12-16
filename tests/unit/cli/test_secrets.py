@@ -50,11 +50,11 @@ def test_dpapi_sections_decrypt_only_the_allowed_section(tmp_path: Path) -> None
     a, b = _blob(dp, PW, "exec", "qpx_password"), _blob(dp, TOK, "data", "tickflow_token")
     text = f'[exec]\nqpx_password_dpapi = "{a}"\n[data]\ntickflow_token_dpapi = "{b}"\n'
     path = _write(tmp_path / "secrets.toml", text)
-    l2 = SectionedSecrets(path, sections={"exec"}, decryptor=dp, platform="win32")
+    exec_store = SectionedSecrets(path, sections={"exec"}, decryptor=dp, platform="win32")
     assert dp.calls == [b"qp/exec/qpx"]
-    assert l2.resolve("secret://exec/qpx_password").reveal() == PW
+    assert exec_store.resolve("secret://exec/qpx_password").reveal() == PW
     with pytest.raises(SecretError) as err:
-        l2.resolve("secret://data/tickflow_token")
+        exec_store.resolve("secret://data/tickflow_token")
     assert err.value.code == "E_SECRET_SECTION"
     data = SectionedSecrets(path, sections={"data"}, decryptor=dp, platform="win32")
     assert dp.calls[-1] == b"qp/data/tickflow" and data.resolve("secret://data/tickflow_token").reveal() == TOK

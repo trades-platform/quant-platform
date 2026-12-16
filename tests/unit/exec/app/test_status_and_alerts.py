@@ -1,4 +1,4 @@
-"""l2.status.json single-queue atomic writer and the bounded alert / dead-man heartbeat dispatcher."""
+"""exec.status.json single-queue atomic writer and the bounded alert / dead-man heartbeat dispatcher."""
 
 from __future__ import annotations
 
@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from qp_exec.app import AlertConfig, AlertDispatcher, Health, L2Status, StatusFileWriter, read_status
+from qp_exec.app import AlertConfig, AlertDispatcher, ExecStatus, Health, StatusFileWriter, read_status
 
 
 def test_status_writer_publishes_monotonic_versions_atomically(tmp_path: Path) -> None:
-    path = tmp_path / "run" / "l2.status.json"
+    path = tmp_path / "run" / "exec.status.json"
     ticks = iter(range(100, 10_000))
-    w = StatusFileWriter(path, L2Status("sim", "g1", 42, None), clock=lambda: next(ticks))
+    w = StatusFileWriter(path, ExecStatus("sim", "g1", 42, None), clock=lambda: next(ticks))
     try:
         vers = [w.publish(lifecycle_state="STARTING")]
         vers.append(w.publish(db_id="d" * 32, boot_seq=3, lifecycle_state="RUNNING"))
@@ -55,7 +55,7 @@ def test_heartbeat_reports_degraded_health_and_counts_failures() -> None:
     health = {"v": Health(True)}
     tr = _Transport()
     cfg = AlertConfig(heartbeat_url="https://hb.example/ping")
-    d = AlertDispatcher(cfg, clock=lambda: 7, health=lambda: health["v"], source="qp-l2", transport=tr)
+    d = AlertDispatcher(cfg, clock=lambda: 7, health=lambda: health["v"], source="qp-exec", transport=tr)
     assert d.heartbeat_now()
     health["v"] = Health(False, "event loop stalled")
     assert d.heartbeat_now()

@@ -1,4 +1,4 @@
-"""Loopback test kit for qp-web: a fake L2 speaking real qp-ctl/1 over TCP and an in-loop ASGI driver."""
+"""Loopback test kit for qp-web: a fake qp-exec speaking real qp-ctl/1 over TCP and an in-loop ASGI driver."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from qp_contracts.ctl.canonical import with_resume_preview_digest
 from qp_contracts.ctl.errors import CtlCode
 from qp_contracts.ctl.messages import CTL_CAPABILITIES, CtlEvent
 from qp_contracts.ctl.server import CtlServerConn, CtlServerIdentity, ValidatedCtlRequest
-from qp_contracts.enums import AccountType, L2LifecycleState, L2State, PauseKind, Readiness
+from qp_contracts.enums import AccountType, ExecLifecycleState, ExecState, PauseKind, Readiness
 from qp_contracts.model.ctl_views import (
     AccountGateView,
     PreviewAccount,
@@ -70,8 +70,8 @@ def preview(held: str | None = None, pause_ver: int = 2) -> ResumePreviewView:
     return with_resume_preview_digest(
         ResumePreviewView(
             pause=PreviewPause(pause_id="p-1", kind=PauseKind.MANUAL, scope_key="GLOBAL", pause_ver=pause_ver),
-            lifecycle_state=L2LifecycleState.RUNNING,
-            l2_state=L2State.READY,
+            lifecycle_state=ExecLifecycleState.RUNNING,
+            exec_state=ExecState.READY,
             as_of_us=1,
             complete=True,
             accounts=(PreviewAccount(account_id="acc_a", readiness=Readiness.READY, unknown_cnt=0),),
@@ -85,12 +85,12 @@ def preview(held: str | None = None, pause_ver: int = 2) -> ResumePreviewView:
 Handler = Callable[[ValidatedCtlRequest], Any]
 
 # A simulated hang (answer_pings=False) leaves the liveness ping *and* qp-web's pinned runtime_info reads/retries
-# unanswered: any reply frame on the read connection would refresh l2_fresh_us and flip the link back to live.
+# unanswered: any reply frame on the read connection would refresh exec_fresh_us and flip the link back to live.
 HANG_ACTIONS = frozenset({"ping", "runtime_info"})
 
 
 @dataclass
-class FakeL2:
+class FakeExec:
     """qp-ctl/1 server on 127.0.0.1:<ephemeral> using the contracts' CtlServerConn state machine."""
 
     capabilities: tuple[str, ...] = CTL_CAPABILITIES
@@ -111,8 +111,8 @@ class FakeL2:
             execution_group="g1",
             db_id=DB_ID,
             boot_seq=self.boot_seq,
-            l2_boot_id=BOOT_ID,
-            lifecycle_state=L2LifecycleState.RUNNING,
+            exec_boot_id=BOOT_ID,
+            lifecycle_state=ExecLifecycleState.RUNNING,
             capabilities=self.capabilities,
         )
 

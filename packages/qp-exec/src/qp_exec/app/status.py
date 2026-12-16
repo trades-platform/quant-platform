@@ -1,4 +1,4 @@
-"""`<qp_home>/run/l2.status.json` single-queue atomic writer (doc/06 §1.2).
+"""`<qp_home>/run/exec.status.json` single-queue atomic writer (doc/06 §1.2).
 
 Every change bumps a monotonic `status_ver` and enqueues a full snapshot; one writer thread drains the queue,
 keeps only the newest snapshot and replaces the file atomically (temp file + fsync + `os.replace`). The file is
@@ -19,7 +19,7 @@ STARTING = "STARTING"
 
 
 @dataclass(frozen=True, slots=True)
-class L2Status:
+class ExecStatus:
     env: str
     execution_group: str
     pid: int
@@ -32,7 +32,7 @@ class L2Status:
     sampled_us: int = 0
 
 
-def write_atomic(path: Path, status: L2Status) -> None:
+def write_atomic(path: Path, status: ExecStatus) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{status.pid}.tmp")
     body = json.dumps(asdict(status), sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -43,7 +43,7 @@ def write_atomic(path: Path, status: L2Status) -> None:
     os.replace(tmp, path)
 
 
-def read_status(path: Path) -> L2Status | None:
+def read_status(path: Path) -> ExecStatus | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -51,7 +51,7 @@ def read_status(path: Path) -> L2Status | None:
     if not isinstance(data, dict):
         return None
     try:
-        return L2Status(**data)
+        return ExecStatus(**data)
     except TypeError:
         return None
 
@@ -59,19 +59,19 @@ def read_status(path: Path) -> L2Status | None:
 class StatusFileWriter:
     """Monotonic `status_ver` publisher with exactly one background writer thread."""
 
-    def __init__(self, path: Path, base: L2Status, *, clock: Callable[[], int]) -> None:
+    def __init__(self, path: Path, base: ExecStatus, *, clock: Callable[[], int]) -> None:
         self._path = path
         self._clock = clock
         self._lock = threading.Lock()
         self._current = base
-        self._queue: queue.Queue[L2Status | None] = queue.Queue()
+        self._queue: queue.Queue[ExecStatus | None] = queue.Queue()
         self._errors = 0
         self._written_ver = 0
-        self._thread = threading.Thread(target=self._run, name="qp-l2-status", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="qp-exec-status", daemon=True)
         self._thread.start()
 
     @property
-    def current(self) -> L2Status:
+    def current(self) -> ExecStatus:
         return self._current
 
     @property
@@ -113,7 +113,7 @@ class StatusFileWriter:
             self._queue.join()
             done.set()
 
-        threading.Thread(target=waiter, name="qp-l2-status-flush", daemon=True).start()
+        threading.Thread(target=waiter, name="qp-exec-status-flush", daemon=True).start()
         return done.wait(timeout_s)
 
     def close(self, timeout_s: float = 5.0) -> None:
@@ -123,7 +123,7 @@ class StatusFileWriter:
     def _run(self) -> None:
         while True:
             item = self._queue.get()
-            batch: list[L2Status | None] = [item]
+            batch: list[ExecStatus | None] = [item]
             while True:
                 try:
                     batch.append(self._queue.get_nowait())

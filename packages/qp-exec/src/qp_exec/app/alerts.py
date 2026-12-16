@@ -3,7 +3,7 @@
 Pure stdlib HTTP on a dedicated thread: the event loop only does a non-blocking `put`; when the queue is full
 the lowest-severity entry is dropped and counted. HTTP failures are only counted, never raised. The heartbeat is
 sent only while `health()` reports the loop/actors/reconciler alive; otherwise a degraded payload is sent instead
-so an external monitor can tell "L2 stuck / reconciler dead / power loss" from "all green".
+so an external monitor can tell "qp-exec stuck / reconciler dead / power loss" from "all green".
 """
 
 from __future__ import annotations
@@ -106,7 +106,7 @@ class AlertDispatcher:
 
     def start(self) -> None:
         if self._thread is None:
-            self._thread = threading.Thread(target=self._run, name="qp-l2-alerts", daemon=True)
+            self._thread = threading.Thread(target=self._run, name="qp-exec-alerts", daemon=True)
             self._thread.start()
 
     def stop(self, timeout_s: float = 5.0) -> None:

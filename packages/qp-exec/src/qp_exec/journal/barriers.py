@@ -100,7 +100,7 @@ class VerifyRequest:
     baseline: ScanBaseline
     live: LiveView
     evidence_covered_seq: int
-    verified_by_actor: str = "system:l2"
+    verified_by_actor: str = "system:exec"
     evidence: Mapping[str, object] = field(default_factory=dict)
 
 

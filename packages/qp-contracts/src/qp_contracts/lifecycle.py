@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from qp_contracts.enums import L2LifecycleState, PauseKind
+from qp_contracts.enums import ExecLifecycleState, PauseKind
 from qp_contracts.ids import NonNegI64, PosI64
 from qp_contracts.model.base import QpStruct
 
@@ -16,7 +16,7 @@ class ShutdownDrainCheck(QpStruct, frozen=True, kw_only=True):
     callback_attempt: PosI64
     current_boot_seq: PosI64
     current_attempt: NonNegI64
-    lifecycle_state: L2LifecycleState
+    lifecycle_state: ExecLifecycleState
     session_unchanged: bool
     mailbox_empty: bool
     open_orders_cnt: NonNegI64
@@ -35,7 +35,7 @@ def decide_drain_commit(chk: ShutdownDrainCheck) -> ShutdownCommitDecision:
     """Decide whether a double-scan completion callback may commit STOPPING (doc/04 §6)."""
     if chk.callback_boot_seq != chk.current_boot_seq or chk.callback_attempt != chk.current_attempt:
         return ShutdownCommitDecision(outcome="IGNORE_STALE_ROUND", reason="stale_boot_or_attempt")
-    if chk.lifecycle_state is not L2LifecycleState.DRAINING:
+    if chk.lifecycle_state is not ExecLifecycleState.DRAINING:
         return ShutdownCommitDecision(outcome="IGNORE_STALE_ROUND", reason="not_draining")
     if not chk.session_unchanged or not chk.mailbox_empty:
         return ShutdownCommitDecision(outcome="KEEP_DRAINING", reason="session_or_mailbox_dirty")
@@ -64,14 +64,14 @@ def plan_cold_start(
     active_global_kinds: frozenset[PauseKind],
 ) -> ColdStartPlan:
     """Compute cold-start startup transaction actions matching doc/04 §6.1 verbatim."""
-    if prev_state == L2LifecycleState.STOPPED_CLEAN.value and prev_clean == "1":
+    if prev_state == ExecLifecycleState.STOPPED_CLEAN.value and prev_clean == "1":
         return ColdStartPlan(
             case="CLEAN",
             insert_global_pause=None,
             manual_hold_all_accounts=False,
             last_run_prev_exit="CLEAN",
         )
-    if prev_state == L2LifecycleState.STOPPING.value and prev_clean == "0":
+    if prev_state == ExecLifecycleState.STOPPING.value and prev_clean == "0":
         need_pause = None if PauseKind.SHUTDOWN in active_global_kinds else PauseKind.SHUTDOWN
         return ColdStartPlan(
             case="INTERRUPTED",

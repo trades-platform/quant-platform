@@ -38,7 +38,7 @@ packages/qp-contracts/src/qp_contracts/
     errors.py          # WireCode, WireError
     prescan.py         # msgpack 严格预扫描（嵌套≤32、拒重复键/float/bin/ext/控制字符/uint64 溢出）
     frame.py           # 4B 大端长度头 + Envelope + FrameDecoder（读头即拒超限，默认 4 MiB）
-  link/                # qp-link/1（L3 ↔ L2，继承 stdio + 内存回环）
+  link/                # qp-link/1（L3 ↔ qp-exec，继承 stdio + 内存回环）
     errors.py, messages.py, connection.py, lease.py, stream.py, loopback.py
   ctl/                 # qp-ctl/1（本机回环 TCP 无鉴权控制与观测协议）
     errors.py, scope.py, canonical.py, actions.py, messages.py, client.py, server.py
@@ -107,7 +107,7 @@ packages/qp-contracts/src/qp_contracts/
 - `DispatchState`: `PREPARED`, `DISPATCHING`, `UNKNOWN`, `ACKED`, `TERMINAL`, `ABORTED_BEFORE_SEND`
 - `BlockedReason`: `ACCOUNT_GATE_CLOSED`, `T1_UNSELLABLE`, `LIMIT_UP_DOWN`, `QUOTE_STALE`, `REF_UNAVAILABLE`, `SUSPENDED`, `UNSUPPORTED`, `QUOTA`, `INTERLOCK`
 - `BarrierState`: `OPEN`, `SCANNED_1`, `SCANNED_STABLE`, `VIEW_CHECKED`, `VERIFIED`, `MANUAL_HOLD`, `FAILED`（与 `resync_barriers.state` 的 CHECK 一致；视图字段仍是 `ShortStr`，只用于识别）
-- `PauseKind`: `MANUAL`, `SHUTDOWN`, `EMERGENCY`；`L2LifecycleState`: `RUNNING`, `DRAINING`, `STOPPING`, `STOPPED_CLEAN`；`L2State`: `RECOVERING`, `READY`, `PAUSED`；`HostState`: `WARMING`, `READY`, `DEGRADED`
+- `PauseKind`: `MANUAL`, `SHUTDOWN`, `EMERGENCY`；`ExecLifecycleState`: `RUNNING`, `DRAINING`, `STOPPING`, `STOPPED_CLEAN`；`ExecState`: `RECOVERING`, `READY`, `PAUSED`；`HostState`: `WARMING`, `READY`, `DEGRADED`
 
 ### 3.2 `BizGroup` 与 M1 启用矩阵
 
@@ -160,8 +160,8 @@ class ExecProfile(QpStruct, kw_only=True):
     urgency: Literal["LOW", "NORMAL", "HIGH"] = "NORMAL"
     price_guard_mode: Literal["CLAMP", "WAIT"] = "CLAMP"
     max_quote_age_ms: PosI64 = 3000
-    profile_id: ShortStr | None = None        # 只读：由 L2 首次受理补齐冻结，L3 不得填写
-    params_canonical: str | None = None       # 只读：由 L2 补齐缺省值后规范化
+    profile_id: ShortStr | None = None        # 只读：由 qp-exec 首次受理补齐冻结，L3 不得填写
+    params_canonical: str | None = None       # 只读：由 qp-exec 补齐缺省值后规范化
 ```
 
 - `StrategyTarget`：`strategy_id`、`book`、`generation`、`target_id`、`mode: Literal["FULL","DELTA"]`（M1 仅 `FULL`）、`asof_us`、`ttl_ms`（≥ 1000）、`not_after_us: Int64 | None`、`legs: tuple[TargetLeg, ...]`（≤ `max_legs`）、`exec: ExecProfile | None`、`tags: dict[str, str] | None`（≤ 8 项、UTF-8 编码开销 ≤ 1024 B）。
@@ -195,7 +195,7 @@ class ExecProfile(QpStruct, kw_only=True):
    - **可选能力**：`ScheduleAware.on_schedule(ctx, ev: ScheduleEvent)`、`BarCloseAware.on_bar_close(ctx, ev: BarCloseEvent)`；声明了定点或窗口却未实现对应回调、或 `required_api_version > STRATEGY_API_VERSION` → 启动/校验直接报错（`E_TRIGGER_CAPABILITY` / `E_API_VERSION`），绝不静默降级。
 4. **运行时上下文与安全边界**：
    - `StrategyContext`：`ctx.strategy_id`、`ctx.params`、`ctx.clock`（只读 `now_us()`，不加 `sleep_until`）、`ctx.calendar`（只读 `SessionCalendar`）、`ctx.triggers`（只读 `TriggerState`：`plan`, `slot(schedule_id)`, `last_released_end_us(window_id)`）、`ctx.rng`、`ctx.data`（受冻结快照约束的拉取式 `DataFeed`）、`ctx.state`（`BoundedKV`）、`ctx.files`（`ReadOnlyFiles`）、`ctx.book_view()`、`ctx.submit(target) -> TargetAck`、`ctx.withdraw(reason)`、`ctx.logger`；
-   - **不完整窗口 FULL 拦截**：在 `ev.complete == False` 的 `on_bar_close` 回调里提交 `FULL` 目标时，必须为每个缺失或不完整标的显式写出 leg（`check_incomplete_window_target`，**不依赖本地 `book_view`**），否则 `ctx.submit` 立即抛 `IncompleteWindowError` 不发给 L2；
+   - **不完整窗口 FULL 拦截**：在 `ev.complete == False` 的 `on_bar_close` 回调里提交 `FULL` 目标时，必须为每个缺失或不完整标的显式写出 leg（`check_incomplete_window_target`，**不依赖本地 `book_view`**），否则 `ctx.submit` 立即抛 `IncompleteWindowError` 不发给 qp-exec；
    - **冻结回调快照**：每个回调派发前按连续交付水位冻结 `(feed_instance, visible_seq)`，回调内 `ctx.data.bars` 与 `ctx.data.history` 均只能读该快照，且 `target.asof_us <= visible_until_us`；定点触发按钟独立从不等 bar（14:50:00 回调看不到尚未封窗的 14:45–14:50 5m bar）。
 
 ## 6. 核心端口协议（`qp_contracts.ports.*`）
@@ -228,7 +228,7 @@ class ExecProfile(QpStruct, kw_only=True):
 - `MonitorEventPort`（`ports.monitor`）：`visibility()`, `subscribe(sink, accounts, start)`, `scan_orders(...)`, `scan_trades(...)`, `account_view(...)`, `close()`——类型层面无 `place`/`cancel`。
 - `ExecControlPort`（`ports.control`）：**唯一方法 `freeze(scope: FreezeScope, reason: FreezeReason, evidence: Evidence) -> FreezeAck`**（`FreezeReason`: `EXTERNAL_DIFF | FORCED_LIQUIDATION | SELLABLE_ENCROACHED | UNEXPLAINED_DEBT | WATCHDOG | OPERATOR`）。
 - `MarketDataSource`（`ports.data_source`）：`caps() -> DataCaps`、`history(...)`、`subscribe_quotes(...)`、`dividend_factors(...)`，以及 `REFERENCE` 专属 `calendar(...)`、`instrument(...)`、`snapshot(...)`（携带外层 `age_ms`/`stale` 与 `ref_gen`）。
-- `DataFeed`（`ports.datafeed`）：策略进程消费的**只拉取**行情端口（仅 `bars(..., require_single_source=...)`、`history(...)`，受每次回调冻结快照 `(feed_instance, visible_seq)` 约束，不含 `subscribe`/`on_status`）；同模块提供策略只读日历 `SessionCalendar` 及**宿主专用**窗口订阅端口 `WindowFeed`（`subscribe_windows(...) -> WindowSubscription{ack: WindowSubscribeAck, close()}`、`calendar()`、`sessions(day)`，传递 `WindowClose` 与 `FeedStatus`，绝不暴露给策略）。L2 侧交易参考仍由 `qp_exec.ref.RefCache` 直接经 `qpx` 的 `MarketDataSource` 订阅（03 §5）。
+- `DataFeed`（`ports.datafeed`）：策略进程消费的**只拉取**行情端口（仅 `bars(..., require_single_source=...)`、`history(...)`，受每次回调冻结快照 `(feed_instance, visible_seq)` 约束，不含 `subscribe`/`on_status`）；同模块提供策略只读日历 `SessionCalendar` 及**宿主专用**窗口订阅端口 `WindowFeed`（`subscribe_windows(...) -> WindowSubscription{ack: WindowSubscribeAck, close()}`、`calendar()`、`sessions(day)`，传递 `WindowClose` 与 `FeedStatus`，绝不暴露给策略）。qp-exec 侧交易参考仍由 `qp_exec.ref.RefCache` 直接经 `qpx` 的 `MarketDataSource` 订阅（03 §5）。
 
 ## 7. 共享 `qp_contracts.wire` 严格帧格式
 
@@ -237,41 +237,41 @@ class ExecProfile(QpStruct, kw_only=True):
 - **信封**：`Envelope{v: Literal[1], t: str, id: PosI64 | None, ts_us: Int64, p: msgspec.Raw}`。
 - **严格 `prescan`**：嵌套深度 ≤ 32；拒绝重复 map 键、非字符串 map 键、msgpack `float`/`bin`/`ext`、超 int64 整数、非法 UTF-8、任何 ASCII 控制字符（`U+0000–U+001F`、`U+007F`）及尾随字节。
 
-## 8. L3 ↔ L2 线协议：`qp-link/1`
+## 8. L3 ↔ qp-exec 线协议：`qp-link/1`
 
-### 8.1 传输与派生握手（`L2 init → 宿主校验 → hello → welcome`）
+### 8.1 传输与派生握手（`qp-exec init → 宿主校验 → hello → welcome`）
 
 ```mermaid
 sequenceDiagram
-  participant L2 as qp-l2 (qp-link 服务端)
+  participant EXEC as qp-exec (qp-link 服务端)
   participant Boot as L3 qp_boot.py (-I -S)
   participant Host as L3 qp_cli.host + Strategy
 
-  L2->>Boot: 派生子进程 (继承 Job + 继承二进制 stdio 管道)
+  EXEC->>Boot: 派生子进程 (继承 Job + 继承二进制 stdio 管道)
   Note over Boot: 挂载任何目录之前先复制私有协议流<br/>标准 stdin→空设备, stdout→日志, stderr→crash.log
   Boot->>Host: 仅挂载 env:env_id 并核对 manifest.json 后进入宿主
-  L2->>Host: init (strategy_id, book, generation, run_id, entry_point, params_canonical, params_hash, spec_hash, feed)
+  EXEC->>Host: init (strategy_id, book, generation, run_id, entry_point, params_canonical, params_hash, spec_hash, feed)
   Note over Host: 核对 sha256(params_canonical)==params_hash<br/>验证 entry_point 存在并通过 Params 严格解码
-  Host->>L2: hello (strategy_id, book, run_id, generation, spec_hash, host_ver, codecs)
-  Note over L2: 逐项比对派生登记 + 按 strategy_id 获取内存租约 conn_gen
-  L2->>Host: welcome (session_id, conn_gen, active_generation, book_ver, last_target_id, hb 参数, l2_state)
+  Host->>EXEC: hello (strategy_id, book, run_id, generation, spec_hash, host_ver, codecs)
+  Note over EXEC: 逐项比对派生登记 + 按 strategy_id 获取内存租约 conn_gen
+  EXEC->>Host: welcome (session_id, conn_gen, active_generation, book_ver, last_target_id, hb 参数, exec_state)
   loop OPEN 运行期 (HI 队列优先 FIFO, LO 按键合并)
-    Host->>L2: target (id 严格递增, StrategyTarget) [HI]
-    L2->>Host: target_ack (ACCEPTED/REJECTED, payload_sha256, book_ver) [HI]
-    L2-->>Host: target_status / book_view [LO 合并]
-    Host-->>L2: hb (HostHeartbeat) [LO]
-    L2-->>Host: hb (ServerHeartbeat) [LO]
+    Host->>EXEC: target (id 严格递增, StrategyTarget) [HI]
+    EXEC->>Host: target_ack (ACCEPTED/REJECTED, payload_sha256, book_ver) [HI]
+    EXEC-->>Host: target_status / book_view [LO 合并]
+    Host-->>EXEC: hb (HostHeartbeat) [LO]
+    EXEC-->>Host: hb (ServerHeartbeat) [LO]
     opt qp-data 重启换端口
-      L2->>Host: feed_changed (addr, instance) [HI 有序]
+      EXEC->>Host: feed_changed (addr, instance) [HI 有序]
     end
   end
 ```
 
-- **传输**：M1 实盘使用 L2 派生子进程时**继承的二进制 stdio 管道**（无管道名可误连，Windows 与 POSIX 同构）；离线回测与单元测试使用内存回环 `loopback.shuttle`。宿主在挂载环境前必须先复制私有协议流并隔离普通 stdin/stdout（01 §4.2）。
-- **握手顺序（L2 主动发起）**：
-  1. L2 发送 `init{strategy_id, book, generation, run_id, entry_point, params_canonical, params_hash, spec_hash, feed{addr, instance}}`；
+- **传输**：M1 实盘使用 qp-exec 派生子进程时**继承的二进制 stdio 管道**（无管道名可误连，Windows 与 POSIX 同构）；离线回测与单元测试使用内存回环 `loopback.shuttle`。宿主在挂载环境前必须先复制私有协议流并隔离普通 stdin/stdout（01 §4.2）。
+- **握手顺序（qp-exec 主动发起）**：
+  1. qp-exec 发送 `init{strategy_id, book, generation, run_id, entry_point, params_canonical, params_hash, spec_hash, feed{addr, instance}}`；
   2. 宿主校验 `sha256(params_canonical) == params_hash`、入口点存在于当前封存环境、通过 `Params` 解码并完成触发计划规范化与能力核对，随后回复 `hello{strategy_id, book, run_id, generation, spec_hash, host_ver, codecs, api_version?, plan_hash?, plan_summary?}`（后三项为可缺省观测字段）；
-  3. L2 逐项比对 `run_id`、`strategy_id`、`book`、`generation`、`spec_hash` 并获取按 `strategy_id` 索引的内存租约 `conn_gen = "<l2_boot_id>:<n>"`，随后发送 `welcome{session_id, conn_gen, active_generation, book{book, last_target_id, book_ver}, hb_interval_ms, hb_timeout_ms, limits, l2_state}`。
+  3. qp-exec 逐项比对 `run_id`、`strategy_id`、`book`、`generation`、`spec_hash` 并获取按 `strategy_id` 索引的内存租约 `conn_gen = "<exec_boot_id>:<n>"`，随后发送 `welcome{session_id, conn_gen, active_generation, book{book, last_target_id, book_ver}, hb_interval_ms, hb_timeout_ms, limits, exec_state}`。
   4. `init` 后限时无 `hello`、重复 `init`/`hello`、`welcome` 前收到业务帧 → 立即关闭会话并回收子进程。
 
 ### 8.2 消息分级、心跳与 `feed_changed`
@@ -330,14 +330,14 @@ flowchart TB
 ```
 
 - **传输**：仅监听 **`127.0.0.1:<端口>`** 回环 TCP（stdlib asyncio），共用 `qp_contracts.wire` 严格帧。**内部无鉴权，统一提供单套全量视图**；未知 `t` 关闭连接，写动作 `params` 设置 `forbid_unknown_fields=True`。
-- **握手防错接**：`hello{client, proto_minor, expected_env, expected_execution_group, expected_db_id?, capabilities?}` → `welcome{env, execution_group, db_id, boot_seq, l2_boot_id, proto_minor, lifecycle_state, limits, server_us, capabilities?}`；环境、执行组、`db_id` 或主次协议不兼容即 `reject`（防止仿真与实盘误连）。
+- **握手防错接**：`hello{client, proto_minor, expected_env, expected_execution_group, expected_db_id?, capabilities?}` → `welcome{env, execution_group, db_id, boot_seq, exec_boot_id, proto_minor, lifecycle_state, limits, server_us, capabilities?}`；环境、执行组、`db_id` 或主次协议不兼容即 `reject`（防止仿真与实盘误连）。
 - **次版本**：`CTL_PROTO_MINOR = 1`。线上缺 `proto_minor` 一律按固定常量 `CTL_PROTO_MINOR_ABSENT = 1` 解释（两处默认值引用它，而不是 `CTL_PROTO_MINOR`）；发送方总是写 `CTL_PROTO_MINOR`，只有值为 1 时被 `omit_defaults` 省略。服务端对 `hello.proto_minor` 不符回 `reject{E_MISMATCH}`；客户端对 `welcome.proto_minor` 不符同样以 `E_MISMATCH` 关闭。
 - **能力协商**：`CTL_CAPABILITIES` 列出本版契约定义的全部令牌（`audit_receipt`, `bounded_intents`, `current_targets`, `err_detail`, `long_scope`, `pause_cancel_open`, `resume_preview`, `scoped_writes`, `switch_cas`）。每端只声明自己真正实现的子集（`CtlServerIdentity.capabilities`、`CtlClient(capabilities=…)`，默认都为空）；`welcome.capabilities` 是二者交集（排序、忽略未知与重复令牌），按连接保存。客户端收到不属于自己所发集合的令牌即 `E_PROTOCOL` 关闭。**缺失一律按不支持处理**，不得用字段的业务默认值（`()`、`None`、`false`）推断对端能力。能力为空时握手字节与旧版逐字节相同。
 - **错误详情**：`CtlResp.detail: CtlErrDetail{reason?, operation_id?} | None`，只在 `status = "ERR"` 时允许（`OK` 带 `detail` 解码即失败）；`E_BUSY` 用 `operation_id` 指向占用者，其余拒绝用固定短码 `reason`（如 `VERSION_MISMATCH`、`REQUEST_KEY_DIGEST_MISMATCH`）。客户端事件 `CtlResponseReceived` 附带应答帧的 `Envelope.ts_us`。
-- **范围（`scope_key`）**：每个动作在注册表里带 `scope_kinds` 与 `scope_source ∈ {FIXED_GLOBAL, PARAMS, CHOSEN, DB}`（表见 §9.3）。服务端在信封校验阶段用 `check_scope` 检查：范围类型不在允许集合、或与参数唯一决定的范围（`expected_scope_key`）不等 → `E_SCOPE{field: "scope_key"}`，不进事务；`DB` 类由 L2 在写事务内对真实行核对。读与 `watch` 只接受 `GLOBAL`。视图与 `audit_tail.scope` 中的范围串类型为 `ScopeKeyStr`（与 `ShortStr` 同形、上限 96 字符，`BOOK:<64>:<16>` 共 86 字符），语法另由 `parse_scope_key` 严验。
-- **保留请求键**：以 `sys:` 开头的 `request_key` 留给 L2 自己的确定性系统审计行；外部写请求与 `audit_receipt` 查询使用这种键一律 `E_INVALID_PARAMS{field: "request_key"}`。
+- **范围（`scope_key`）**：每个动作在注册表里带 `scope_kinds` 与 `scope_source ∈ {FIXED_GLOBAL, PARAMS, CHOSEN, DB}`（表见 §9.3）。服务端在信封校验阶段用 `check_scope` 检查：范围类型不在允许集合、或与参数唯一决定的范围（`expected_scope_key`）不等 → `E_SCOPE{field: "scope_key"}`，不进事务；`DB` 类由 qp-exec 在写事务内对真实行核对。读与 `watch` 只接受 `GLOBAL`。视图与 `audit_tail.scope` 中的范围串类型为 `ScopeKeyStr`（与 `ShortStr` 同形、上限 96 字符，`BOOK:<64>:<16>` 共 86 字符），语法另由 `parse_scope_key` 严验。
+- **保留请求键**：以 `sys:` 开头的 `request_key` 留给 qp-exec 自己的确定性系统审计行；外部写请求与 `audit_receipt` 查询使用这种键一律 `E_INVALID_PARAMS{field: "request_key"}`。
 - **公共写语义（全写动作统一）**：
-  1. **实例上下文 `ctx{env, execution_group, db_id, boot_seq}`**：由发起方（浏览器或 CLI）传入当时所见值，L2 逐项比对，不符返 `E_STALE_CONTEXT`；
+  1. **实例上下文 `ctx{env, execution_group, db_id, boot_seq}`**：由发起方（浏览器或 CLI）传入当时所见值，qp-exec 逐项比对，不符返 `E_STALE_CONTEXT`；
   2. **持久请求键 `request_key`**：每次人为确认生成一次；服务端计算规范摘要 `D`（覆盖动作、规范化 `scope_key`、目标标识、期望版本、参数与证据摘要）。先按 `audit_log.request_key` 查重（同键同 `D` 返回首次业务结果，同键异 `D` 返回 `E_CONFLICT`），再做精确版本 CAS；不跨 `boot_seq` 重放；
   3. **生命周期闸门**：`DRAINING` 仅允许针对当前 `(boot_seq, shutdown_attempt)` 的 `shutdown_abort` 与 `freeze`；`STOPPING` 及之后拒绝**全部**写动作；
   4. **长动作**：`strat_start` / `strat_stop` / `strat_restart` / `strat_switch` / `shutdown` 同步受理返回 `ACCEPTED + operation_id`，受理与终结各记一条 `audit_log`（以 `operation_id` 关联），终态 `SUCCEEDED | FAILED(reason) | TIMED_OUT | INTERRUPTED`；同策略同时至多一个活跃长动作（冲突返 `E_BUSY{operation_id}`）。
@@ -371,7 +371,7 @@ flowchart TB
 | `withdraw` / `data_restart` | 版本/实例绑定 | 完整目标键 / `qp-data` `run_id` | Web + CLI |
 | `pause` / `freeze` | 状态幂等 | —（`pause(cancel_open=true)` 遇无撤单旧暂停必增 `pause_ver` 并撤单；`freeze` 新证据必增 `state_ver`） | Web + CLI |
 | `shutdown`（长） / `shutdown_abort` | 状态幂等 / 轮次绑定 | — / `shutdown_attempt`（仅 `DRAINING` 接受） | Web + CLI |
-| `resume`（`MANUAL`） | 版本 CAS | `pause_id`, `pause_ver`, `require_kind="MANUAL"`（L2 核对库内真实 `kind`） | Web（带预览）+ CLI |
+| `resume`（`MANUAL`） | 版本 CAS | `pause_id`, `pause_ver`, `require_kind="MANUAL"`（qp-exec 核对库内真实 `kind`） | Web（带预览）+ CLI |
 | `resume`（`SHUTDOWN`/`EMERGENCY`）、`shutdown_verify`、`barrier_close`、`unfreeze` | 版本 CAS + 核验/柜台证据 | 精确 `pause_id/pause_ver` 或 `barrier_id/state_ver` + 本地导入证据文件 | **仅 CLI**（无 Web 路径） |
 
 **动作 → 范围**（`ActionSpec.scope_kinds` / `scope_source`；黄金向量 `golden/ctl/write_scopes.json`）：

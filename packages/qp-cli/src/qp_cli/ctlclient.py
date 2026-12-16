@@ -187,7 +187,7 @@ class CtlSession:
         )
 
     async def wait_closed(self, timeout_s: float) -> bool:
-        """True once the server closes the connection (e.g. L2 finished a clean shutdown)."""
+        """True once the server closes the connection (e.g. qp-exec finished a clean shutdown)."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
         while loop.time() < deadline:

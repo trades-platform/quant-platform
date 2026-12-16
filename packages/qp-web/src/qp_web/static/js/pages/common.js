@@ -9,15 +9,15 @@ export function Page({ title, children }) {
 
 /**
  * Why a write button is disabled (null = allowed). Mirrors the server gates so the operator sees the reason
- * before clicking; L2 still decides. The lifecycle comes from runtime_info only: without it (never loaded / failed)
+ * before clicking; qp-exec still decides. The lifecycle comes from runtime_info only: without it (never loaded / failed)
  * every write is refused, and writes that need current data also refuse a stale runtime_info. `views`
  * ({runtime_info, risk_and_queues, operations}) additionally requires every safety view to be LIVE (GLOBAL writes).
  */
 export function writeBlock(snap, ri, { caps = ['scoped_writes'], allowStale = false, allowDraining = false, views = null } = {}) {
   if (snap.writesLocked) return '控制台已升级或重启：请刷新页面';
-  const conn = snap.meta?.l2?.connected;
-  if (!conn) return 'L2 未连接：请用主机 CLI';
-  for (const cap of caps) if (!snap.capabilities.has(cap)) return `此 L2 未声明 ${cap}：请用主机 CLI`;
+  const conn = snap.meta?.exec?.connected;
+  if (!conn) return 'qp-exec 未连接：请用主机 CLI';
+  for (const cap of caps) if (!snap.capabilities.has(cap)) return `此 qp-exec 未声明 ${cap}：请用主机 CLI`;
   if (views !== null) {
     const why = safetyViewsBlock(views);
     if (why !== null) return why;
@@ -28,7 +28,7 @@ export function writeBlock(snap, ri, { caps = ['scoped_writes'], allowStale = fa
   if (life === 'DRAINING' && !allowDraining) return '排空中：只允许中止停机与冻结';
   if (!snap.live) {
     if (!allowStale) return '视图过期：只允许当前明确范围的暂停与冻结';
-    if (snap.transport !== 'stream' || snap.meta?.l2?.state !== 'live') return 'L2 不可达：请用主机 CLI';
+    if (snap.transport !== 'stream' || snap.meta?.exec?.state !== 'live') return 'qp-exec 不可达：请用主机 CLI';
   }
   if (!allowStale && ri.state !== 'LIVE') return '运行信息已过期：等待刷新后再写入';
   return null;

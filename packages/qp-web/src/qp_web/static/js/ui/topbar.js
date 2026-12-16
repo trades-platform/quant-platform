@@ -26,7 +26,7 @@ export function TopBar({ theme, density, onTheme, onDensity }) {
   const bar = useView('barriers');
   const rq = useView('risk_and_queues');
   const meta = snap.meta;
-  const c = meta?.l2?.connected ?? null;
+  const c = meta?.exec?.connected ?? null;
   const env = c?.env ?? meta?.expected?.env ?? null;
   const unk = unknownSummary(ri);
   const holds = bar.data ? bar.data.barriers.filter((b) => b.state !== 'VERIFIED').length : null;
@@ -52,7 +52,7 @@ export function TopBar({ theme, density, onTheme, onDensity }) {
     </span>
     <span class="qp-key-badge">${holds === null ? html`屏障 <${Placeholder} kind="NOT_LOADED" />`
       : html`<${StatusBadge} kind=${holds > 0 ? 'MANUAL_HOLD' : 'DISABLED'} text=${`屏障 ${holds} · 暂停 ${pauses ?? '—'}`} />`}</span>
-    <span class="qp-key-badge num" title="qp-web 最近一次收到 L2 应答距今">数据 ${snap.l2AgeMs === null ? '—' : fmtAgeMs(snap.l2AgeMs)}</span>
+    <span class="qp-key-badge num" title="qp-web 最近一次收到 qp-exec 应答距今">数据 ${snap.execAgeMs === null ? '—' : fmtAgeMs(snap.execAgeMs)}</span>
     <span class="qp-spacer"></span>
     ${meta?.web?.l0_url ? html`<a href=${meta.web.l0_url} target="_blank" rel="noopener noreferrer">L0 Gateway 工作台 ↗</a>` : null}
     <label class="qp-ident">皮肤
@@ -74,23 +74,23 @@ export function StatusStrips() {
   const strips = [];
   const meta = snap.meta;
   if (snap.transport === 'console_down') {
-    strips.push(['stale', '控制台已断开：浏览器到 qp-web 不通。qp-web 不托管 L2，浏览器失联不表示 L2 停止，但当前无法观测交易状态。可在本机运行 qp up --web-only。']);
+    strips.push(['stale', '控制台已断开：浏览器到 qp-web 不通。qp-web 不托管 qp-exec，浏览器失联不表示 qp-exec 停止，但当前无法观测交易状态。可在本机运行 qp up --web-only。']);
   } else if (snap.transport === 'capacity') {
     strips.push(['warn', '已有 4 个控制台窗口在线：本页未接入实时，全部视图按过期显示，写操作禁用；30 秒后重试。']);
   } else if (snap.transport === 'no_stream') {
     strips.push(['stale', '未接入实时：全部视图按过期显示。']);
   }
   if (snap.writesLocked) strips.push(['warn', '控制台已升级或重启：请刷新页面，刷新前写操作禁用。']);
-  const l2 = meta?.l2;
-  const lk = l2?.last_known;
-  if (l2?.state === 'lost') strips.push(['warn', `L2 进程仍在（boot ${lk?.boot_seq ?? '—'}），控制通道不通。请用 CLI 检查：${CLI_STATUS}`]);
-  if (l2?.state === 'stopped_clean') strips.push(['neutral', `最近已知：boot ${lk?.boot_seq ?? '—'} 清洁停机。`]);
-  if (l2?.state === 'not_running') {
+  const execMeta = meta?.exec;
+  const lk = execMeta?.last_known;
+  if (execMeta?.state === 'lost') strips.push(['warn', `qp-exec 进程仍在（boot ${lk?.boot_seq ?? '—'}），控制通道不通。请用 CLI 检查：${CLI_STATUS}`]);
+  if (execMeta?.state === 'stopped_clean') strips.push(['neutral', `最近已知：boot ${lk?.boot_seq ?? '—'} 清洁停机。`]);
+  if (execMeta?.state === 'not_running') {
     strips.push(['neutral', `最近已知：boot ${lk?.boot_seq ?? '—'}，状态 ${lk?.lifecycle_state ?? '—'}；未见清洁停机记录。`]);
   }
-  if (l2?.start?.reason === 'IDENTITY_UNCERTAIN') strips.push(['warn', '状态文件与期望身份不符或无法读取：请用 CLI 检查后再启动。']);
-  if (l2?.connected && !l2.connected.capabilities.includes('scoped_writes')) {
-    strips.push(['warn', 'L2 版本过旧：未声明 scoped_writes，写操作请用 CLI。']);
+  if (execMeta?.start?.reason === 'IDENTITY_UNCERTAIN') strips.push(['warn', '状态文件与期望身份不符或无法读取：请用 CLI 检查后再启动。']);
+  if (execMeta?.connected && !execMeta.connected.capabilities.includes('scoped_writes')) {
+    strips.push(['warn', 'qp-exec 版本过旧：未声明 scoped_writes，写操作请用 CLI。']);
   }
   const launch = meta?.launch;
   if (launch?.newer_than_status) {

@@ -1,13 +1,13 @@
 """`qp up` / `qp up --web-only` / `qp down` / `qp down --web` (doc/06 §1.1, §1.2).
 
-- `qp up --web-only` only makes sure qp-web runs; it never requests an L2 start (login item / "repair console").
-- `qp up` makes sure qp-web runs, then launches `qp l2 run` detached (no parent/child lifetime coupling) unless
-  an L2 instance is already alive or a launch attempt is still in flight (attempts merge, never queue).
-- `qp down` asks L2 for a drained `shutdown` over qp-ctl; qp-web keeps running. `qp down --web` also stops the
+- `qp up --web-only` only makes sure qp-web runs; it never requests a qp-exec start (login item / "repair console").
+- `qp up` makes sure qp-web runs, then launches `qp exec run` detached (no parent/child lifetime coupling) unless
+  a qp-exec instance is already alive or a launch attempt is still in flight (attempts merge, never queue).
+- `qp down` asks qp-exec for a drained `shutdown` over qp-ctl; qp-web keeps running. `qp down --web` also stops the
   qp-web process this tool launched.
 
-The only arbiter of "may L2 start" is L2's own `<exec_db>.lock`: nothing here kills L2, deletes the lock, or
-offers a "force" path. Liveness is always PID + creation time.
+The only arbiter of "may qp-exec start" is qp-exec's own `<exec_db>.lock`: nothing here kills qp-exec, deletes the
+lock, or offers a "force" path. Liveness is always PID + creation time.
 """
 
 from __future__ import annotations
@@ -26,10 +26,10 @@ from qp_cli.deploy.locks import FileLock
 from qp_cli.output import emit, note
 from qp_cli.procs import is_alive, spawn_detached, terminate_verified
 from qp_cli.runstate import (
-    L2StatusFile,
+    ExecStatusFile,
     LaunchRecord,
     attempt_in_progress,
-    classify_l2,
+    classify_exec,
     new_launch_key,
     read_json,
     wall_us,
@@ -52,8 +52,8 @@ def web_argv(cfg: PlatformConfig) -> list[str]:
     return [*base, "--port", str(cfg.web.port), "--env", cfg.env, "--execution-group", cfg.execution_group]
 
 
-def l2_argv(cfg: PlatformConfig) -> list[str]:
-    return [sys.executable, "-I", "-m", "qp_cli", "l2", "run", "--config", str(cfg.path)]
+def exec_argv(cfg: PlatformConfig) -> list[str]:
+    return [sys.executable, "-I", "-m", "qp_cli", "exec", "run", "--config", str(cfg.path)]
 
 
 def web_running(cfg: PlatformConfig) -> dict[str, Any] | None:
@@ -104,21 +104,21 @@ def ensure_web(cfg: PlatformConfig, *, required: bool) -> int:
         return exitcodes.OK
 
 
-def request_l2_start(cfg: PlatformConfig, *, wait_s: float, argv: list[str] | None = None) -> int:
-    """Launch L2 detached unless one is alive or an attempt is in flight; record the attempt in launch.json."""
+def request_exec_start(cfg: PlatformConfig, *, wait_s: float, argv: list[str] | None = None) -> int:
+    """Launch qp-exec detached unless one is alive or an attempt is in flight; record the attempt in launch.json."""
     record = LaunchRecord(cfg.run_dir / "launch.json")
     with FileLock.acquire(cfg.run_dir / "launch.lock", timeout_s=30):
-        status = L2StatusFile.load(cfg.status_path)
+        status = ExecStatusFile.load(cfg.status_path)
         if status is not None and status.process_alive():
             view = "RUNNING" if status.ctl_addr else "STARTING"
-            emit({"l2": view, "pid": status.pid, "boot_seq": status.boot_seq, "lifecycle": status.lifecycle_state})
+            emit({"exec": view, "pid": status.pid, "boot_seq": status.boot_seq, "lifecycle": status.lifecycle_state})
             return exitcodes.OK
         latest = record.latest()
         if latest is not None and attempt_in_progress(latest, status):
-            emit({"l2": "LAUNCH_IN_PROGRESS", "launch_key": latest.get("launch_key"), "pid": latest.get("pid")})
+            emit({"exec": "LAUNCH_IN_PROGRESS", "launch_key": latest.get("launch_key"), "pid": latest.get("pid")})
             return exitcodes.OK
         key = new_launch_key()
-        cmd = argv or l2_argv(cfg)
+        cmd = argv or exec_argv(cfg)
         attempt: dict[str, Any] = {
             "launch_key": key,
             "by": "qp-cli",
@@ -127,41 +127,43 @@ def request_l2_start(cfg: PlatformConfig, *, wait_s: float, argv: list[str] | No
             "argv": cmd,
         }
         try:
-            launched = spawn_detached(cmd, log_path=cfg.log_dir / "qp-l2.log", cwd=cfg.home)
+            launched = spawn_detached(cmd, log_path=cfg.log_dir / "qp-exec.log", cwd=cfg.home)
         except OSError as exc:
             attempt.update(result="SPAWN_FAILED", error=type(exc).__name__)
             record.append(attempt)
-            note(f"cannot launch L2: {exc}")
+            note(f"cannot launch qp-exec: {exc}")
             return exitcodes.FAILED
         attempt.update(result="SPAWNED", pid=launched.pid, proc_create_us=launched.create_us)
         record.append(attempt)
     try:
-        return _await_l2(cfg, record, key, launched.proc, launched.pid, wait_s)
+        return _await_exec(cfg, record, key, launched.proc, launched.pid, wait_s)
     finally:
         launched.release()
 
 
-def _await_l2(cfg: PlatformConfig, record: LaunchRecord, key: str, proc: Any, pid: int, wait_s: float) -> int:
+def _await_exec(cfg: PlatformConfig, record: LaunchRecord, key: str, proc: Any, pid: int, wait_s: float) -> int:
     deadline = time.monotonic() + wait_s
     while True:
         rc = proc.poll()
         if rc is not None:
             record.update_latest(key, result="EXITED", exit_code=rc)
             reasons = {
-                exitcodes.LOCK_HELD: "another L2 holds exec.db.lock",
+                exitcodes.LOCK_HELD: "another qp-exec holds exec.db.lock",
                 exitcodes.OUTER_JOB: "started inside an outer Job",
                 exitcodes.BOOT_REFUSED: "boot refused (identity/schema/secrets)",
                 exitcodes.PORT_IN_USE: "qp-ctl port in use",
             }
-            note(f"L2 exited during start-up: {reasons.get(rc, f'exit code {rc}')} (see logs/qp-l2.log)")
-            emit({"l2": "EXITED", "launch_key": key, "exit_code": rc})
+            note(f"qp-exec exited during start-up: {reasons.get(rc, f'exit code {rc}')} (see logs/qp-exec.log)")
+            emit({"exec": "EXITED", "launch_key": key, "exit_code": rc})
             return exitcodes.FAILED
-        status = L2StatusFile.load(cfg.status_path)
+        status = ExecStatusFile.load(cfg.status_path)
         if status is not None and status.pid == pid and status.ctl_addr is not None:
-            emit({"l2": "RUNNING", "launch_key": key, "pid": pid, "boot_seq": status.boot_seq, "ctl": status.ctl_addr})
+            emit(
+                {"exec": "RUNNING", "launch_key": key, "pid": pid, "boot_seq": status.boot_seq, "ctl": status.ctl_addr}
+            )
             return exitcodes.OK
         if time.monotonic() >= deadline:
-            emit({"l2": "LAUNCHED", "launch_key": key, "pid": pid})
+            emit({"exec": "LAUNCHED", "launch_key": key, "pid": pid})
             return exitcodes.OK
         time.sleep(0.2)
 
@@ -175,7 +177,7 @@ def run_up(cfg: PlatformConfig, args: argparse.Namespace) -> int:
     elif args.web_only:
         note("--web-only and --no-web are mutually exclusive")
         return exitcodes.USAGE
-    return request_l2_start(cfg, wait_s=args.wait)
+    return request_exec_start(cfg, wait_s=args.wait)
 
 
 def stop_web(cfg: PlatformConfig) -> bool:
@@ -189,26 +191,26 @@ def stop_web(cfg: PlatformConfig) -> bool:
     return ok
 
 
-async def _shutdown_l2(cfg: PlatformConfig, status: L2StatusFile, *, reason: str, wait_s: float) -> int:
+async def _shutdown_exec(cfg: PlatformConfig, status: ExecStatusFile, *, reason: str, wait_s: float) -> int:
     addr = status.ctl_addr
     if addr is None:
         return exitcodes.UNREACHABLE
     try:
         sess = await CtlSession.connect(addr, env=cfg.env, execution_group=cfg.execution_group)
     except CtlUnavailable:
-        emit({"l2": classify_l2(status, ctl_ok=False)})
-        note("qp-ctl unreachable: L2 was NOT stopped (never kill L2 or delete exec.db.lock; investigate)")
+        emit({"exec": classify_exec(status, ctl_ok=False)})
+        note("qp-ctl unreachable: qp-exec was NOT stopped (never kill qp-exec or delete exec.db.lock; investigate)")
         return exitcodes.UNREACHABLE
     rk = new_request_key()
     try:
         note(f"shutdown: request_key={rk}")
         res = await sess.write("shutdown", ShutdownParams(reason=reason), request_key=rk, timeout_s=30.0)
-        emit({"l2": "SHUTDOWN_ACCEPTED", "request_key": rk, "result": res})
+        emit({"exec": "SHUTDOWN_ACCEPTED", "request_key": rk, "result": res})
         if wait_s > 0:
             closed = await sess.wait_closed(wait_s)
-            final = L2StatusFile.load(cfg.status_path)
+            final = ExecStatusFile.load(cfg.status_path)
             state = final.lifecycle_state if final is not None else None
-            emit({"l2": "STOPPED" if closed and state == "STOPPED_CLEAN" else "DRAINING", "lifecycle": state})
+            emit({"exec": "STOPPED" if closed and state == "STOPPED_CLEAN" else "DRAINING", "lifecycle": state})
         return exitcodes.OK
     except CtlTimeout:
         note(f"no response: outcome UNKNOWN; check `qp admin operation --request-key {rk}`")
@@ -221,27 +223,27 @@ async def _shutdown_l2(cfg: PlatformConfig, status: L2StatusFile, *, reason: str
 
 
 def run_down(cfg: PlatformConfig, args: argparse.Namespace) -> int:
-    status = L2StatusFile.load(cfg.status_path)
+    status = ExecStatusFile.load(cfg.status_path)
     rc = exitcodes.OK
     if status is None or not status.process_alive():
-        emit({"l2": classify_l2(status, ctl_ok=False)})
+        emit({"exec": classify_exec(status, ctl_ok=False)})
     elif status.ctl_addr is None:
-        emit({"l2": "STARTING", "pid": status.pid})
-        note("L2 has not opened qp-ctl yet; retry `qp down` once it is up")
+        emit({"exec": "STARTING", "pid": status.pid})
+        note("qp-exec has not opened qp-ctl yet; retry `qp down` once it is up")
         rc = exitcodes.UNREACHABLE
     else:
-        rc = asyncio.run(_shutdown_l2(cfg, status, reason=args.reason, wait_s=args.wait))
+        rc = asyncio.run(_shutdown_exec(cfg, status, reason=args.reason, wait_s=args.wait))
     if args.web and not stop_web(cfg):
         rc = rc or exitcodes.FAILED
     return rc
 
 
 def add_parsers(sub: Any) -> None:
-    up = sub.add_parser("up", help="ensure qp-web runs and (unless --web-only) start L2 detached")
-    up.add_argument("--web-only", action="store_true", help="only ensure qp-web runs; never start L2")
+    up = sub.add_parser("up", help="ensure qp-web runs and (unless --web-only) start qp-exec detached")
+    up.add_argument("--web-only", action="store_true", help="only ensure qp-web runs; never start qp-exec")
     up.add_argument("--no-web", action="store_true", help="do not touch qp-web")
-    up.add_argument("--wait", type=float, default=15.0, help="seconds to wait for L2's qp-ctl to come up")
-    down = sub.add_parser("down", help="drained L2 shutdown over qp-ctl (qp-web keeps running)")
+    up.add_argument("--wait", type=float, default=15.0, help="seconds to wait for qp-exec's qp-ctl to come up")
+    down = sub.add_parser("down", help="drained qp-exec shutdown over qp-ctl (qp-web keeps running)")
     down.add_argument("--web", action="store_true", help="also stop the qp-web process launched by `qp up`")
-    down.add_argument("--wait", type=float, default=0.0, help="seconds to wait for L2 to finish draining")
+    down.add_argument("--wait", type=float, default=0.0, help="seconds to wait for qp-exec to finish draining")
     down.add_argument("--reason", default="qp down")

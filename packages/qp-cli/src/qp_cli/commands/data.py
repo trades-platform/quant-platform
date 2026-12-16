@@ -1,7 +1,7 @@
 """`qp data run`: the qp-data child process (doc/05 §2.3).
 
 Binds the loopback DataFeed/WindowFeed server, reports `ready{feed_addr, feed_instance, run_id}` and 1 Hz
-health frames on its stdout control channel to the parent L2, seals windows by deadline and sends feed
+health frames on its stdout control channel to the parent qp-exec, seals windows by deadline and sends feed
 heartbeats. Only the `[data]` section of `secrets.toml` is decrypted (TickFlow token). The process exits when
 its parent closes stdin, or on SIGTERM.
 """
@@ -114,7 +114,7 @@ def _watch_stdin_eof(loop: asyncio.AbstractEventLoop, stop: asyncio.Event) -> No
 
 
 def main_run(cfg: PlatformConfig) -> int:
-    # stdout is the control channel to L2: keep a private copy and point fd 1 at stderr (crash log).
+    # stdout is the control channel to qp-exec: keep a private copy and point fd 1 at stderr (crash log).
     sys.stdout.flush()
     ctrl_fd = os.dup(1)
     os.dup2(2, 1)

@@ -1,4 +1,4 @@
-"""Fixtures for L2 runtime assembly tests: real sim broker + journal, scripted L3 child, sim-time driver."""
+"""Fixtures for qp-exec runtime assembly tests: real sim broker + journal, scripted L3 child, sim-time driver."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ from qp_contracts.model.target import (
 )
 from qp_contracts.money import E4, E8
 from qp_contracts.rules import FeeComponent, FeeSchedule, at_us
-from qp_exec.app import AccountSpec, AlertConfig, L2Config, L2Runtime, LaunchSpec, RuntimePorts, TimingConfig
+from qp_exec.app import AccountSpec, AlertConfig, ExecRuntime, ExecRuntimeConfig, LaunchSpec, RuntimePorts, TimingConfig
 from qp_exec.ctl import book_config_body
 from qp_exec.journal import initialize_database, strategies
 from qp_exec.journal.model import ExecDomain, JournalIdentity
@@ -279,8 +279,8 @@ class Stack:
     ex: SimExchange
     port: SimBrokerPort
     proxy: BrokerProxy
-    runtime: L2Runtime
-    config: L2Config
+    runtime: ExecRuntime
+    config: ExecRuntimeConfig
     alerts: list[bytes] = field(default_factory=list)
     _driver: asyncio.Task[None] | None = None
 
@@ -365,7 +365,7 @@ def stack_factory(tmp_path: Path) -> Iterator[StackFactory]:
         script = tmp_path / "child.py"
         script.write_text(CHILD, encoding="utf-8")
         launcher = PyLauncher(script, mode, tmp_path / "acks.txt") if mode is not None else None
-        l2cfg = L2Config(
+        runtime_cfg = ExecRuntimeConfig(
             env="sim",
             execution_group="g1",
             db_path=db,
@@ -393,8 +393,8 @@ def stack_factory(tmp_path: Path) -> Iterator[StackFactory]:
         def transport(url: str, body: bytes, timeout_s: float) -> None:
             alerts.append(body)
 
-        rt = L2Runtime(
-            l2cfg,
+        rt = ExecRuntime(
+            runtime_cfg,
             RuntimePorts(
                 broker_factory=lambda boot: proxy,  # type: ignore[arg-type,return-value]
                 reference=ref_src,
@@ -404,6 +404,6 @@ def stack_factory(tmp_path: Path) -> Iterator[StackFactory]:
             ),
             clock=clk.now_us,
         )
-        return Stack(tmp_path, clk, ex, port, proxy, rt, l2cfg, alerts)
+        return Stack(tmp_path, clk, ex, port, proxy, rt, runtime_cfg, alerts)
 
     yield make

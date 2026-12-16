@@ -1,4 +1,4 @@
-"""L2 runtime assembly end to end: qp-ctl long ops drive a real L3 child over stdio against the sim broker."""
+"""qp-exec runtime assembly end to end: qp-ctl long ops drive a real L3 child over stdio against the sim broker."""
 
 from __future__ import annotations
 
@@ -228,7 +228,7 @@ def test_abnormal_exit_reboots_unclean_with_emergency_pause(stack_factory: Any) 
             assert j.cold_start_report.branch == "UNCLEAN" and j.boot_seq == 2
             kinds = [p.kind for p in pauses.list_active(j.conn) if p.scope.scope_type == "GLOBAL"]
             assert kinds == ["EMERGENCY"]
-            assert second.runtime.l2_state() == "PAUSED"
+            assert second.runtime.exec_state() == "PAUSED"
         finally:
             await second.runtime.close()
 
@@ -236,7 +236,7 @@ def test_abnormal_exit_reboots_unclean_with_emergency_pause(stack_factory: Any) 
     assert st.config.db_path == second.config.db_path
 
 
-def test_second_l2_on_same_db_is_refused_by_the_lifecycle_lock(stack_factory: Any) -> None:
+def test_second_exec_on_same_db_is_refused_by_the_lifecycle_lock(stack_factory: Any) -> None:
     async def body(st: Any) -> None:
         other = stack_factory()
         st.runtime.status.flush()

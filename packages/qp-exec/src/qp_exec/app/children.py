@@ -1,9 +1,9 @@
-"""Child process lifecycle under L2 (doc/03 §8.2, doc/05 §2.3).
+"""Child process lifecycle under qp-exec (doc/03 §8.2, doc/05 §2.3).
 
 Strategy children talk qp-link/1 over their inherited binary stdin/stdout pipes (stderr goes to a crash log).
 Every callback carries the `InstanceKey(boot_seq, strategy_id, generation, run_id)` it was created for; the
 runtime drops callbacks that no longer match the current instance. Nothing here restarts a strategy on its own
-(crash / L2 restart never auto-start); only `qp-data` is restarted with exponential backoff.
+(crash / qp-exec restart never auto-start); only `qp-data` is restarted with exponential backoff.
 """
 
 from __future__ import annotations
@@ -223,7 +223,7 @@ class StrategyChildren:
                 await asyncio.wait_for(asyncio.shield(c.task), timeout=self._grace_s * 2 + 1)
         return c.returncode
 
-    async def terminate_all(self, reason: str = "l2 shutdown") -> None:
+    async def terminate_all(self, reason: str = "exec shutdown") -> None:
         for sid in list(self._children):
             await self.terminate(sid, reason)
 

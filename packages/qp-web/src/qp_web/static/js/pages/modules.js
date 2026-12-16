@@ -25,7 +25,7 @@ export function ModulesPage() {
   const d = ri.data;
   return html`<${Page} title="内部模块">
     ${d?.truncated ? html`<p><${StatusBadge} kind="STALE" text="runtime_info 已截断：卡片不是全集" /></p>` : null}
-    <${Card} title="L2 核心写者" v=${ri} testid="card-modules">
+    <${Card} title="qp-exec 核心写者" v=${ri} testid="card-modules">
       ${d ? html`<div class="qp-module-grid">
         <${Module} title="事件循环" obs=${d.loop.obs} rows=${[['lag ms', d.loop.lag_ms], ['P99', d.loop.lag_p99_ms], ['max', d.loop.lag_max_ms]]} />
         <${Module} title="Journal" obs=${d.journal.obs} rows=${[['synchronous', d.journal.synchronous], ['WAL bytes', d.journal.wal_bytes], ['60s 提交', d.journal.commits_60s], ['P99 us', d.journal.commit_p99_us], ['写错误', d.journal.write_errors], ['收件箱', d.journal.inbox_backlog]]} />
@@ -45,7 +45,7 @@ export function ModulesPage() {
       ${d ? html`<${Module} title="qp-data（自报采样）" obs=${d.data.obs} rows=${[['进程', d.data.proc_state], ['run_id', d.data.run_id], ['DataFeed', d.data.feed_addr]]} />
         <${Grid} rows=${d.data.sources} cols=${[
           { key: 'source_id', label: '源' },
-          { key: 'role', label: '角色', render: (s) => html`<span class="qp-role" data-role=${s.role} data-bad=${s.status !== 'OK' ? 'true' : 'false'}>${s.role}${s.status !== 'OK' ? (s.role === 'SIGNAL' ? ' · 仅影响信号，不冻账户' : ' · 阻塞 L2 定价') : ''}</span>` },
+          { key: 'role', label: '角色', render: (s) => html`<span class="qp-role" data-role=${s.role} data-bad=${s.status !== 'OK' ? 'true' : 'false'}>${s.role}${s.status !== 'OK' ? (s.role === 'SIGNAL' ? ' · 仅影响信号，不冻账户' : ' · 阻塞 qp-exec 定价') : ''}</span>` },
           { key: 'status', label: '状态' }, { key: 'src_gen', label: 'src_gen', num: true }, { key: 'lag_ms', label: '延迟 ms', num: true },
           { key: 'reconnects', label: '重连', num: true }, { key: 'last_error', label: '最近错误' },
         ]} />` : null}
@@ -62,7 +62,7 @@ export function ModulesPage() {
       ]} />
     </${Card}>
     <${Panel} title="qp-web 自身">
-      <${KV} rows=${[['版本', snap.meta?.web?.web_ver], ['web_instance', snap.meta?.web?.web_instance], ['SSE 客户端', `${snap.meta?.web?.sse_clients ?? '—'}/${snap.meta?.web?.sse_clients_max ?? '—'}`], ['缓存条目', snap.meta?.web?.cache_entries], ['L2 重连', snap.meta?.web?.l2_reconnects]]} />
+      <${KV} rows=${[['版本', snap.meta?.web?.web_ver], ['web_instance', snap.meta?.web?.web_instance], ['SSE 客户端', `${snap.meta?.web?.sse_clients ?? '—'}/${snap.meta?.web?.sse_clients_max ?? '—'}`], ['缓存条目', snap.meta?.web?.cache_entries], ['qp-exec 重连', snap.meta?.web?.exec_reconnects]]} />
     </${Panel}>
     ${dlg ? html`<${ConfirmDialog} title="重启 qp-data" blockedWhy=${writeBlock(snap, ri)} onClose=${() => setDlg(false)}
         onConfirm=${async (reason) => { await submitWrite(snap, pageCtx(snap, ri), 'data-restart', 'GLOBAL', { run_id: d.data.run_id, reason }, '重启 qp-data'); setDlg(false); }}>

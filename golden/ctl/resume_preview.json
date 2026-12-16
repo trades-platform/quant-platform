@@ -1,7 +1,7 @@
 {
   "cases": [
     {
-      "evidence_digest": "7ae42f92c7a0f4ff8eb5d342c1cb94cd7ee371f198c2832fdd895c335f5d6b07",
+      "evidence_digest": "1f6d430623480e971130608b8492d363b5fea35534464876a3d8cd6df62469fe",
       "name": "base",
       "view": {
         "accounts": [
@@ -21,8 +21,8 @@
         ],
         "as_of_us": 1760000000000000,
         "complete": true,
-        "evidence_digest": "7ae42f92c7a0f4ff8eb5d342c1cb94cd7ee371f198c2832fdd895c335f5d6b07",
-        "l2_state": "READY",
+        "evidence_digest": "1f6d430623480e971130608b8492d363b5fea35534464876a3d8cd6df62469fe",
+        "exec_state": "READY",
         "last_gate": true,
         "lifecycle_state": "RUNNING",
         "paths": [
@@ -74,7 +74,7 @@
       }
     },
     {
-      "evidence_digest": "7ae42f92c7a0f4ff8eb5d342c1cb94cd7ee371f198c2832fdd895c335f5d6b07",
+      "evidence_digest": "1f6d430623480e971130608b8492d363b5fea35534464876a3d8cd6df62469fe",
       "name": "later_as_of",
       "view": {
         "accounts": [
@@ -94,8 +94,8 @@
         ],
         "as_of_us": 1760000005000000,
         "complete": true,
-        "evidence_digest": "7ae42f92c7a0f4ff8eb5d342c1cb94cd7ee371f198c2832fdd895c335f5d6b07",
-        "l2_state": "READY",
+        "evidence_digest": "1f6d430623480e971130608b8492d363b5fea35534464876a3d8cd6df62469fe",
+        "exec_state": "READY",
         "last_gate": true,
         "lifecycle_state": "RUNNING",
         "paths": [
@@ -147,7 +147,7 @@
       }
     },
     {
-      "evidence_digest": "08ddb98ff1ace913e7c23da1748e98165487abc7bd18cee3ea9c4c3e8b80f4bc",
+      "evidence_digest": "69ace82b433d95afb6b4b116dad5060055949a9884b8918bf81b2326e05dcfe7",
       "name": "hold_moved_to_other_leg",
       "view": {
         "accounts": [
@@ -167,8 +167,8 @@
         ],
         "as_of_us": 1760000000000000,
         "complete": true,
-        "evidence_digest": "08ddb98ff1ace913e7c23da1748e98165487abc7bd18cee3ea9c4c3e8b80f4bc",
-        "l2_state": "READY",
+        "evidence_digest": "69ace82b433d95afb6b4b116dad5060055949a9884b8918bf81b2326e05dcfe7",
+        "exec_state": "READY",
         "last_gate": true,
         "lifecycle_state": "RUNNING",
         "paths": [
@@ -220,7 +220,7 @@
       }
     },
     {
-      "evidence_digest": "3b983bb3153a6da93f97cd9ed491b7831b52ee82aee65e0928d2eb7d014fbbeb",
+      "evidence_digest": "b1f8c6fc3708ed4cfcdc08855ae6598e5cf97276106f5d32ced2a02993287fc1",
       "name": "hold_state_ver_bumped",
       "view": {
         "accounts": [
@@ -240,8 +240,8 @@
         ],
         "as_of_us": 1760000000000000,
         "complete": true,
-        "evidence_digest": "3b983bb3153a6da93f97cd9ed491b7831b52ee82aee65e0928d2eb7d014fbbeb",
-        "l2_state": "READY",
+        "evidence_digest": "b1f8c6fc3708ed4cfcdc08855ae6598e5cf97276106f5d32ced2a02993287fc1",
+        "exec_state": "READY",
         "last_gate": true,
         "lifecycle_state": "RUNNING",
         "paths": [

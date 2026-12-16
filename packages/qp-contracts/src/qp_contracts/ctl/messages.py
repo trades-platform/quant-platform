@@ -11,7 +11,7 @@ from msgspec import Meta
 
 from qp_contracts.ctl.actions import CtlTopic, InstanceCtx
 from qp_contracts.ctl.errors import CtlCode
-from qp_contracts.enums import L2LifecycleState
+from qp_contracts.enums import ExecLifecycleState
 from qp_contracts.ids import Hex16, Int64, NonNegI64, PosI64, RequestKey, ShortStr
 from qp_contracts.model.base import QpStruct
 
@@ -62,9 +62,9 @@ class CtlWelcome(QpStruct, frozen=True, kw_only=True):
     execution_group: ShortStr
     db_id: Hex16
     boot_seq: PosI64
-    l2_boot_id: Hex16
+    exec_boot_id: Hex16
     proto_minor: NonNegI64 = CTL_PROTO_MINOR_ABSENT
-    lifecycle_state: L2LifecycleState
+    lifecycle_state: ExecLifecycleState
     limits: CtlLimits
     server_us: Int64
     capabilities: CapList = ()

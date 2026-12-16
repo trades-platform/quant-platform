@@ -11,7 +11,7 @@ const notify = () => { for (const fn of listeners) fn(ledger.list()); };
 /** Instance context as seen on this page (runtime_info if live, else the BFF-reported connected identity). */
 export function pageCtx(snap, runtimeInfo) {
   const ri = runtimeInfo?.state === 'LIVE' ? runtimeInfo.data : null;
-  const c = snap.meta?.l2?.connected;
+  const c = snap.meta?.exec?.connected;
   if (ri) return { env: ri.env, execution_group: ri.execution_group, db_id: ri.db_id, boot_seq: ri.boot_seq };
   if (c) return { env: c.env, execution_group: c.execution_group, db_id: c.db_id, boot_seq: c.boot_seq };
   return null;

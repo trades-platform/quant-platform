@@ -17,7 +17,7 @@ pytest.importorskip("starlette")
 from webkit import (  # noqa: E402
     DB_ID,
     PORT,
-    FakeL2,
+    FakeExec,
     SseReader,
     asgi,
     gate_result,
@@ -58,7 +58,7 @@ FAST = Timing(
 CTX = {"env": "sim", "execution_group": "g1", "db_id": DB_ID, "boot_seq": "7"}
 
 
-def make_app(fake: FakeL2 | None, **over: Any) -> Any:
+def make_app(fake: FakeExec | None, **over: Any) -> Any:
     expected = Expected(env="sim", execution_group="g1", db_id=DB_ID)
     cfg = WebConfig(port=PORT, expected=expected, ctl_port=None if fake is None else fake.port, timing=FAST, **over)
     return create_app(port=PORT, expected=expected, config=cfg)
@@ -70,7 +70,7 @@ def run(coro: Any) -> Any:
 
 async def live(app: Any) -> None:
     rt = app.state.runtime
-    await until(lambda: rt.l2_state() == "live")
+    await until(lambda: rt.exec_link_state() == "live")
 
 
 def write_body(params: dict[str, Any], scope: str = "GLOBAL", key: str = "web.k1") -> dict[str, Any]:
@@ -82,17 +82,18 @@ def write_body(params: dict[str, Any], scope: str = "GLOBAL", key: str = "web.k1
 
 def test_meta_reports_live_identity_and_negotiated_capabilities() -> None:
     async def body() -> None:
-        fake = FakeL2(capabilities=("scoped_writes", "err_detail"))
+        fake = FakeExec(capabilities=("scoped_writes", "err_detail"))
         await fake.start()
         app = make_app(fake)
         async with running(app):
             await live(app)
             meta = (await asgi(app, "GET", "/api/meta")).json()
-            l2 = meta["l2"]
-            assert l2["state"] == "live" and l2["observed_boot_seq"] == "7"
-            assert l2["connected"]["capabilities"] == ["err_detail", "scoped_writes"]
-            assert l2["connected"]["db_id"] == DB_ID and l2["start"] == {"allowed": False, "reason": "L2_LIVE"}
-            assert isinstance(l2["l2_fresh_us"], str)
+            meta_exec = meta["exec"]
+            assert meta_exec["state"] == "live" and meta_exec["observed_boot_seq"] == "7"
+            assert meta_exec["connected"]["capabilities"] == ["err_detail", "scoped_writes"]
+            assert meta_exec["connected"]["db_id"] == DB_ID
+            assert meta_exec["start"] == {"allowed": False, "reason": "EXEC_LIVE"}
+            assert isinstance(meta_exec["exec_fresh_us"], str)
             clients = {r.ctx for r in fake.requests if r.action == "watch"}
             assert clients == {None}
         await fake.stop()
@@ -102,14 +103,14 @@ def test_meta_reports_live_identity_and_negotiated_capabilities() -> None:
 
 def test_link_is_not_live_until_the_watch_is_answered() -> None:
     async def body() -> None:
-        fake = FakeL2(watch_gate=asyncio.Event())
+        fake = FakeExec(watch_gate=asyncio.Event())
         await fake.start()
         app = make_app(fake)
         rt = app.state.runtime
         async with running(app):
             await until(lambda: any(r.action == "watch" for r in fake.requests))
             await asyncio.sleep(0.2)
-            assert not rt.link.connected and rt.l2_state() != "live"
+            assert not rt.link.connected and rt.exec_link_state() != "live"
             assert fake.watch_gate is not None
             fake.watch_gate.set()
             await live(app)
@@ -121,7 +122,7 @@ def test_link_is_not_live_until_the_watch_is_answered() -> None:
 
 def test_unresponsive_then_stale_when_pings_stop() -> None:
     async def body() -> None:
-        fake = FakeL2()
+        fake = FakeExec()
         await fake.start()
         app = make_app(fake)
         rt = app.state.runtime
@@ -129,7 +130,7 @@ def test_unresponsive_then_stale_when_pings_stop() -> None:
             await live(app)
             await sse.wait_for(lambda e, d: e == "fresh")
             fake.answer_pings = False
-            await until(lambda: rt.l2_state() == "unresponsive", timeout=3)
+            await until(lambda: rt.exec_link_state() == "unresponsive", timeout=3)
             await sse.wait_for(lambda e, d: e == "link" and d["state"] == "unresponsive")
             await sse.wait_for(lambda e, d: e == "stale" and d.get("all") is True)
             r = await asgi(app, "GET", "/api/views/account_gates")
@@ -143,7 +144,7 @@ def test_unresponsive_then_stale_when_pings_stop() -> None:
 
 def test_identity_disagreement_between_connections_is_rejected() -> None:
     async def body() -> None:
-        fake = FakeL2()
+        fake = FakeExec()
         await fake.start()
         app = make_app(fake)
         rt = app.state.runtime
@@ -162,7 +163,7 @@ def test_identity_disagreement_between_connections_is_rejected() -> None:
         fake.identity = flipping  # type: ignore[method-assign]
         async with running(app):
             await asyncio.sleep(0.4)
-            assert rt.l2_state() != "live" and not rt.link.connected
+            assert rt.exec_link_state() != "live" and not rt.link.connected
         await fake.stop()
 
     run(body())
@@ -173,7 +174,7 @@ def test_identity_disagreement_between_connections_is_rejected() -> None:
 
 def test_view_read_through_etag_and_304() -> None:
     async def body() -> None:
-        fake = FakeL2()
+        fake = FakeExec()
         await fake.start()
         app = make_app(fake)
         async with running(app):
@@ -188,10 +189,10 @@ def test_view_read_through_etag_and_304() -> None:
             r2 = await asgi(app, "GET", "/api/views/account_gates", headers=[("if-none-match", etag or "")])
             assert r2.status == 304 and r2.body == b"" and r2.header("qp-view-ver") == "1"
             await fake.stop()
-            await until(lambda: app.state.runtime.l2_state() != "live")
+            await until(lambda: app.state.runtime.exec_link_state() != "live")
             r3 = await asgi(app, "GET", "/api/views/account_gates", headers=[("if-none-match", etag or "")])
             assert r3.status == 200 and r3.header("etag") != etag
-            assert r3.json()["meta"]["stale"] is True and r3.json()["meta"]["stale_reason"] == "L2_LINK"
+            assert r3.json()["meta"]["stale"] is True and r3.json()["meta"]["stale_reason"] == "EXEC_LINK"
 
     run(body())
 
@@ -215,11 +216,11 @@ def test_non_canonical_view_keys_rejected(path: str, status: int, code: str) -> 
     run(body())
 
 
-def test_view_without_l2_is_unavailable_and_fresh_header_is_restricted() -> None:
+def test_view_without_exec_is_unavailable_and_fresh_header_is_restricted() -> None:
     async def body() -> None:
         app = make_app(None)
         r = await asgi(app, "GET", "/api/views/account_gates")
-        assert (r.status, r.json()["code"]) == (503, "E_L2_UNAVAILABLE")
+        assert (r.status, r.json()["code"]) == (503, "E_EXEC_UNAVAILABLE")
         bad = await asgi(app, "GET", "/api/views/account_gates", headers=[("qp-read", "fresh")])
         assert (bad.status, bad.json()["code"]) == (400, "E_BAD_REQUEST")
 
@@ -231,7 +232,7 @@ def test_view_without_l2_is_unavailable_and_fresh_header_is_restricted() -> None
 
 def test_sse_hello_subscription_and_upd_after_invalidation() -> None:
     async def body() -> None:
-        fake = FakeL2()
+        fake = FakeExec()
         await fake.start()
         app = make_app(fake)
         async with running(app), SseReader(app) as sse:
@@ -284,7 +285,7 @@ def test_sse_capacity_and_named_ping() -> None:
             assert fifth.status == 200 and fifth.first("capacity")["max_clients"] == "4"
             await asyncio.wait_for(fifth.task, 2)  # type: ignore[arg-type]
         _, ping = await readers[0].wait_for(lambda e, d: e == "ping", timeout=2)
-        assert isinstance(ping["web_now_us"], str) and ping["l2_fresh_us"] is None
+        assert isinstance(ping["web_now_us"], str) and ping["exec_fresh_us"] is None
         for r in readers:
             await r.__aexit__()
         async with SseReader(app) as again:
@@ -315,7 +316,7 @@ ROUTES = [
 @pytest.mark.parametrize("route", ROUTES)
 def test_every_write_route_needs_scoped_writes_and_never_forwards_without_it(route: str) -> None:
     async def body() -> None:
-        fake = FakeL2(capabilities=("err_detail",))
+        fake = FakeExec(capabilities=("err_detail",))
         await fake.start()
         app = make_app(fake)
         async with running(app):
@@ -393,7 +394,7 @@ SAMPLES: dict[str, tuple[str, dict[str, Any]]] = {
 
 def test_pause_cancel_open_needs_its_own_capability() -> None:
     async def body() -> None:
-        fake = FakeL2(capabilities=("scoped_writes",))
+        fake = FakeExec(capabilities=("scoped_writes",))
         await fake.start()
         app = make_app(fake)
         async with running(app):
@@ -413,7 +414,7 @@ def test_pause_cancel_open_needs_its_own_capability() -> None:
 
 def test_resume_manual_injects_require_kind_and_rejects_browser_kind() -> None:
     async def body() -> None:
-        fake = FakeL2()
+        fake = FakeExec()
         fake.handlers["resume"] = lambda req: PauseResult(pause_id="p-1", pause_ver=3, audit_id=5)
         await fake.start()
         app = make_app(fake)
@@ -448,7 +449,7 @@ def test_write_validation_is_local_and_never_forwarded(
     route: str, body_over: dict[str, Any], code: str, field: str
 ) -> None:
     async def body() -> None:
-        fake = FakeL2()
+        fake = FakeExec()
         await fake.start()
         app = make_app(fake)
         async with running(app):
@@ -466,9 +467,9 @@ def test_write_validation_is_local_and_never_forwarded(
     run(body())
 
 
-def test_l2_error_detail_and_delivery_unknown() -> None:
+def test_exec_error_detail_and_delivery_unknown() -> None:
     async def body() -> None:
-        fake = FakeL2()
+        fake = FakeExec()
         fake.handlers["strat_start"] = lambda req: (CtlCode.E_BUSY, CtlErrDetail(operation_id="op-7"))
         await fake.start()
         app = make_app(fake)
@@ -477,7 +478,7 @@ def test_l2_error_detail_and_delivery_unknown() -> None:
             r = await asgi(app, "POST", "/api/actions/strat-start", body=write_body(*reversed(SAMPLES["strat-start"])))
             assert r.status == 409
             assert r.json() == {
-                "origin": "l2",
+                "origin": "exec",
                 "status": "ERR",
                 "code": "E_BUSY",
                 "field": None,
@@ -517,7 +518,7 @@ def test_write_routes_cover_exactly_the_web_allowed_writes() -> None:
 
 def test_resume_preview_fresh_read_bypasses_cache_and_checks_digest() -> None:
     async def body() -> None:
-        fake = FakeL2()
+        fake = FakeExec()
         await fake.start()
         app = make_app(fake)
         async with running(app):
@@ -554,7 +555,7 @@ def test_resume_preview_fresh_read_bypasses_cache_and_checks_digest() -> None:
 
 def test_resume_preview_and_receipt_capability_gates() -> None:
     async def body() -> None:
-        fake = FakeL2(capabilities=("scoped_writes",))
+        fake = FakeExec(capabilities=("scoped_writes",))
         await fake.start()
         app = make_app(fake)
         async with running(app):
@@ -597,7 +598,7 @@ def _committed(key: str, digest: str, same_boot: bool = True) -> AuditReceiptVie
 @pytest.mark.parametrize("variant", ["COMMITTED", "KEY_REUSED", "PRIOR_BOOT", "NOT_FOUND"])
 def test_audit_receipt_recovery_outcomes(variant: str) -> None:
     async def body() -> None:
-        fake = FakeL2()
+        fake = FakeExec()
         _, d = ctl_params_digest("pause", "GLOBAL", PauseParams(reason="manual"))
         if variant == "COMMITTED":
             fake.handlers["audit_receipt"] = lambda req: _committed("web.k1", d)
@@ -641,7 +642,7 @@ def _status(tmp: Path, **over: Any) -> None:
         **over,
     }
     (tmp / "run").mkdir(parents=True, exist_ok=True)
-    (tmp / "run" / "l2.status.json").write_text(json.dumps(payload))
+    (tmp / "run" / "exec.status.json").write_text(json.dumps(payload))
 
 
 def test_offline_stopped_clean_and_platform_start(tmp_path: Path) -> None:
@@ -652,7 +653,7 @@ def test_offline_stopped_clean_and_platform_start(tmp_path: Path) -> None:
         rt = app.state.runtime
         async with running(app):
             await until(lambda: rt.link.attempted)
-            meta = (await asgi(app, "GET", "/api/meta")).json()["l2"]
+            meta = (await asgi(app, "GET", "/api/meta")).json()["exec"]
             assert meta["state"] == "stopped_clean" and meta["observed_boot_seq"] == "8"
             assert meta["start"] == {"allowed": True, "reason": None}
             assert meta["last_known"]["process_alive"] is False and meta["last_known"]["boot_seq"] == "8"
@@ -696,7 +697,7 @@ def test_offline_resolution_variants(
         rt = app.state.runtime
         async with running(app):
             await until(lambda: rt.link.attempted)
-            meta = (await asgi(app, "GET", "/api/meta")).json()["l2"]
+            meta = (await asgi(app, "GET", "/api/meta")).json()["exec"]
             assert (meta["state"], meta["start"]["reason"]) == (state, reason)
             if reason == "IDENTITY_UNCERTAIN":
                 assert meta["observed_boot_seq"] is None and meta["start"]["allowed"] is False
@@ -719,20 +720,20 @@ def test_lost_when_status_process_is_alive(tmp_path: Path) -> None:
         rt = app.state.runtime
         async with running(app):
             await until(lambda: rt.link.attempted)
-            meta = (await asgi(app, "GET", "/api/meta")).json()["l2"]
-            assert meta["state"] == "lost" and meta["start"] == {"allowed": False, "reason": "L2_LOST"}
+            meta = (await asgi(app, "GET", "/api/meta")).json()["exec"]
+            assert meta["state"] == "lost" and meta["start"] == {"allowed": False, "reason": "EXEC_LOST"}
 
     run(body())
 
 
 def test_observed_boot_seq_takes_latest_matching_db() -> None:
-    from qp_web.offline import Observed, StatusFile, resolve_l2
+    from qp_web.offline import Observed, StatusFile, resolve_exec
 
     obs = Observed(True, True, True, None, None, 7, DB_ID, False)
     st = StatusFile("sim", "g1", DB_ID, 8, None, None, None, "RUNNING", 1, 1)
-    assert resolve_l2(obs, "sim", "g1", None, st)[1] == 8
+    assert resolve_exec(obs, "sim", "g1", None, st)[1] == 8
     other = StatusFile("sim", "g1", "ef" * 16, 9, None, None, None, "RUNNING", 1, 1)
-    assert resolve_l2(obs, "sim", "g1", None, other)[1] == 7
+    assert resolve_exec(obs, "sim", "g1", None, other)[1] == 7
 
 
 # ---------------------------------------------------------------- deploy jobs (persisted on disk)
@@ -942,7 +943,7 @@ def test_tagged_union_algo_params_take_decimal_strings_and_reject_json_numbers()
     assert err.value.path == "$.book_config.exec_default.params.duration_ms"
 
     async def body() -> None:
-        fake = FakeL2()
+        fake = FakeExec()
         await fake.start()
         app = make_app(fake)
         async with running(app):
@@ -953,7 +954,7 @@ def test_tagged_union_algo_params_take_decimal_strings_and_reject_json_numbers()
                 "/api/actions/strat-deploy",
                 body=write_body(_deploy_with_twap("60000"), "STRATEGY:alpha_1"),
             )
-            assert good.json().get("origin") == "l2", good.json()
+            assert good.json().get("origin") == "exec", good.json()
             bad = await asgi(
                 app, "POST", "/api/actions/strat-deploy", body=write_body(_deploy_with_twap(60000), "STRATEGY:alpha_1")
             )
@@ -962,7 +963,7 @@ def test_tagged_union_algo_params_take_decimal_strings_and_reject_json_numbers()
                 k: v for k, v in _deploy_with_twap("60000").items() if k not in ("note", "expected_latest_generation")
             }
             v_ok = await asgi(app, "POST", "/api/validate/strategy-spec", body=spec)
-            assert v_ok.json().get("origin") == "l2", v_ok.json()
+            assert v_ok.json().get("origin") == "exec", v_ok.json()
             spec_bad = {k: v for k, v in _deploy_with_twap(60000).items() if k != "note"}
             v_bad = await asgi(app, "POST", "/api/validate/strategy-spec", body=spec_bad)
             assert (v_bad.status, v_bad.json()["code"]) == (400, "E_INVALID_PARAMS")
@@ -980,7 +981,7 @@ def _barriers(req: Any) -> Any:
     return BarriersView(barriers=(), watermarks=(), replay_marks=())
 
 
-def _reads(fake: FakeL2, action: str) -> int:
+def _reads(fake: FakeExec, action: str) -> int:
     return sum(1 for r in fake.requests if r.action == action)
 
 
@@ -992,7 +993,7 @@ async def _subscribe(app: Any, sse: SseReader, keys: list[str]) -> None:
 
 def test_subscribed_event_views_are_reread_after_unresponsive_recovers() -> None:
     async def body() -> None:
-        fake = FakeL2(handlers={"barriers": _barriers})
+        fake = FakeExec(handlers={"barriers": _barriers})
         await fake.start()
         app = make_app(fake)
         rt = app.state.runtime
@@ -1002,7 +1003,7 @@ def test_subscribed_event_views_are_reread_after_unresponsive_recovers() -> None
             await until(lambda: "barriers" in rt.cache.entries and rt.cache.entries["barriers"].ver is not None)
             before = _reads(fake, "barriers")
             fake.answer_pings = False
-            await until(lambda: rt.l2_state() == "unresponsive", timeout=3)
+            await until(lambda: rt.exec_link_state() == "unresponsive", timeout=3)
             entry = rt.cache.entries["barriers"]
             await until(lambda: entry.stale and entry.dirty)
             fake.answer_pings = True
@@ -1018,7 +1019,7 @@ def test_unsubscribed_timer_view_expires_after_timer_s() -> None:
     from qp_contracts.ctl.actions import DataSubscribersPage
 
     async def body() -> None:
-        fake = FakeL2(handlers={"data_subscribers": lambda req: DataSubscribersPage(items=())})
+        fake = FakeExec(handlers={"data_subscribers": lambda req: DataSubscribersPage(items=())})
         await fake.start()
         app = make_app(fake)
         rt = app.state.runtime
@@ -1042,13 +1043,13 @@ def test_unsubscribed_timer_view_expires_after_timer_s() -> None:
 
 def test_watch_error_keeps_link_down_and_retries() -> None:
     async def body() -> None:
-        fake = FakeL2(handlers={"watch": lambda req: (CtlCode.E_INTERNAL, None)})
+        fake = FakeExec(handlers={"watch": lambda req: (CtlCode.E_INTERNAL, None)})
         await fake.start()
         app = make_app(fake)
         rt = app.state.runtime
         async with running(app):
             await until(lambda: _reads(fake, "watch") >= 2, timeout=3)
-            assert rt.l2_state() != "live"
+            assert rt.exec_link_state() != "live"
             assert rt.link.read is None
         await fake.stop()
 
@@ -1057,7 +1058,7 @@ def test_watch_error_keeps_link_down_and_retries() -> None:
 
 def test_boot_seq_mismatch_drops_link_and_topic_gap_bumps_cache_epoch() -> None:
     async def body() -> None:
-        fake = FakeL2(topic_vers={"gate_changed": 4})
+        fake = FakeExec(topic_vers={"gate_changed": 4})
         await fake.start()
         app = make_app(fake)
         rt = app.state.runtime
@@ -1071,7 +1072,7 @@ def test_boot_seq_mismatch_drops_link_and_topic_gap_bumps_cache_epoch() -> None:
             await sse.wait_for(lambda e, d: e == "hello" and d["cache_epoch"] == str(e0 + 1))
             await fake.emit("gate_changed", ("acc_a",), boot_seq=99)
             await sse.wait_for(lambda e, d: e == "link" and d["state"] != "live")
-            await until(lambda: _reads(fake, "watch") == 2 and rt.l2_state() == "live", timeout=3)
+            await until(lambda: _reads(fake, "watch") == 2 and rt.exec_link_state() == "live", timeout=3)
             assert rt.cache.epoch == e0 + 2
         await fake.stop()
 
@@ -1098,18 +1099,18 @@ SECURITY = {"content-security-policy", "x-content-type-options", "referrer-polic
 LONG_AUDIT = "/api/views/audit_tail?scope=STRATEGY%3A" + "s" * 56
 
 
-def test_undecodable_l2_results_are_502_with_security_headers() -> None:
+def test_undecodable_exec_results_are_502_with_security_headers() -> None:
     async def body() -> None:
-        fake = FakeL2(handlers={"resume_preview": lambda req: OkResult(), "audit_receipt": lambda req: OkResult()})
+        fake = FakeExec(handlers={"resume_preview": lambda req: OkResult(), "audit_receipt": lambda req: OkResult()})
         await fake.start()
         app = make_app(fake)
         async with running(app):
             await live(app)
             chk = await asgi(app, "POST", "/api/actions/resume-preview", body={"pause_id": "p-1", "pause_ver": "2"})
-            assert (chk.status, chk.json()["code"]) == (502, "E_L2_BAD_RESULT")
+            assert (chk.status, chk.json()["code"]) == (502, "E_EXEC_BAD_RESULT")
             assert SECURITY <= {k for k, _ in chk.headers}
             rec = await asgi(app, "GET", "/api/receipts/web.k1")
-            assert (rec.status, rec.json()["code"]) == (502, "E_L2_BAD_RESULT")
+            assert (rec.status, rec.json()["code"]) == (502, "E_EXEC_BAD_RESULT")
         await fake.stop()
 
     run(body())
@@ -1132,7 +1133,7 @@ def test_unhandled_exception_still_carries_security_headers() -> None:
 def test_view_reads_need_their_capability_and_are_not_forwarded() -> None:
     async def body() -> None:
         caps = tuple(c for c in CTL_CAPABILITIES if c not in ("long_scope", "resume_preview"))
-        fake = FakeL2(capabilities=caps)
+        fake = FakeExec(capabilities=caps)
         await fake.start()
         app = make_app(fake)
         async with running(app):
@@ -1146,7 +1147,7 @@ def test_view_reads_need_their_capability_and_are_not_forwarded() -> None:
                 assert (r.status, r.json()["code"], r.json()["capability"]) == (503, "E_CAPABILITY", cap), path
             assert _reads(fake, "audit_tail") == 0 and _reads(fake, "resume_preview") == 0
         await fake.stop()
-        full = FakeL2(handlers={"audit_tail": lambda req: AuditTailPage(items=())})
+        full = FakeExec(handlers={"audit_tail": lambda req: AuditTailPage(items=())})
         await full.start()
         app = make_app(full)
         async with running(app):
@@ -1165,7 +1166,7 @@ def test_offline_preview_check_is_unavailable_not_capability() -> None:
         app = make_app(None)
         async with running(app):
             r = await asgi(app, "POST", "/api/actions/resume-preview", body={"pause_id": "p-1", "pause_ver": "2"})
-            assert (r.status, r.json()["code"]) == (503, "E_L2_UNAVAILABLE")
+            assert (r.status, r.json()["code"]) == (503, "E_EXEC_UNAVAILABLE")
 
     run(body())
 
@@ -1173,7 +1174,7 @@ def test_offline_preview_check_is_unavailable_not_capability() -> None:
 def test_preview_with_wrong_producer_digest_is_never_accepted() -> None:
     async def body() -> None:
         bad = msgspec.structs.replace(preview(), evidence_digest="1" * 64)
-        fake = FakeL2(handlers={"resume_preview": lambda req: bad})
+        fake = FakeExec(handlers={"resume_preview": lambda req: bad})
         await fake.start()
         app = make_app(fake)
         async with running(app):

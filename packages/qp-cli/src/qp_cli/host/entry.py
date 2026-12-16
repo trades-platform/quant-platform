@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     import faulthandler
     import logging
 
-    parser = argparse.ArgumentParser(prog="qp strat host", description="L3 strategy host (spawned by qp-l2)")
+    parser = argparse.ArgumentParser(prog="qp strat host", description="L3 strategy host (spawned by qp-exec)")
     parser.add_argument("--log-file", type=Path, default=None, help="host log (stdout is redirected here)")
     parser.add_argument("--files-root", type=Path, default=None, help="read-only data directory for ctx.files")
     parser.add_argument("--log-level", default="INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR"))

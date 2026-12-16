@@ -27,7 +27,7 @@ from qp_cli.host.loader import load_entry_point
 from qp_cli.host.transport import LinkTransport
 from qp_cli.host.triggers import Counters, ScheduleBook, Slot
 from qp_contracts.canonical import sha256_hex
-from qp_contracts.enums import ControlOp, HostState, L2State
+from qp_contracts.enums import ControlOp, ExecState, HostState
 from qp_contracts.link.connection import (
     ConnectionClosed,
     Established,
@@ -77,7 +77,7 @@ class SystemClock:
 
 
 class SyncedClock:
-    """Strategy clock re-based on L2's `server_us` (L2 is the time authority; a sim L2 runs a SimClock).
+    """Strategy clock re-based on qp-exec's `server_us` (qp-exec is the time authority; a sim qp-exec runs a SimClock).
 
     Before the first sync it reads the base clock but records nothing, so a sync to an earlier (historical
     sim) time is honoured. After that it never goes backwards: a re-sync that would move time back only
@@ -320,8 +320,8 @@ class StrategyHost:
         self._closed_code: LinkCode | None = None
         self._failure: str | None = None
         self.state = HostState.WARMING
-        self.l2_state: L2State | None = None
-        self.l2_paused = False
+        self.exec_state: ExecState | None = None
+        self.exec_paused = False
         self.loop_lag_ms = 0
         self._closed_evt = asyncio.Event()
         self._sync_evt = asyncio.Event()
@@ -438,14 +438,14 @@ class StrategyHost:
             elif isinstance(ev, Established):
                 self._welcome = ev.welcome
                 self.last_target_id = ev.welcome.book.last_target_id
-                self.l2_state = ev.welcome.l2_state
+                self.exec_state = ev.welcome.exec_state
                 self._spawn(self._start())
             elif isinstance(ev, MessageReceived):
                 self._on_message(ev.payload)
             elif isinstance(ev, HeartbeatDue):
                 self._send_heartbeat()
             elif isinstance(ev, Rejected):
-                self._failure = f"rejected by L2: {ev.reject.code.value}"
+                self._failure = f"rejected by qp-exec: {ev.reject.code.value}"
             elif isinstance(ev, PeerBye):
                 self._closed_code = ev.bye.code
             elif isinstance(ev, ConnectionClosed):
@@ -496,7 +496,7 @@ class StrategyHost:
         elif isinstance(payload, BookView):
             self.book_view = payload
         elif isinstance(payload, ServerHeartbeat):
-            self.l2_state = payload.l2_state
+            self.exec_state = payload.exec_state
             if self._synced is not None:
                 self._synced.sync(payload.server_us)
                 self._sync_evt.set()
@@ -507,9 +507,9 @@ class StrategyHost:
 
     def _on_control(self, ctl: Control) -> None:
         if ctl.op == ControlOp.PAUSE:
-            self.l2_paused = True
+            self.exec_paused = True
         elif ctl.op == ControlOp.RESUME:
-            self.l2_paused = False
+            self.exec_paused = False
         elif ctl.op == ControlOp.TERMINATE:
             self._spawn(self.request_stop(f"terminate: {ctl.reason}"))
 
@@ -546,14 +546,17 @@ class StrategyHost:
         return True
 
     async def _await_clock_sync(self) -> None:
-        """Strategy time comes from L2: wait (bounded) for the first `ServerHeartbeat.server_us` before on_start."""
+        """Strategy time comes from qp-exec.
+
+        Wait (bounded) for the first `ServerHeartbeat.server_us` before on_start.
+        """
         if self._synced is None or self._synced.synced:
             return
         interval_ms = self._welcome.hb_interval_ms if self._welcome is not None else 1000
         try:
             await asyncio.wait_for(self._sync_evt.wait(), timeout=interval_ms * 3 / 1000)
         except TimeoutError:
-            _LOG.warning("no L2 heartbeat within %d ms; strategy clock not yet synced to L2", interval_ms * 3)
+            _LOG.warning("no qp-exec heartbeat within %d ms; strategy clock not yet synced to qp-exec", interval_ms * 3)
 
     async def _start(self) -> None:
         init = self.init

@@ -59,7 +59,7 @@ export function StratActionDialog({ kind, cat, ses, ri, onClose }) {
       ack=${kind === 'start' ? '我已了解：今日已过的定点触发不会补发' : kind === 'restart' ? 'VERIFY 未收敛则以 FAILED(NOT_CLEARED) 结束，不派生' : null}
       onClose=${onClose}
       onConfirm=${async () => { await submitWrite(snap, pageCtx(snap, ri), route, `STRATEGY:${cat.strategy_id}`, params, title); onClose(); }}>
-    <${KV} rows=${[['代次', gen], ['expected_desired_ver', cat.desired_ver], ['run_id', params.run_id ?? '—'], ['boot', snap.meta?.l2?.connected?.boot_seq]]} />
+    <${KV} rows=${[['代次', gen], ['expected_desired_ver', cat.desired_ver], ['run_id', params.run_id ?? '—'], ['boot', snap.meta?.exec?.connected?.boot_seq]]} />
     ${kind === 'stop' ? html`<p>FENCE → CANCEL → VERIFY；只撤本策略挂单，同账户其他策略不受影响。</p>` : null}
     ${kind === 'start' && plan.length > 0 ? html`<p>定点：${plan.map((s) => html`<code>${s.at}</code> `)}（今日已过的不补）</p>` : null}
   </${ConfirmDialog}>`;
@@ -70,7 +70,7 @@ function LastRun({ catalog, ri, rq }) {
   const [rows, setRows] = useState(null);
   const [stopReq, setStopReq] = useState({ stop: false });
   const [confirm, setConfirm] = useState(false);
-  const boot = ri.data?.boot_seq ?? snap.meta?.l2?.connected?.boot_seq ?? null;
+  const boot = ri.data?.boot_seq ?? snap.meta?.exec?.connected?.boot_seq ?? null;
   const { candidates, excluded } = lastRunCandidates(catalog.data?.items ?? [], boot);
   if (candidates.length === 0 && excluded.length === 0) return null;
   const hardPauses = (rq.data?.pauses ?? []).filter((p) => p.state === 'ACTIVE' && p.kind !== 'MANUAL');

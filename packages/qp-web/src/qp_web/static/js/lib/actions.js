@@ -11,13 +11,13 @@ export function newRequestKey(rand = () => globalThis.crypto.randomUUID()) {
 }
 
 /**
- * EXECUTED: origin l2 + status OK. REJECTED: never forwarded, or a typed L2 rejection. UNKNOWN: everything else
+ * EXECUTED: origin exec + status OK. REJECTED: never forwarded, or a typed qp-exec rejection. UNKNOWN: everything else
  * (no answer, 502 E_DELIVERY_UNKNOWN, E_INTERNAL, unparseable 5xx) — the write may have taken effect.
  */
 export function classify(httpStatus, body) {
-  if (body && body.origin === 'l2' && body.status === 'OK' && httpStatus === 200) return 'EXECUTED';
+  if (body && body.origin === 'exec' && body.status === 'OK' && httpStatus === 200) return 'EXECUTED';
   if (body && body.origin === 'web' && body.forwarded === false) return 'REJECTED';
-  if (body && body.origin === 'l2' && body.status === 'ERR' && TYPED_REJECTIONS.has(body.code)) return 'REJECTED';
+  if (body && body.origin === 'exec' && body.status === 'ERR' && TYPED_REJECTIONS.has(body.code)) return 'REJECTED';
   return 'UNKNOWN';
 }
 
@@ -26,16 +26,16 @@ export const ERROR_TEXT = Object.freeze({
   E_CONFLICT: '对象已被修改（版本不符），未做任何修改。',
   E_BUSY: '该策略已有进行中的长动作。',
   E_STOPPING: '平台停机中，拒绝写入。',
-  E_RATE: 'L2 繁忙，本次未执行；不会自动重试。',
-  E_BACKPRESSURE: 'L2 繁忙，本次未执行；不会自动重试。',
+  E_RATE: 'qp-exec 繁忙，本次未执行；不会自动重试。',
+  E_BACKPRESSURE: 'qp-exec 繁忙，本次未执行；不会自动重试。',
   E_INVALID_PARAMS: '参数无效。',
   E_SCOPE: '范围不符。',
   E_NOT_FOUND: '对象不存在。',
-  E_UNSUPPORTED: 'L2 不支持此操作。',
-  E_CAPABILITY: '此 L2 未声明所需能力，请改用主机 CLI。',
-  E_L2_UNAVAILABLE: 'L2 不可达，未发送。',
+  E_UNSUPPORTED: 'qp-exec 不支持此操作。',
+  E_CAPABILITY: '此 qp-exec 未声明所需能力，请改用主机 CLI。',
+  E_EXEC_UNAVAILABLE: 'qp-exec 不可达，未发送。',
   E_DELIVERY_UNKNOWN: '请求可能已送达、可能已生效：结果未知。不要用同一操作重发，请查询回执。',
-  E_INTERNAL: 'L2 内部错误：结果未知，请查询回执。',
+  E_INTERNAL: 'qp-exec 内部错误：结果未知，请查询回执。',
 });
 
 export function errorText(code) {
@@ -112,10 +112,10 @@ export function receiptOutcome(status, body) {
   }
   const code = body?.code ?? null;
   if (status === 501 || code === 'E_CAPABILITY') {
-    return { state: 'UNKNOWN', note: '此 L2 不支持回执查询：结果仍未知，请用主机 CLI 查询（qp admin operation）', done: true };
+    return { state: 'UNKNOWN', note: '此 qp-exec 不支持回执查询：结果仍未知，请用主机 CLI 查询（qp admin operation）', done: true };
   }
   if (status === 503 || status === 0) {
-    return { state: 'UNKNOWN', note: `回执查询失败（${code ?? 'qp-web 不可达'}）：L2 或控制台不可达，结果仍未知`, done: false };
+    return { state: 'UNKNOWN', note: `回执查询失败（${code ?? 'qp-web 不可达'}）：qp-exec 或控制台不可达，结果仍未知`, done: false };
   }
   const what = code === null ? String(status) : `${status} ${code}`;
   return { state: 'UNKNOWN', note: `回执查询失败（${what}）：结果仍未知`, done: status === 400 };

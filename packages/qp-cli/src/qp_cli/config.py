@@ -13,8 +13,8 @@ file are refused. Relative paths are resolved against `[platform].home` (itself 
     db = "data/exec.db"
     broker_id = "sim"; gateway_id = "gw1"; identity = "qpx-g1"; monitor_identity = "qpm-g1"
     ctl_port = 0
-    broker_factory = "pkg.module:function"     # live only: (L2PlatformConfig, SecretResolver, boot_seq) -> BrokerPort
-    reference_factory = "pkg.module:function"  # live only: (L2PlatformConfig, SecretResolver) -> MarketDataSource
+    broker_factory = "pkg.module:function"     # live only: (PlatformConfig, SecretResolver, boot_seq) -> BrokerPort
+    reference_factory = "pkg.module:function"  # live only: (PlatformConfig, SecretResolver) -> MarketDataSource
     [[exec.accounts]]
     account_id = "a1"; account_type = "STOCK"; entity_id = "E1"; capital_cap_e4 = 5000000000
     [exec.fees]
@@ -32,7 +32,7 @@ file are refused. Relative paths are resolved against `[platform].home` (itself 
     up_limit_e4 = 110000; down_limit_e4 = 90000; lot = 100
 
     [data]
-    enabled = false              # spawn qp-data as an L2 child
+    enabled = false              # spawn qp-data as a qp-exec child
     source = "none"              # "none" | "tickflow"
     calendar = ["20260401"]
     symbols = ["600519.SH"]
@@ -226,7 +226,7 @@ class PlatformConfig:
 
     @property
     def status_path(self) -> Path:
-        return self.run_dir / "l2.status.json"
+        return self.run_dir / "exec.status.json"
 
     @property
     def secrets_path(self) -> Path:

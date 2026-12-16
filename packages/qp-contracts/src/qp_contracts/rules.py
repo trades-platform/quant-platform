@@ -477,7 +477,7 @@ def check_target_structure(
     max_legs: int = 2000,
     milestone: Literal["M1", "M2"] = "M1",
 ) -> RuleError | None:
-    """Structural pre-check shared by L3 host and L2 intake (config-independent)."""
+    """Structural pre-check shared by L3 host and qp-exec intake (config-independent)."""
     if milestone == "M1" and target.mode == "DELTA":
         return RuleError(code="E_UNSUPPORTED", field="DELTA", detail="DELTA targets disabled in M1")
     if len(target.legs) > max_legs:

@@ -1,10 +1,10 @@
 """Peer run-state files under `<qp_home>/run/` (doc/06 §1.1-1.2).
 
-- `l2.status.json` — written only by L2 (display-only "last known" state; never a cold-start input).
+- `exec.status.json` — written only by qp-exec (display-only "last known" state; never a cold-start input).
 - `launch.json`    — launch attempts by whoever acts as the launcher (CLI here; qp-web uses the same shape).
 - `web.json`       — the qp-web process launched by `qp up` (pid + creation time + port).
 
-Liveness is always "PID + creation time"; nothing here ever deletes `<exec_db>.lock` or kills L2.
+Liveness is always "PID + creation time"; nothing here ever deletes `<exec_db>.lock` or kills qp-exec.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from typing import Any, Literal
 from qp_cli.procs import is_alive
 
 MAX_ATTEMPTS = 20
-L2View = Literal["LIVE", "UNREACHABLE", "STOPPED_CLEAN", "NOT_RUNNING", "NEVER_STARTED"]
+ExecLiveness = Literal["LIVE", "UNREACHABLE", "STOPPED_CLEAN", "NOT_RUNNING", "NEVER_STARTED"]
 
 
 def wall_us() -> int:
@@ -47,7 +47,7 @@ def write_json_atomic(path: Path, obj: Mapping[str, Any]) -> None:
 
 
 @dataclass(frozen=True, slots=True)
-class L2StatusFile:
+class ExecStatusFile:
     env: str | None
     execution_group: str | None
     db_id: str | None
@@ -60,7 +60,7 @@ class L2StatusFile:
     sampled_us: int
 
     @classmethod
-    def load(cls, path: Path) -> L2StatusFile | None:
+    def load(cls, path: Path) -> ExecStatusFile | None:
         d = read_json(path)
         if d is None:
             return None
@@ -90,7 +90,7 @@ class L2StatusFile:
         return is_alive(self.pid, self.proc_create_us)
 
 
-def classify_l2(status: L2StatusFile | None, *, ctl_ok: bool) -> L2View:
+def classify_exec(status: ExecStatusFile | None, *, ctl_ok: bool) -> ExecLiveness:
     """Offline semantics (doc/06 §1.2): live only via qp-ctl; otherwise last-known from the status file."""
     if ctl_ok:
         return "LIVE"
@@ -133,7 +133,7 @@ class LaunchRecord:
         write_json_atomic(self.path, {"attempts": attempts})
 
 
-def attempt_in_progress(attempt: Mapping[str, Any] | None, status: L2StatusFile | None) -> bool:
+def attempt_in_progress(attempt: Mapping[str, Any] | None, status: ExecStatusFile | None) -> bool:
     """A spawned attempt whose process is alive but which has not yet produced a newer status file."""
     if attempt is None or attempt.get("result") != "SPAWNED":
         return False

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from qp_contracts.enums import AccountType, L2LifecycleState, ObsState, TargetState
+from qp_contracts.enums import AccountType, ExecLifecycleState, ObsState, TargetState
 from qp_contracts.model.common import ExecDomain as WireDomain
 from qp_contracts.model.ctl_views import (
     AccountCapsView,
@@ -32,12 +32,12 @@ from qp_contracts.model.ctl_views import (
     StrategySessionsView,
     StrategySessionView,
 )
-from qp_exec.app.config import L2Config
+from qp_exec.app.config import ExecRuntimeConfig
 from qp_exec.journal import long_ops, orders
 from qp_exec.journal.rows import as_int, as_opt_int, as_str, fetch_all, scalar_int
 
 if TYPE_CHECKING:
-    from qp_exec.app.runtime import L2Runtime
+    from qp_exec.app.runtime import ExecRuntime
 
 MAX_ACTORS = 64
 
@@ -53,7 +53,7 @@ def _size(path: Path) -> int | None:
         return None
 
 
-def _actor_views(rt: L2Runtime) -> tuple[ActorRuntimeView, ...]:
+def _actor_views(rt: ExecRuntime) -> tuple[ActorRuntimeView, ...]:
     conn = rt.journal.conn
     out: list[ActorRuntimeView] = []
     for acct, host in sorted(rt.c.hosts.items())[:MAX_ACTORS]:
@@ -86,7 +86,7 @@ def _actor_views(rt: L2Runtime) -> tuple[ActorRuntimeView, ...]:
     return tuple(out)
 
 
-def _children_views(rt: L2Runtime) -> tuple[ChildProcRuntimeView, ...]:
+def _children_views(rt: ExecRuntime) -> tuple[ChildProcRuntimeView, ...]:
     out: list[ChildProcRuntimeView] = []
     data = rt.c.data
     if data is not None:
@@ -117,7 +117,7 @@ def _children_views(rt: L2Runtime) -> tuple[ChildProcRuntimeView, ...]:
     return tuple(out)
 
 
-def runtime_info(rt: L2Runtime) -> RuntimeInfoView:
+def runtime_info(rt: ExecRuntime) -> RuntimeInfoView:
     cfg, j, c = rt.config, rt.journal, rt.c
     now = rt.clock()
     lc = rt.lifecycle_state()
@@ -135,14 +135,14 @@ def runtime_info(rt: L2Runtime) -> RuntimeInfoView:
         execution_group=cfg.execution_group,
         db_id=j.db_id,
         boot_seq=j.boot_seq,
-        l2_boot_id=rt.l2_boot_id,
-        l2_state=rt.l2_state(),
+        exec_boot_id=rt.exec_boot_id,
+        exec_state=rt.exec_state(),
         exec_domains=(
             WireDomain(broker_id=j.domain.broker_id, gateway_id=j.domain.gateway_id, identity=j.domain.exec_identity),
         ),
         config=RuntimeConfigView(sha256=cfg.config_sha256, loaded_us=rt.started_us),
         lifecycle=RuntimeLifecycleView(
-            state=L2LifecycleState(lc),
+            state=ExecLifecycleState(lc),
             shutdown_attempt=rt.shutdown_attempt(),
             phase=ops[0].phase if ops else None,
             open_orders_left=open_left,
@@ -184,7 +184,7 @@ def runtime_info(rt: L2Runtime) -> RuntimeInfoView:
     )
 
 
-def _recon_view(rt: L2Runtime, now: int) -> RuntimeReconView:
+def _recon_view(rt: ExecRuntime, now: int) -> RuntimeReconView:
     if rt.monitor is not None:
         try:
             return rt.monitor.recon_view()
@@ -193,7 +193,7 @@ def _recon_view(rt: L2Runtime, now: int) -> RuntimeReconView:
     return RuntimeReconView(obs=_obs("DISABLED" if rt.ports.recon_health is None else "OK", now))
 
 
-def _data_view(rt: L2Runtime, now: int) -> RuntimeDataView:
+def _data_view(rt: ExecRuntime, now: int) -> RuntimeDataView:
     """Child process state from the supervisor; sources and freshness from the latest stdio health frame."""
     data = rt.c.data
     if data is None:
@@ -215,7 +215,7 @@ def _data_view(rt: L2Runtime, now: int) -> RuntimeDataView:
     return RuntimeDataView(obs=_obs(state, now), proc_state=st.state, run_id=st.run_id, feed_addr=feed_addr)
 
 
-def _current_targets(rt: L2Runtime) -> dict[str, list[CurrentTargetRef]]:
+def _current_targets(rt: ExecRuntime) -> dict[str, list[CurrentTargetRef]]:
     out: dict[str, list[CurrentTargetRef]] = {}
     for r in fetch_all(
         rt.journal.conn,
@@ -235,7 +235,7 @@ def _current_targets(rt: L2Runtime) -> dict[str, list[CurrentTargetRef]]:
     return out
 
 
-def _caps_view(rt: L2Runtime, account_id: str) -> AccountCapsView:
+def _caps_view(rt: ExecRuntime, account_id: str) -> AccountCapsView:
     caps = rt.broker.caps(account_id)
     return AccountCapsView(
         account_id=account_id,
@@ -248,7 +248,7 @@ def _caps_view(rt: L2Runtime, account_id: str) -> AccountCapsView:
     )
 
 
-def strategy_sessions(rt: L2Runtime) -> StrategySessionsView:
+def strategy_sessions(rt: ExecRuntime) -> StrategySessionsView:
     conn = rt.journal.conn
     rows = fetch_all(
         conn,
@@ -291,7 +291,7 @@ def strategy_sessions(rt: L2Runtime) -> StrategySessionsView:
     return StrategySessionsView(items=tuple(items))
 
 
-def platform_config(cfg: L2Config) -> PlatformConfigView:
+def platform_config(cfg: ExecRuntimeConfig) -> PlatformConfigView:
     return PlatformConfigView(
         config_sha256=cfg.config_sha256,
         accounts=tuple(

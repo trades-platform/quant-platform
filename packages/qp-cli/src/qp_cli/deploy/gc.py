@@ -1,7 +1,7 @@
 """`qp deploy gc --list`: read-only listing of environment directories vs. `env_refs` (doc/06 §5.2).
 
 M1 deletes nothing: the output only marks each sealed environment REFERENCED / UNREFERENCED (or UNKNOWN
-when L2's authoritative `env_refs` view is unavailable) together with its disk usage.
+when qp-exec's authoritative `env_refs` view is unavailable) together with its disk usage.
 """
 
 from __future__ import annotations

@@ -41,7 +41,7 @@ def test_fresh_db_first_boot_is_clean(journal: Journal) -> None:
     report = journal.cold_start_report
     assert (report.branch, report.boot_seq, report.held_accounts, report.added_pause_id) == ("CLEAN", 1, (), None)
     meta = journal.meta_snapshot()
-    assert (meta["l2_lifecycle_state"], meta["clean_shutdown"], meta["shutdown_attempt"]) == ("RUNNING", "0", "0")
+    assert (meta["exec_lifecycle_state"], meta["clean_shutdown"], meta["shutdown_attempt"]) == ("RUNNING", "0", "0")
     row = journal.conn.execute("SELECT action, result_code FROM audit_log WHERE request_key = 'sys:1:cold_start'")
     assert row.fetchone() == ("cold_start", "OK")
 
@@ -51,7 +51,7 @@ def test_clean_restart_keeps_every_pause_and_adds_no_barrier(opener, fresh_db, k
     kit.account(j1, "ACC-A")
     j1.pause(WriteRequest("rk-1", "pause", "GLOBAL"), PauseScope.global_(), "ops")
     j1.close()
-    _set_meta(fresh_db, l2_lifecycle_state="STOPPED_CLEAN", clean_shutdown="1")
+    _set_meta(fresh_db, exec_lifecycle_state="STOPPED_CLEAN", clean_shutdown="1")
     j2 = opener()
     assert j2.cold_start_report.branch == "CLEAN"
     assert _global_pauses(j2) == {"MANUAL": 1}
@@ -79,7 +79,7 @@ def test_unclean_combinations_add_emergency_and_hold_all_accounts(
     kit.account(j1, "ACC-A")
     kit.account(j1, "ACC-B")
     j1.close()
-    _set_meta(fresh_db, l2_lifecycle_state=state, clean_shutdown=clean)
+    _set_meta(fresh_db, exec_lifecycle_state=state, clean_shutdown=clean)
     recorder.frozen.clear()
     j2 = opener()
     report = j2.cold_start_report
@@ -90,7 +90,7 @@ def test_unclean_combinations_add_emergency_and_hold_all_accounts(
     assert sorted(recorder.frozen) == [("ACC-A", "startup"), ("ACC-B", "startup")]
     assert not orders.account_gate(j2.conn, "ACC-A").open
     meta = j2.meta_snapshot()
-    assert (meta["l2_lifecycle_state"], meta["clean_shutdown"], meta["boot_seq"]) == ("RUNNING", "0", "2")
+    assert (meta["exec_lifecycle_state"], meta["clean_shutdown"], meta["boot_seq"]) == ("RUNNING", "0", "2")
 
 
 def test_crash_while_running_is_unclean_even_with_shutdown_pause(opener, kit) -> None:
@@ -107,14 +107,14 @@ def test_interrupted_stopping_adds_shutdown_only_if_missing(opener, fresh_db, ki
     j1 = opener()
     kit.account(j1, "ACC-A")
     j1.close()
-    _set_meta(fresh_db, l2_lifecycle_state="STOPPING", clean_shutdown="0")
+    _set_meta(fresh_db, exec_lifecycle_state="STOPPING", clean_shutdown="0")
     j2 = opener()
     assert j2.cold_start_report.branch == "INTERRUPTED"
     assert j2.cold_start_report.added_pause_id is not None
     assert _global_pauses(j2) == {"SHUTDOWN": 1}
     assert _startup_holds(j2) == ["ACC-A"]
     j2.close()
-    _set_meta(fresh_db, l2_lifecycle_state="STOPPING", clean_shutdown="0")
+    _set_meta(fresh_db, exec_lifecycle_state="STOPPING", clean_shutdown="0")
     j3 = opener()
     assert j3.cold_start_report.branch == "INTERRUPTED"
     assert j3.cold_start_report.added_pause_id is None
@@ -145,7 +145,7 @@ def test_restart_interrupts_long_ops_and_resets_running_strategies(opener, kit) 
         "SELECT state, reason, finished_us IS NOT NULL FROM long_operations WHERE operation_id = ?",
         (op.result["operation_id"],),
     ).fetchone()
-    assert row == ("INTERRUPTED", "L2_RESTART", 1)
+    assert row == ("INTERRUPTED", "EXEC_RESTART", 1)
 
 
 def test_clean_restart_records_clean_prev_exit(opener, fresh_db, kit) -> None:
@@ -154,7 +154,7 @@ def test_clean_restart_records_clean_prev_exit(opener, fresh_db, kit) -> None:
     with j1.transaction() as uow:
         strategies.set_desired(uow, "s1", "RUNNING", 1, None)
     j1.close()
-    _set_meta(fresh_db, l2_lifecycle_state="STOPPED_CLEAN", clean_shutdown="1")
+    _set_meta(fresh_db, exec_lifecycle_state="STOPPED_CLEAN", clean_shutdown="1")
     j2 = opener()
     s1 = strategies.get_strategy(j2.conn, "s1")
     assert s1 is not None and s1.last_run_prev_exit == "CLEAN" and s1.desired_state == "STOPPED"

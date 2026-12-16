@@ -1,7 +1,7 @@
 [project]
 name = "qp-web"
 version = "0.1.0.dev0"
-description = "Local visualization and operations console communicating with qp-l2 via qp-ctl/1."
+description = "Local visualization and operations console communicating with qp-exec via qp-ctl/1."
 requires-python = ">=3.11,<3.13"
 dependencies = ["qp-contracts"]
 

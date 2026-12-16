@@ -1,4 +1,4 @@
-"""`qp l2 run` / `qp l2 init`: assemble and run the L2 writer process (doc/03, doc/04 §1, doc/06 §1.1).
+"""`qp exec run` / `qp exec init`: assemble and run the qp-exec writer process (doc/03, doc/04 §1, doc/06 §1.1).
 
 Sim mode wires `SimBrokerPort` + `SimMarketDataSource(REFERENCE)` on a `SimClock` that tracks wall time;
 live mode loads `[exec].broker_factory` / `reference_factory` (adapters live in qp_broker_qmt — this module
@@ -42,8 +42,8 @@ from qp_contracts.rules import FeeComponent, FeeSchedule, at_us
 from qp_exec.app import (
     AccountSpec,
     AlertConfig,
-    L2Config,
-    L2Runtime,
+    ExecRuntime,
+    ExecRuntimeConfig,
     LaunchSpec,
     MonitorFactory,
     OuterJobError,
@@ -55,7 +55,7 @@ from qp_exec.journal.errors import BootRefusedError, DatabaseUnavailableError, L
 from qp_exec.journal.model import ExecDomain, JournalIdentity
 from qp_exec.link import SpawnRegistration
 
-Driver = Callable[[L2Runtime], Coroutine[Any, Any, None]]
+Driver = Callable[[ExecRuntime], Coroutine[Any, Any, None]]
 
 
 def fee_schedule(cfg: PlatformConfig) -> FeeSchedule:
@@ -87,7 +87,7 @@ def _maybe_secret(value: str | None, resolver: SecretResolver | None) -> str | N
     return resolver.resolve(value).reveal()
 
 
-def build_l2_config(cfg: PlatformConfig, resolver: SecretResolver | None) -> L2Config:
+def build_exec_runtime_config(cfg: PlatformConfig, resolver: SecretResolver | None) -> ExecRuntimeConfig:
     accounts = tuple(
         AccountSpec(
             a.account_id,
@@ -98,7 +98,7 @@ def build_l2_config(cfg: PlatformConfig, resolver: SecretResolver | None) -> L2C
         )
         for a in cfg.exec.accounts
     )
-    return L2Config(
+    return ExecRuntimeConfig(
         env=cfg.env,
         execution_group=cfg.execution_group,
         db_path=cfg.exec.db,
@@ -145,7 +145,7 @@ class EnvLauncher:
 
 def journal_env_lookup(holder: dict[str, Any]) -> Callable[[SpawnRegistration], str]:
     def lookup(reg: SpawnRegistration) -> str:
-        rt: L2Runtime = holder["runtime"]
+        rt: ExecRuntime = holder["runtime"]
         row = rt.journal.conn.execute(
             "SELECT env_id FROM strategy_generations WHERE strategy_id = ? AND generation = ?",
             (reg.strategy_id, reg.generation),
@@ -278,7 +278,7 @@ def build_sim(cfg: PlatformConfig, *, tick_s: float = 0.05) -> SimWiring:
 
     symbols = [i.symbol for i in sim.instruments]
 
-    async def drive(rt: L2Runtime) -> None:
+    async def drive(rt: ExecRuntime) -> None:
         last_quote = 0
         warmed = False
         while True:
@@ -382,29 +382,29 @@ def init_db(cfg: PlatformConfig) -> int:
     try:
         db_id = initialize_database(cfg.exec.db, JournalIdentity(journal_domain(cfg)), cfg.trading_day)
     except DatabaseUnavailableError as exc:
-        note(f"qp l2 init refused: {exc}")
+        note(f"qp exec init refused: {exc}")
         return exitcodes.REFUSED
     except LockConflictError as exc:
-        note(f"qp l2 init refused (lock held): {exc}")
+        note(f"qp exec init refused (lock held): {exc}")
         return exitcodes.LOCK_HELD
     note(f"initialised {cfg.exec.db.name} db_id={db_id}")
     return exitcodes.OK
 
 
-async def run_l2(
+async def run_exec(
     cfg: PlatformConfig,
     *,
     resolver: SecretResolver | None = None,
     launcher: Any = None,
     stop: asyncio.Event | None = None,
-    on_started: Callable[[L2Runtime], None] | None = None,
+    on_started: Callable[[ExecRuntime], None] | None = None,
 ) -> int:
-    # L2Runtime.start takes exec.db.lock before it writes l2.status.json (STARTING): a refused second instance
+    # ExecRuntime.start takes exec.db.lock before it writes exec.status.json (STARTING): a refused second instance
     # never clobbers the live instance's status file.
     holder: dict[str, Any] = {}
-    l2cfg = build_l2_config(cfg, resolver)
+    runtime_cfg = build_exec_runtime_config(cfg, resolver)
     ports, clock, drivers, _health = build_ports(cfg, resolver, holder, launcher=launcher)
-    rt = L2Runtime(l2cfg, ports, clock=clock) if clock is not None else L2Runtime(l2cfg, ports)
+    rt = ExecRuntime(runtime_cfg, ports, clock=clock) if clock is not None else ExecRuntime(runtime_cfg, ports)
     holder["runtime"] = rt
     stop_evt = stop or asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -417,17 +417,17 @@ async def run_l2(
         try:
             await rt.start()
         except LockConflictError as exc:
-            note(f"L2 refused: exec.db lock is held by another instance ({exc})")
+            note(f"qp-exec refused: exec.db lock is held by another instance ({exc})")
             return exitcodes.LOCK_HELD
         except OuterJobError as exc:
-            note(f"L2 refused: {exc}. Start it from the login item or Explorer, not from a Job-wrapping tool.")
+            note(f"qp-exec refused: {exc}. Start it from the login item or Explorer, not from a Job-wrapping tool.")
             return exitcodes.OUTER_JOB
         except BootRefusedError as exc:
-            note(f"L2 boot refused: {type(exc).__name__}: {exc}")
+            note(f"qp-exec boot refused: {type(exc).__name__}: {exc}")
             return exitcodes.BOOT_REFUSED
         except OSError as exc:
             if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", -1)):
-                note("L2 refused: qp-ctl port is already in use")
+                note("qp-exec refused: qp-ctl port is already in use")
                 return exitcodes.PORT_IN_USE
             raise
         if on_started is not None:
@@ -439,7 +439,7 @@ async def run_l2(
         if stopped.done():
             return exitcodes.OK
         stopped.cancel()
-        note("L2 interrupted without a qp-ctl shutdown: closing uncleanly (next boot takes the cold-start path)")
+        note("qp-exec interrupted without a qp-ctl shutdown: closing uncleanly (next boot takes the cold-start path)")
         await rt.close()
         return exitcodes.FAILED
     finally:
@@ -454,9 +454,9 @@ def main_run(cfg: PlatformConfig) -> int:
     try:
         resolver = exec_secrets(cfg)
     except Exception as exc:
-        note(f"L2 boot refused: secrets: {exc}")
+        note(f"qp-exec boot refused: secrets: {exc}")
         return exitcodes.BOOT_REFUSED
     try:
-        return asyncio.run(run_l2(cfg, resolver=resolver))
+        return asyncio.run(run_exec(cfg, resolver=resolver))
     except KeyboardInterrupt:
         return exitcodes.FAILED

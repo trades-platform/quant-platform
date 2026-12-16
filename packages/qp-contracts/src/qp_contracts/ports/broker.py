@@ -62,7 +62,7 @@ class BrokerEventSink(Protocol):
 
 
 class BrokerPort(Protocol):
-    """Trading port consumed exclusively by qp_exec (L2)."""
+    """Trading port consumed exclusively by qp_exec."""
 
     domain: ExecDomain
 

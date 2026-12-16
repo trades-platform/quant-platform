@@ -7,26 +7,26 @@ const theme = await import(lib('theme.js'));
 const kinds = await import(lib('status-kinds.js'));
 const time = await import(lib('time.js'));
 
-test('watchdog: stream liveness and L2 freshness use the estimated web clock', () => {
+test('watchdog: stream liveness and qp-exec freshness use the estimated web clock', () => {
   let now = 0;
   const w = new sse.Watchdog(() => now);
   assert.equal(w.streamDead(), true);
-  assert.equal(w.l2Stale(), true);
-  w.feed('fresh', { web_now_us: '1000000000', l2_fresh_us: '999000000' });
+  assert.equal(w.execStale(), true);
+  w.feed('fresh', { web_now_us: '1000000000', exec_fresh_us: '999000000' });
   assert.equal(w.streamDead(), false);
-  assert.equal(w.l2AgeMs(), 1000);
-  assert.equal(w.l2Stale(), false);
+  assert.equal(w.execAgeMs(), 1000);
+  assert.equal(w.execStale(), false);
   now = 4500;
-  assert.equal(w.l2AgeMs(), 5500);
-  assert.equal(w.l2Stale(), true);
+  assert.equal(w.execAgeMs(), 5500);
+  assert.equal(w.execStale(), true);
   now = 4000;
-  w.feed('ping', { web_now_us: '1000004000', l2_fresh_us: '1000003000' });
-  assert.equal(w.l2Stale(), false);
+  w.feed('ping', { web_now_us: '1000004000', exec_fresh_us: '1000003000' });
+  assert.equal(w.execStale(), false);
   now = 4000 + sse.STREAM_DEAD_MS + 1;
   assert.equal(w.streamDead(), true);
-  w.feed('link', { state: 'lost', l2_fresh_us: null });
-  assert.equal(w.l2AgeMs(), null);
-  assert.equal(w.l2Stale(), true);
+  w.feed('link', { state: 'lost', exec_fresh_us: null });
+  assert.equal(w.execAgeMs(), null);
+  assert.equal(w.execStale(), true);
 });
 
 test('backoff 1 -> 2 -> 5 s, reset by hello', () => {
@@ -36,7 +36,7 @@ test('backoff 1 -> 2 -> 5 s, reset by hello', () => {
   assert.equal(w.nextBackoffMs(), 1000);
 });
 
-test('transport states never claim L2 is down when only the console is', () => {
+test('transport states never claim qp-exec is down when only the console is', () => {
   assert.equal(sse.transportState({ streamAlive: true, metaOk: false, capacity: false }), 'stream');
   assert.equal(sse.transportState({ streamAlive: false, metaOk: true, capacity: false }), 'no_stream');
   assert.equal(sse.transportState({ streamAlive: false, metaOk: true, capacity: true }), 'capacity');
@@ -70,7 +70,7 @@ test('six status kinds are mutually distinct; obs mapping never yields OK for un
   const ph = Object.values(kinds.PLACEHOLDER_KINDS);
   assert.equal(new Set(ph).size, ph.length);
   assert.ok(!ph.includes('\u2014') && !ph.includes('0'));
-  assert.deepEqual(Object.keys(kinds.L2_STATE_LABELS), ['connecting', 'live', 'unresponsive', 'lost', 'stopped_clean', 'not_running']);
+  assert.deepEqual(Object.keys(kinds.EXEC_LINK_STATE_LABELS), ['connecting', 'live', 'unresponsive', 'lost', 'stopped_clean', 'not_running']);
   assert.equal(kinds.envKind('PROD'), 'prod');
   assert.equal(kinds.envKind('sim'), 'sim');
   assert.equal(kinds.envKind('uat'), 'other');

@@ -48,7 +48,7 @@ class CtlRejected:
 @dataclass(frozen=True, slots=True)
 class CtlResponseReceived:
     resp: CtlResp
-    ts_us: int | None = None  # Envelope.ts_us of the response frame (L2 clock)
+    ts_us: int | None = None  # Envelope.ts_us of the response frame (qp-exec clock)
 
 
 @dataclass(frozen=True, slots=True)

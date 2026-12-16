@@ -35,7 +35,7 @@ from qp_contracts.ctl.messages import (
     negotiate_capabilities,
 )
 from qp_contracts.ctl.scope import Scope, parse_scope_key
-from qp_contracts.enums import L2LifecycleState
+from qp_contracts.enums import ExecLifecycleState
 from qp_contracts.model.base import QpStruct
 from qp_contracts.wire.errors import WireError
 from qp_contracts.wire.frame import FrameDecoder, decode_envelope, encode_frame
@@ -57,10 +57,10 @@ class CtlServerIdentity:
     execution_group: str
     db_id: str
     boot_seq: int
-    l2_boot_id: str
-    lifecycle_state: L2LifecycleState
+    exec_boot_id: str
+    lifecycle_state: ExecLifecycleState
     limits: CtlLimits = CtlLimits()
-    # Only the capability tokens the L2 really implements (passed in by the host process).
+    # Only the capability tokens the qp-exec really implements (passed in by the host process).
     capabilities: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -238,7 +238,7 @@ class CtlServerConn:
             execution_group=ident.execution_group,
             db_id=ident.db_id,
             boot_seq=ident.boot_seq,
-            l2_boot_id=ident.l2_boot_id,
+            exec_boot_id=ident.exec_boot_id,
             proto_minor=CTL_PROTO_MINOR,
             lifecycle_state=ident.lifecycle_state,
             limits=ident.limits,
