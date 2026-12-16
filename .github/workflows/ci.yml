@@ -40,6 +40,7 @@ jobs:
       - uses: ./.github/actions/qp-setup
         with:
           python-version: "${{ matrix.python }}"
+          sync-args: "--all-packages --extra server"
       - name: ruff (global + package configs)
         run: uv run ruff check --output-format=github .
       - name: ruff strategy sandbox (noqa cannot bypass)
@@ -69,6 +70,7 @@ jobs:
       - uses: ./.github/actions/qp-setup
         with:
           python-version: "${{ matrix.python }}"
+          sync-args: "--all-packages --extra server"
       - name: pytest (unit, property, contract)
         run: uv run pytest
 

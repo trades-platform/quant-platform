@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +23,7 @@ from qp_cli.deploy.gc import list_candidates
 from qp_cli.deploy.jobs import read_job, request_cancel
 from qp_cli.deploy.wheelhouse import scan_wheelhouse
 from qp_cli.output import emit, note
+from qp_cli.procs import lower_priority_background
 from qp_cli.runstate import L2StatusFile
 from qp_contracts.ctl.actions import AccountOptParams, AccountReqParams, EnvRefsParams
 
@@ -61,17 +61,7 @@ def production_guard(cfg: PlatformConfig) -> str | None:
 
 def lower_io_priority() -> None:
     """Best effort: build in the background so L2's FULL commits keep the disk."""
-    if sys.platform == "win32":
-        import ctypes
-
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        process_mode_background_begin = 0x00100000
-        k32.SetPriorityClass(k32.GetCurrentProcess(), process_mode_background_begin)
-    else:
-        try:
-            os.nice(10)
-        except OSError:
-            return
+    lower_priority_background()
 
 
 def _resolve_wheel(cfg: PlatformConfig, name: str) -> Path:

@@ -7,20 +7,42 @@ it and die with L2. POSIX has no Job objects: the guard is a no-op and children 
 
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
+from ctypes import wintypes
 from pathlib import Path
+from typing import Any
 
 
 class OuterJobError(RuntimeError):
     """L2 was started inside a foreign Job object (refuse to run as the process-tree root)."""
 
 
-if sys.platform == "win32":
-    import ctypes
-    from ctypes import wintypes
+def kernel32_signatures() -> dict[str, tuple[tuple[Any, ...], Any]]:
+    """Exact prototypes of every kernel32 call below: ctypes defaults to 32-bit `int`, truncating 64-bit HANDLEs."""
+    handle, ok, lpfiletime = wintypes.HANDLE, wintypes.BOOL, wintypes.LPFILETIME
+    return {
+        "GetCurrentProcess": ((), handle),
+        "IsProcessInJob": ((handle, handle, ctypes.POINTER(wintypes.BOOL)), ok),
+        "CreateJobObjectW": ((wintypes.LPVOID, wintypes.LPCWSTR), handle),
+        "SetInformationJobObject": ((handle, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD), ok),
+        "AssignProcessToJobObject": ((handle, handle), ok),
+        "CloseHandle": ((handle,), ok),
+        "GetProcessTimes": ((handle, lpfiletime, lpfiletime, lpfiletime, lpfiletime), ok),
+    }
 
-    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+def bind_signatures(lib: Any, table: dict[str, tuple[tuple[Any, ...], Any]]) -> Any:
+    for name, (argtypes, restype) in table.items():
+        fn = getattr(lib, name)
+        fn.argtypes = list(argtypes)
+        fn.restype = restype
+    return lib
+
+
+if sys.platform == "win32":
+    _k32 = bind_signatures(ctypes.WinDLL("kernel32", use_last_error=True), kernel32_signatures())
     _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
     _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
 

@@ -80,6 +80,9 @@ def read_status(path: Path) -> StatusFile | None | str:
 
 
 def _linux_create_us(pid: int) -> int | None:
+    sysconf = getattr(os, "sysconf", None)  # POSIX-only
+    if sysconf is None:
+        return None
     try:
         stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
         btime = next(
@@ -89,15 +92,32 @@ def _linux_create_us(pid: int) -> int | None:
         return None
     fields = stat[stat.rindex(")") + 2 :].split()
     ticks = int(fields[19])
-    hz = os.sysconf("SC_CLK_TCK")
+    hz = int(sysconf("SC_CLK_TCK"))
     return btime * 1_000_000 + ticks * 1_000_000 // hz
+
+
+def kernel32_signatures() -> dict[str, tuple[tuple[Any, ...], Any]]:
+    """Exact prototypes of every kernel32 call below: ctypes defaults to 32-bit `int`, truncating 64-bit HANDLEs."""
+    from ctypes import wintypes
+
+    handle, lpfiletime = wintypes.HANDLE, wintypes.LPFILETIME
+    return {
+        "OpenProcess": ((wintypes.DWORD, wintypes.BOOL, wintypes.DWORD), handle),
+        "GetProcessTimes": ((handle, lpfiletime, lpfiletime, lpfiletime, lpfiletime), wintypes.BOOL),
+        "CloseHandle": ((handle,), wintypes.BOOL),
+    }
 
 
 def _windows_create_us(pid: int) -> int | None | bool:
     import ctypes
     from ctypes import wintypes
 
+    if pid > 0xFFFFFFFF:
+        return False
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
+    for name, (argtypes, restype) in kernel32_signatures().items():
+        fn = getattr(kernel32, name)
+        fn.argtypes, fn.restype = list(argtypes), restype
     handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
         # ERROR_INVALID_PARAMETER (87): no such pid
