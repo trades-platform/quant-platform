@@ -8,9 +8,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from qp_contracts.enums import Derivation
 from qp_contracts.ids import RunId, Symbol, TradingDay
 from qp_contracts.model.ctl_views import DataSubscribersPage, DataSubscriberView
-from qp_contracts.model.market import BarBatch, DataStatusEvent, Quote, TickBatch
+from qp_contracts.model.market import BarBatch, DataStatusEvent, HistoryRequest, Quote, SourceSegment, TickBatch
 from qp_contracts.model.trigger import (
     FeedStatus,
     PeriodSlice,
@@ -46,6 +47,7 @@ from qp_data.service.aggregator import SealedWindow
 from qp_data.service.router import SourceRouter
 from qp_data.service.stdio_health import paginate_subscribers
 from qp_data.sources.base import DataSourceError
+from qp_data.store.memory import assert_single_source
 
 
 @dataclass
@@ -123,6 +125,8 @@ class DataFeedServer:
         self._seq: int = 0
         self._published_seqs: set[int] = set()
         self._global_delivered_upto: int = 0
+        self._seq_released_us: dict[int, int] = {}
+        self._seq_end_us: dict[int, int] = {}
 
         self._router.add_status_listener(self._on_status_event)
 
@@ -250,6 +254,8 @@ class DataFeedServer:
             released_us = max(w.released_us for w in windows)
             self._seq += 1
             seq = self._seq
+            self._seq_released_us[seq] = released_us
+            self._seq_end_us[seq] = end_us
             for sw in windows:
                 self._router.publish_sealed(sw, publish_seq=seq)
             self._published_seqs.add(seq)
@@ -516,20 +522,88 @@ class DataFeedServer:
             require_single_source=bool(p.get("require_single_source", False)),
         )
 
+    def _snapshot_cutoff_us(self, vis: int | None, *, period: str) -> int:
+        """Compute upper bound on bar release time visible at `vis` (never leaks unsealed/future bars)."""
+        started_us = self._router.aggregator.started_us
+        if vis is None:
+            return self._clock.now_us()
+        if period in TRIGGER_PERIOD_MINUTES:
+            # Post-start 5m/60m bars are sealed exclusively by qp-data into cache under publish_seq;
+            # upstream fallback may only contribute bars already sealed before qp-data started.
+            return started_us
+        if vis == 0:
+            return started_us
+        return self._seq_released_us.get(vis, started_us)
+
     async def _handle_history_req(self, client: _ClientConn, p: dict[str, Any]) -> BarBatch | TickBatch:
         vis = self._check_snapshot(client, p)
         req = history_req_from_dict(p["request"])
         req_single = bool(p.get("require_single_source", False))
-        # Enforce frozen callback snapshot: never leak post-start bars with publish_seq > visible_seq
+        lateness_us = self._router.aggregator.allowed_lateness_us
+        cutoff_us = self._snapshot_cutoff_us(vis, period=req.period)
+
         if req.period != "tick" and len(req.symbols) == 1:
-            cached = self._router.cache.history(req, max_seq=vis, require_single_source=req_single)
-            if cached.sources or (
-                vis is not None
-                and req.period in TRIGGER_PERIOD_MINUTES
-                and req.start_us >= self._router.aggregator.started_us
-            ):
+            cached = self._router.cache.history(req, max_seq=vis, require_single_source=False)
+            if req.period in TRIGGER_PERIOD_MINUTES and req.start_us >= cutoff_us:
+                if req_single:
+                    assert_single_source(cached)
                 return cached
-        return await self._router.history(req, require_single_source=req_single)
+            if self._router.active_signal_source_id is None:
+                if req_single:
+                    assert_single_source(cached)
+                return cached
+            upstream_end = min(req.end_us, cutoff_us)
+            if upstream_end <= req.start_us:
+                if req_single:
+                    assert_single_source(cached)
+                return cached
+            up_req = HistoryRequest(
+                symbols=req.symbols,
+                period=req.period,
+                start_us=req.start_us,
+                end_us=upstream_end,
+            )
+            upstream = await self._router.history(up_req, require_single_source=False)
+            if not isinstance(upstream, BarBatch):
+                raise _ServerReqError("E_BAD_DATA", "expected BarBatch from upstream history")
+            fenced_up = _fence_bar_batch(
+                upstream,
+                start_us=req.start_us,
+                end_us=req.end_us,
+                cutoff_us=cutoff_us,
+                lateness_us=lateness_us,
+            )
+            merged = _merge_bar_batches(fenced_up, cached)
+            if req_single:
+                assert_single_source(merged)
+            return merged
+
+        upstream = await self._router.history(req, require_single_source=False)
+        if isinstance(upstream, TickBatch):
+            tick_cutoff_us = (
+                self._seq_end_us.get(vis, self._router.aggregator.started_us)
+                if vis is not None and vis > 0
+                else cutoff_us
+            )
+            fenced_tick = _fence_tick_batch(
+                upstream,
+                start_us=req.start_us,
+                end_us=req.end_us,
+                cutoff_us=tick_cutoff_us,
+            )
+            if req_single:
+                assert_single_source(fenced_tick)
+            return fenced_tick
+        fenced_bar = _fence_bar_batch(
+            upstream,
+            start_us=req.start_us,
+            end_us=req.end_us,
+            cutoff_us=cutoff_us,
+            lateness_us=lateness_us,
+        )
+        if req_single:
+            assert_single_source(fenced_bar)
+        return fenced_bar
 
     def _handle_sub_windows(self, client: _ClientConn, p: dict[str, Any]) -> WindowSubscribeAck:
         group_id = str(p["group_id"])
@@ -578,3 +652,131 @@ class _ServerReqError(Exception):
         super().__init__(detail)
         self.code = code
         self.detail = detail
+
+
+def _rebuild_bar_segments(batch: BarBatch) -> tuple[SourceSegment, ...]:
+    n = len(batch.sources)
+    segs: list[SourceSegment] = []
+    start = 0
+    for idx in range(1, n + 1):
+        if idx == n or (batch.sources[idx], batch.derivations[idx]) != (
+            batch.sources[start],
+            batch.derivations[start],
+        ):
+            segs.append(
+                SourceSegment(
+                    start_idx=start,
+                    end_idx=idx,
+                    source=batch.sources[start],
+                    derivation=batch.derivations[start],
+                )
+            )
+            start = idx
+    return tuple(segs)
+
+
+def _fence_bar_batch(
+    batch: BarBatch,
+    *,
+    start_us: int,
+    end_us: int,
+    cutoff_us: int,
+    lateness_us: int,
+) -> BarBatch:
+    """Drop any row outside [start_us, end_us) or not proven sealed by cutoff_us (no lookahead)."""
+    starts = batch.columns.get("bar_start_us", ())
+    ends = batch.columns.get("bar_end_us", ())
+    finals = batch.columns.get("final")
+    n = min(len(batch.sources), len(batch.derivations), len(starts), len(ends))
+    keep = [
+        i
+        for i in range(n)
+        if start_us <= starts[i] < end_us
+        and ends[i] + lateness_us <= cutoff_us
+        and (finals is None or finals[i] != 0)
+    ]
+    cols = {k: tuple(v[i] for i in keep) for k, v in batch.columns.items()}
+    srcs = tuple(batch.sources[i] for i in keep)
+    derivs = tuple(batch.derivations[i] for i in keep)
+    gap_hi = min(end_us, cutoff_us)
+    gaps = tuple((gs, ge) for gs, ge in batch.gaps if gs < gap_hi and start_us < ge)
+    out = BarBatch(
+        symbol=batch.symbol,
+        period=batch.period,
+        columns=cols,
+        sources=srcs,
+        derivations=derivs,
+        segments=(),
+        gaps=gaps,
+    )
+    return BarBatch(
+        symbol=out.symbol,
+        period=out.period,
+        columns=out.columns,
+        sources=out.sources,
+        derivations=out.derivations,
+        segments=_rebuild_bar_segments(out),
+        gaps=out.gaps,
+    )
+
+
+def _merge_bar_batches(pre_start: BarBatch, cached: BarBatch) -> BarBatch:
+    """Merge pre-start upstream history with authoritative seq-frozen cached bars (cache wins on ties)."""
+    if not pre_start.sources:
+        return cached
+    if not cached.sources:
+        return pre_start
+    col_keys = tuple(dict.fromkeys((*cached.columns.keys(), *pre_start.columns.keys())))
+    rows_by_start: dict[int, tuple[dict[str, int], str, Derivation]] = {}
+    for src_batch in (pre_start, cached):
+        bstarts = src_batch.columns.get("bar_start_us", ())
+        for i, s_us in enumerate(bstarts):
+            row_vals = {k: (src_batch.columns[k][i] if k in src_batch.columns else 0) for k in col_keys}
+            rows_by_start[s_us] = (row_vals, src_batch.sources[i], src_batch.derivations[i])
+    ordered_keys = sorted(rows_by_start)
+    cols = {k: tuple(rows_by_start[s][0][k] for s in ordered_keys) for k in col_keys}
+    srcs = tuple(rows_by_start[s][1] for s in ordered_keys)
+    derivs = tuple(rows_by_start[s][2] for s in ordered_keys)
+    merged_gaps = tuple(sorted(set(pre_start.gaps) | set(cached.gaps)))
+    tmp = BarBatch(
+        symbol=cached.symbol,
+        period=cached.period,
+        columns=cols,
+        sources=srcs,
+        derivations=derivs,
+        segments=(),
+        gaps=merged_gaps,
+    )
+    return BarBatch(
+        symbol=tmp.symbol,
+        period=tmp.period,
+        columns=tmp.columns,
+        sources=tmp.sources,
+        derivations=tmp.derivations,
+        segments=_rebuild_bar_segments(tmp),
+        gaps=tmp.gaps,
+    )
+
+
+def _fence_tick_batch(
+    batch: TickBatch,
+    *,
+    start_us: int,
+    end_us: int,
+    cutoff_us: int,
+) -> TickBatch:
+    """Drop any tick at or after min(end_us, cutoff_us) so snapshot history never looks ahead."""
+    ts_ms_col = batch.columns.get("exch_ts_ms", ())
+    hi_us = min(end_us, cutoff_us)
+    n = min(len(batch.sources), len(ts_ms_col))
+    keep = [i for i in range(n) if start_us <= ts_ms_col[i] * 1000 < hi_us]
+    cols = {k: tuple(v[i] for i in keep) for k, v in batch.columns.items()}
+    srcs = tuple(batch.sources[i] for i in keep)
+    segs: list[SourceSegment] = []
+    seg_start = 0
+    for idx in range(1, len(srcs) + 1):
+        if idx == len(srcs) or srcs[idx] != srcs[seg_start]:
+            segs.append(SourceSegment(start_idx=seg_start, end_idx=idx, source=srcs[seg_start], derivation="NATIVE"))
+            seg_start = idx
+    gaps = tuple((gs, ge) for gs, ge in batch.gaps if gs < hi_us and start_us < ge)
+    return TickBatch(symbol=batch.symbol, columns=cols, sources=srcs, segments=tuple(segs), gaps=gaps)

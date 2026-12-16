@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Literal
 
 from qp_contracts.ids import Symbol, TradingDay
 from qp_contracts.model.market import BarBatch, DataStatusEvent, HistoryRequest, TickBatch, TradingCalendar
@@ -44,6 +45,9 @@ from qp_data.client.protocol import (
 
 WindowCloseCallback = Callable[[WindowClose], Awaitable[None]]
 FeedStatusCallback = Callable[[FeedStatus], Awaitable[None]]
+_CallbackItem = tuple[str, Literal["close", "status"], WindowClose | FeedStatus]
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _default_now_us() -> int:
@@ -59,6 +63,8 @@ class _RegisteredSub:
     on_status: FeedStatusCallback
     ack: WindowSubscribeAck
     closed: bool = False
+    queue: asyncio.Queue[_CallbackItem] = field(default_factory=asyncio.Queue)
+    worker: asyncio.Task[None] | None = None
 
 
 class TcpWindowSubscription:
@@ -236,7 +242,8 @@ class TcpDataClient:
         for entry in active_subs:
             ack = await self._send_subscribe(entry.group_id, entry.symbols, entry.periods)
             entry.ack = ack
-            self._subs_by_id[ack.subscription_id] = entry
+            entry.queue = asyncio.Queue()
+            self._start_sub_worker(entry)
             ev_source = new_source or old_source or "unknown"
             if source_changed:
                 sc_ev = DataStatusEvent(
@@ -247,12 +254,16 @@ class TcpDataClient:
                     symbols=entry.symbols,
                     detail="feed_changed",
                 )
-                await entry.on_status(
-                    FeedStatus(
-                        subscription_id=ack.subscription_id,
-                        feed_instance=instance,
-                        event=sc_ev,
-                        affected_periods=entry.periods,
+                entry.queue.put_nowait(
+                    (
+                        instance,
+                        "status",
+                        FeedStatus(
+                            subscription_id=ack.subscription_id,
+                            feed_instance=instance,
+                            event=sc_ev,
+                            affected_periods=entry.periods,
+                        ),
                     )
                 )
             gap_ev = DataStatusEvent(
@@ -265,14 +276,20 @@ class TcpDataClient:
                 gap_end_us=now,
                 detail="feed_changed",
             )
-            await entry.on_status(
-                FeedStatus(
-                    subscription_id=ack.subscription_id,
-                    feed_instance=instance,
-                    event=gap_ev,
-                    affected_periods=entry.periods,
+            entry.queue.put_nowait(
+                (
+                    instance,
+                    "status",
+                    FeedStatus(
+                        subscription_id=ack.subscription_id,
+                        feed_instance=instance,
+                        event=gap_ev,
+                        affected_periods=entry.periods,
+                    ),
                 )
             )
+            self._subs_by_id[ack.subscription_id] = entry
+            await entry.queue.join()
 
     def snapshot(self, visible_seq: int | None = None) -> SnapshotDataFeed:
         """Return a pull-only DataFeed frozen at `(feed_instance, visible_seq)`."""
@@ -308,6 +325,7 @@ class TcpDataClient:
             on_status=on_status,
             ack=ack,
         )
+        self._start_sub_worker(entry)
         self._subs.append(entry)
         self._subs_by_id[ack.subscription_id] = entry
         return TcpWindowSubscription(self, entry)
@@ -381,15 +399,65 @@ class TcpDataClient:
         self._subs.clear()
         self._subs_by_id.clear()
 
+    def _start_sub_worker(self, entry: _RegisteredSub) -> None:
+        if entry.worker is not None and not entry.worker.done():
+            return
+        entry.worker = asyncio.create_task(self._sub_callback_loop(entry))
+
+    async def _stop_sub_worker(self, entry: _RegisteredSub) -> None:
+        worker = entry.worker
+        entry.worker = None
+        while not entry.queue.empty():
+            try:
+                entry.queue.get_nowait()
+                entry.queue.task_done()
+            except asyncio.QueueEmpty:
+                break
+        if worker is not None and not worker.done() and worker is not asyncio.current_task():
+            worker.cancel()
+            try:
+                await worker
+            except asyncio.CancelledError:
+                pass
+
+    @staticmethod
+    def _is_sub_closed(entry: _RegisteredSub) -> bool:
+        return entry.closed
+
+    async def _sub_callback_loop(self, entry: _RegisteredSub) -> None:
+        try:
+            while not self._is_sub_closed(entry):
+                item_instance, kind, payload = await entry.queue.get()
+                try:
+                    if item_instance != self._feed_instance:
+                        self._stale_dropped_cnt += 1
+                        continue
+                    if self._is_sub_closed(entry):
+                        continue
+                    if kind == "close" and isinstance(payload, WindowClose):
+                        await entry.on_close(payload)
+                    elif kind == "status" and isinstance(payload, FeedStatus):
+                        await entry.on_status(payload)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    _LOGGER.exception("unhandled exception in TcpDataClient %s callback", kind)
+                finally:
+                    entry.queue.task_done()
+        except asyncio.CancelledError:
+            raise
+
     async def _disconnect_transport(self) -> None:
         task = self._reader_task
         self._reader_task = None
-        if task is not None and not task.done():
+        if task is not None and not task.done() and task is not asyncio.current_task():
             task.cancel()
             try:
                 await task
             except asyncio.CancelledError:
                 pass
+        for entry in list(self._subs):
+            await self._stop_sub_worker(entry)
         writer = self._writer
         self._writer = None
         self._reader = None
@@ -418,6 +486,7 @@ class TcpDataClient:
 
     async def _unsubscribe(self, entry: _RegisteredSub) -> None:
         self._subs_by_id.pop(entry.ack.subscription_id, None)
+        await self._stop_sub_worker(entry)
         if self._writer is None or self._closed:
             return
         try:
@@ -501,7 +570,7 @@ class TcpDataClient:
                 self._delivered_upto = wc.delivered_upto
             sub = self._subs_by_id.get(wc.subscription_id)
             if sub is not None and not sub.closed:
-                await sub.on_close(wc)
+                sub.queue.put_nowait((wc.feed_instance, "close", wc))
             return
         if msg_type == "feed_status":
             fs = feed_status_from_dict(payload)
@@ -512,7 +581,7 @@ class TcpDataClient:
                 self._active_source = fs.event.source
             sub = self._subs_by_id.get(fs.subscription_id)
             if sub is not None and not sub.closed:
-                await sub.on_status(fs)
+                sub.queue.put_nowait((fs.feed_instance, "status", fs))
             return
         if msg_type == "heartbeat":
             inst = payload.get("feed_instance")

@@ -15,6 +15,7 @@ from qp_contracts.ids import Symbol, TradingDay
 from qp_contracts.model.caps import DataCaps
 from qp_contracts.model.ctl_views import DataSubscriberView
 from qp_contracts.model.market import (
+    Bar,
     BarBatch,
     DividendFactor,
     DownloadJob,
@@ -377,3 +378,180 @@ def test_r6_qp_data_client_stays_lightweight_at_runtime() -> None:
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)  # noqa: S603
     assert proc.returncode == 0, proc.stderr
+
+
+def test_in_callback_snapshot_pull_does_not_deadlock_and_preserves_serial_order() -> None:
+    """Pulling bars()/history() inside on_close and on_status must not deadlock _read_loop and stays serialized."""
+    clock = FakeClock(at_us(DAY, "09:29:00"))
+    router = SourceRouter(calendar=CAL, clock=clock, allowed_lateness_us=3_000_000)
+    router.register_source(_StubSignalSource("vendor_a"), is_external=True, make_active=True)
+    router.register_source(_StubSignalSource("vendor_b"), is_external=True)
+    server = DataFeedServer(router=router, clock=clock, feed_instance="inst-cb", run_id="1:1")
+    client = TcpDataClient(client_id="strat_cb", now_us_fn=clock.now_us, request_timeout_s=2.0)
+
+    order: list[str] = []
+    in_callback = False
+    reentered = False
+    pulled_closes: list[tuple[int, ...]] = []
+    done = asyncio.Event()
+
+    async def on_status(fs: FeedStatus) -> None:
+        nonlocal in_callback, reentered
+        if in_callback:
+            reentered = True
+        in_callback = True
+        try:
+            order.append(f"status:{fs.event.kind}:start")
+            await client.snapshot().bars(symbol=SYM, period="5m", count=1)
+            order.append(f"status:{fs.event.kind}:end")
+        finally:
+            in_callback = False
+
+    async def on_close(wc: WindowClose) -> None:
+        nonlocal in_callback, reentered
+        if in_callback:
+            reentered = True
+        in_callback = True
+        try:
+            order.append(f"close:{wc.feed_seq}:start")
+            snap = client.snapshot(visible_seq=wc.delivered_upto)
+            batch = await snap.bars(symbol=SYM, period="5m", count=5)
+            pulled_closes.append(batch.columns["close_e4"])
+            await snap.history(
+                HistoryRequest(
+                    symbols=(SYM,),
+                    period="5m",
+                    start_us=at_us(DAY, "09:30:00"),
+                    end_us=at_us(DAY, "09:45:00"),
+                )
+            )
+            order.append(f"close:{wc.feed_seq}:end")
+            if len(pulled_closes) == 3:
+                done.set()
+        finally:
+            in_callback = False
+
+    async def scenario() -> None:
+        addr = await server.start(host="127.0.0.1", port=0)
+        await client.connect(addr, expected_instance="inst-cb")
+        try:
+            sub = await client.subscribe_windows(
+                group_id="g_cb", symbols=[SYM], periods=["5m"], on_close=on_close, on_status=on_status
+            )
+            await server.ingest_quote(_q("09:31:00", 100_000, 200, source="vendor_a", src_gen=1))
+            clock.t = at_us(DAY, "09:35:03")
+            await server.seal_due_deadline(clock.t)
+
+            # Emit SOURCE_CHANGED + GAP followed by interrupted close:2 and clean close:3 while callbacks pull over TCP
+            clock.t = at_us(DAY, "09:36:00")
+            await router.switch_signal_source("vendor_b", ts_us=clock.t)
+            await server.ingest_quote(_q("09:36:30", 101_000, 500, source="vendor_b", src_gen=2))
+            await server.ingest_quote(_q("09:41:00", 102_000, 700, source="vendor_b", src_gen=2))
+            clock.t = at_us(DAY, "09:45:03")
+            await server.seal_due_deadline(clock.t)
+
+            await asyncio.wait_for(done.wait(), timeout=5.0)
+            assert reentered is False
+            assert pulled_closes == [(100_000,), (100_000,), (100_000, 102_000)]
+            assert order == [
+                "close:1:start",
+                "close:1:end",
+                "status:SOURCE_CHANGED:start",
+                "status:SOURCE_CHANGED:end",
+                "status:GAP:start",
+                "status:GAP:end",
+                "close:2:start",
+                "close:2:end",
+                "close:3:start",
+                "close:3:end",
+            ]
+            await sub.close()
+        finally:
+            await client.close()
+            await server.stop()
+
+    asyncio.run(scenario())
+
+
+def test_history_fallback_enforces_snapshot_fence_without_lookahead() -> None:
+    """Upstream history() fallback must never leak unsealed or future bars beyond the snapshot fence."""
+
+    def _up_bar(start_hms: str, end_hms: str, px: int, *, final: bool = True) -> Bar:
+        return Bar(
+            symbol=SYM,
+            period="5m",
+            bar_start_us=at_us(DAY, start_hms),
+            bar_end_us=at_us(DAY, end_hms),
+            open_e4=px,
+            high_e4=px,
+            low_e4=px,
+            close_e4=px,
+            volume=100,
+            amount_e4=100 * px,
+            source="vendor_a",
+            src_gen=1,
+            derivation="NATIVE",
+            final=final,
+            complete=final,
+        )
+
+    class _LookaheadUpstream(_StubSignalSource):
+        async def history(self, req: HistoryRequest) -> BarBatch | TickBatch:
+            # Simulates an upstream ignoring req.end_us and returning already-sealed + unsealed bars
+            return build_bar_batch(
+                SYM,
+                "5m",
+                (
+                    _up_bar("14:35:00", "14:40:00", 100_000, final=True),
+                    _up_bar("14:40:00", "14:45:00", 101_000, final=False),
+                    _up_bar("14:45:00", "14:50:00", 102_000, final=False),
+                ),
+            )
+
+    clock = FakeClock(at_us(DAY, "14:44:00"))
+    router = SourceRouter(calendar=CAL, clock=clock, allowed_lateness_us=3_000_000)
+    router.register_source(_LookaheadUpstream("vendor_a"), is_external=True, make_active=True)
+    server = DataFeedServer(router=router, clock=clock, feed_instance="inst-fence", run_id="1:1")
+    client = TcpDataClient(client_id="strat_fence", now_us_fn=clock.now_us)
+
+    async def scenario() -> None:
+        addr = await server.start(host="127.0.0.1", port=0)
+        await client.connect(addr, expected_instance="inst-fence")
+        try:
+            # At 14:50:00 with visible_seq=0, neither 14:40-14:45 nor unsealed 14:45-14:50 may leak;
+            # only pre-start sealed 14:35-14:40 (14:40:00 + 3s <= 14:44:00) is visible.
+            clock.t = at_us(DAY, "14:50:00")
+            snap0 = client.snapshot()
+            assert snap0.visible_seq == 0
+            full_day_req = HistoryRequest(
+                symbols=(SYM,),
+                period="5m",
+                start_us=at_us(DAY, "09:30:00"),
+                end_us=at_us(DAY, "15:00:00"),
+            )
+            h0 = await snap0.history(full_day_req)
+            assert isinstance(h0, BarBatch)
+            assert h0.columns["bar_end_us"] == (at_us(DAY, "14:40:00"),)
+
+            # Seal 14:40-14:45 at publish_seq=1; 14:45-14:50 remains unsealed.
+            await server.ingest_quote(_q("14:44:10", 101_500, 300, source="vendor_a", src_gen=1))
+            await server.seal_due_deadline(at_us(DAY, "14:45:03"))
+            await server.send_heartbeats()
+            await asyncio.sleep(0.05)
+
+            # Old snap0 (visible_seq=0) STILL excludes 14:40-14:45 and 14:45-14:50
+            h0_again = await snap0.history(full_day_req)
+            assert isinstance(h0_again, BarBatch)
+            assert h0_again.columns["bar_end_us"] == (at_us(DAY, "14:40:00"),)
+
+            # Fresh snap1 (visible_seq=1) merges pre-start 14:35-14:40 + sealed 14:40-14:45, still excluding 14:45-14:50
+            snap1 = client.snapshot(visible_seq=1)
+            h1 = await snap1.history(full_day_req)
+            assert isinstance(h1, BarBatch)
+            assert h1.columns["bar_end_us"] == (at_us(DAY, "14:40:00"), at_us(DAY, "14:45:00"))
+            assert h1.columns["close_e4"] == (100_000, 101_500)
+        finally:
+            await client.close()
+            await server.stop()
+
+    asyncio.run(scenario())
