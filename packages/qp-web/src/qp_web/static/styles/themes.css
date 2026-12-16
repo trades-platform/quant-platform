@@ -1,0 +1,81 @@
+/* qp-web Theme Registry: appearance layer only (16 tokens per preset).
+ * Every preset is a light canvas so the console is never confused with the
+ * GitHub-Dark L0 Gateway workbench (#0d1117). The registry ids are fixed in
+ * js/lib/theme.js; data-theme is only ever set on <html>.
+ */
+:root,
+html:root[data-theme="warm-minimal"] {
+  --bg: #f5f4ef;
+  --panel: #ffffff;
+  --panel-hd: #eeece4;
+  --line: #d6d3c9;
+  --line-strong: #1f2937;
+  --fg: #111827;
+  --fg2: #4b5563;
+  --strip-bg: #eab308;
+  --topbar-bg: #ffffff;
+  --topbar-fg: #111827;
+  --topbar-line: #d6d3c9;
+  --nav-active-bg: #fef9c3;
+  --nav-active-fg: #111827;
+  --nav-active-bar: #eab308;
+  --brand-bg: #111827;
+  --brand-fg: #facc15;
+}
+
+html:root[data-theme="warm-charcoal"] {
+  --bg: #f5f4ef;
+  --panel: #ffffff;
+  --panel-hd: #eeece4;
+  --line: #d6d3c9;
+  --line-strong: #1f2937;
+  --fg: #111827;
+  --fg2: #4b5563;
+  --strip-bg: #eab308;
+  --topbar-bg: #1f2937;
+  --topbar-fg: #f9fafb;
+  --topbar-line: #111827;
+  --nav-active-bg: #fef9c3;
+  --nav-active-fg: #111827;
+  --nav-active-bar: #eab308;
+  --brand-bg: #facc15;
+  --brand-fg: #111827;
+}
+
+html:root[data-theme="porcelain-slate"] {
+  --bg: #eef2f6;
+  --panel: #ffffff;
+  --panel-hd: #f7f9fc;
+  --line: #cbd5e1;
+  --line-strong: #14294b;
+  --fg: #0f172a;
+  --fg2: #475569;
+  --strip-bg: #14294b;
+  --topbar-bg: #14294b;
+  --topbar-fg: #f8fafc;
+  --topbar-line: #0b1a33;
+  --nav-active-bg: #e2e8f0;
+  --nav-active-fg: #0f172a;
+  --nav-active-bar: #14294b;
+  --brand-bg: #f8fafc;
+  --brand-fg: #14294b;
+}
+
+html:root[data-theme="warm-oat-gold"] {
+  --bg: #f6f2e9;
+  --panel: #ffffff;
+  --panel-hd: #efe8da;
+  --line: #d9d0be;
+  --line-strong: #1f2937;
+  --fg: #1f2937;
+  --fg2: #57534e;
+  --strip-bg: #b45309;
+  --topbar-bg: #ece3ce;
+  --topbar-fg: #1f2937;
+  --topbar-line: #d9d0be;
+  --nav-active-bg: #f5ecd7;
+  --nav-active-fg: #1f2937;
+  --nav-active-bar: #b45309;
+  --brand-bg: #1f2937;
+  --brand-fg: #f5ecd7;
+}

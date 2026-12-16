@@ -1,0 +1,67 @@
+/* Map Pico CSS variables onto qp tokens.
+ * Selector html:root[data-theme] has specificity (0,2,1): strictly above
+ * Pico's :root (0,1,0) and :root:not([data-theme=dark]) (0,2,0), so it does
+ * not depend on stylesheet order. All ten --pico-icon-* data: URIs are replaced
+ * by same-origin SVG files so CSP default-src 'self' reports no violations.
+ */
+html:root[data-theme] {
+  --pico-font-family: var(--font-ui);
+  --pico-font-family-sans-serif: var(--font-ui);
+  --pico-font-family-monospace: var(--font-mono);
+  --pico-font-size: var(--text-md);
+  --pico-line-height: 1.45;
+  --pico-spacing: var(--space-3);
+  --pico-typography-spacing-vertical: var(--space-2);
+  --pico-form-element-spacing-vertical: var(--cell-pad-y);
+  --pico-form-element-spacing-horizontal: var(--cell-pad-x);
+  --pico-nav-element-spacing-vertical: var(--space-2);
+  --pico-nav-element-spacing-horizontal: var(--space-2);
+  --pico-border-radius: var(--radius-control);
+  --pico-background-color: var(--bg);
+  --pico-color: var(--fg);
+  --pico-muted-color: var(--fg2);
+  --pico-muted-border-color: var(--line);
+  --pico-h1-color: var(--fg);
+  --pico-h2-color: var(--fg);
+  --pico-h3-color: var(--fg);
+  --pico-card-background-color: var(--panel);
+  --pico-card-sectioning-background-color: var(--panel-hd);
+  --pico-card-box-shadow: none;
+  --pico-box-shadow: none;
+  --pico-table-border-color: var(--line);
+  --pico-table-row-stripped-background-color: var(--panel-hd);
+  --pico-form-element-background-color: var(--panel);
+  --pico-form-element-border-color: var(--line);
+  --pico-form-element-color: var(--fg);
+  --pico-form-element-focus-color: var(--focus);
+  --pico-code-background-color: var(--panel-hd);
+  --pico-code-color: var(--fg);
+  --pico-mark-background-color: var(--warn-bg);
+  --pico-mark-color: var(--fg);
+  --pico-primary: var(--fg);
+  --pico-primary-background: var(--fg);
+  --pico-primary-border: var(--fg);
+  --pico-primary-hover: var(--line-strong);
+  --pico-primary-hover-background: var(--line-strong);
+  --pico-primary-focus: var(--focus-ring);
+  --pico-primary-inverse: var(--panel);
+  --pico-secondary: var(--fg2);
+  --pico-secondary-background: var(--panel-hd);
+  --pico-secondary-inverse: var(--fg);
+  --pico-modal-overlay-background-color: rgba(17, 24, 39, 0.45);
+  --pico-modal-overlay-backdrop-filter: none;
+  --pico-del-color: var(--danger);
+  --pico-ins-color: var(--ok);
+  --pico-transition: none;
+
+  --pico-icon-checkbox: url("/static/icons/pico-checkbox.svg");
+  --pico-icon-minus: url("/static/icons/pico-minus.svg");
+  --pico-icon-chevron: url("/static/icons/pico-chevron.svg");
+  --pico-icon-date: url("/static/icons/pico-date.svg");
+  --pico-icon-time: url("/static/icons/pico-time.svg");
+  --pico-icon-search: url("/static/icons/pico-search.svg");
+  --pico-icon-close: url("/static/icons/pico-close.svg");
+  --pico-icon-loading: url("/static/icons/pico-loading.svg");
+  --pico-icon-valid: url("/static/icons/pico-valid.svg");
+  --pico-icon-invalid: url("/static/icons/pico-invalid.svg");
+}

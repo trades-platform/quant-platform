@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "files": [
+    {
+      "file": "preact-htm.standalone.module.js",
+      "package": "htm",
+      "version": "3.1.1",
+      "path": "preact/standalone.module.js",
+      "url": "https://unpkg.com/htm@3.1.1/preact/standalone.module.js",
+      "sha256": "72284e8e9079c87817145df1110f74e8a2aa040b2fc384922e18dfcb46fc1fd7",
+      "bytes": 13194,
+      "bundles": ["preact", "preact/hooks", "htm"],
+      "bundled_preact_version": "unknown (htm@3.1.1 declares preact ^10.2.0; identity is the SHA-256)",
+      "licenses": [
+        {"name": "Apache-2.0", "component": "htm", "file": "LICENSES/htm-LICENSE.txt"},
+        {"name": "MIT", "component": "preact", "file": "LICENSES/preact-LICENSE.txt"}
+      ]
+    },
+    {
+      "file": "pico.min.css",
+      "package": "@picocss/pico",
+      "version": "2.1.1",
+      "path": "css/pico.min.css",
+      "url": "https://unpkg.com/@picocss/pico@2.1.1/css/pico.min.css",
+      "sha256": "fbc9a63fc9fc9f72d12fd7fc9806e11fa9f77ae4f9cad146b27003a1119ba3db",
+      "bytes": 83319,
+      "licenses": [
+        {"name": "MIT", "component": "@picocss/pico", "file": "LICENSES/pico-LICENSE.md"}
+      ]
+    }
+  ]
+}
