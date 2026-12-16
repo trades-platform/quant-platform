@@ -78,7 +78,7 @@ class WebConfig:
     timing: Timing = Timing()
     max_sse_clients: int = 4
     client_name: str = "qp-web"
-    l0_url: str | None = None
+    gateway_url: str | None = None
 
     @property
     def run_dir(self) -> Path | None:
@@ -1171,7 +1171,7 @@ class WebRuntime:
                 "sse_clients_max": dec(self.cfg.max_sse_clients),
                 "cache_entries": dec(len(self.cache.entries)),
                 "exec_reconnects": dec(self.link.reconnects),
-                "l0_url": self.cfg.l0_url,
+                "gateway_url": self.cfg.gateway_url,
             },
             "expected": {"env": exp.env, "execution_group": exp.execution_group, "db_id": exp.db_id},
             "exec": {

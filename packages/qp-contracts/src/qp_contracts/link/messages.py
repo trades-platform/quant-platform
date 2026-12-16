@@ -121,13 +121,13 @@ class Bye(QpStruct, frozen=True, kw_only=True):
 
 MESSAGES: Mapping[tuple[LinkDirection, str], type[QpStruct]] = MappingProxyType(
     {
-        # H2S (L3 host -> qp-exec server)
+        # H2S (strategy host -> qp-exec server)
         ("H2S", "hello"): Hello,
         ("H2S", "target"): StrategyTarget,
         ("H2S", "withdraw"): Withdraw,
         ("H2S", "hb"): HostHeartbeat,
         ("H2S", "bye"): Bye,
-        # S2H (qp-exec server -> L3 host)
+        # S2H (qp-exec server -> strategy host)
         ("S2H", "init"): Init,
         ("S2H", "welcome"): Welcome,
         ("S2H", "reject"): Reject,

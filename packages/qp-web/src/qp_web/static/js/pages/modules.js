@@ -53,7 +53,7 @@ export function ModulesPage() {
     <${Card} title="qp-data 订阅者" v=${subs}>
       <${Grid} rows=${subs.data?.items} cols=${[{ key: 'strategy_id', label: '策略' }, { key: 'queue_depth', label: '队列', num: true }, { key: 'dropped_cnt', label: '丢弃', num: true }, { key: 'last_delivered_us', label: '最近送达', render: (r) => fmtTsUs(r.last_delivered_us) }]} />
     </${Card}>
-    <${Card} title="L3 进程" v=${ri}>
+    <${Card} title="策略进程" v=${ri}>
       <${Grid} rows=${(d?.children ?? []).filter((c) => c.kind === 'strategy')} cols=${[
         { key: 'name', label: '策略' }, { key: 'pid', label: 'PID', num: true }, { key: 'proc', label: '进程', render: (c) => html`<${ProcBadge} state=${c.proc_state} />` },
         { key: 'run_id', label: 'run_id' }, { key: 'started_us', label: '启动', render: (c) => fmtTsUs(c.started_us) },
@@ -66,7 +66,7 @@ export function ModulesPage() {
     </${Panel}>
     ${dlg ? html`<${ConfirmDialog} title="重启 qp-data" blockedWhy=${writeBlock(snap, ri)} onClose=${() => setDlg(false)}
         onConfirm=${async (reason) => { await submitWrite(snap, pageCtx(snap, ri), 'data-restart', 'GLOBAL', { run_id: d.data.run_id, reason }, '重启 qp-data'); setDlg(false); }}>
-      <p>run_id <code>${d.data.run_id}</code>。各 L3 经有序控制帧收到新地址并产生 GAP；只影响信号。</p>
+      <p>run_id <code>${d.data.run_id}</code>。各策略进程经有序控制帧收到新地址并产生 GAP；只影响信号。</p>
     </${ConfirmDialog}>` : null}
   </${Page}>`;
 }

@@ -41,7 +41,7 @@ class SessionCalendar(Protocol):
 
 
 class DataFeed(Protocol):
-    """Pull-only read-only market data feed consumed by L3 strategies (bound to callback snapshot)."""
+    """Pull-only read-only market data feed consumed by strategies (bound to callback snapshot)."""
 
     async def bars(
         self,

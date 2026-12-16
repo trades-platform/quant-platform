@@ -11,7 +11,7 @@ sequenceDiagram
   participant User as 用户 / 开机启动项
   participant Web as qp-web (127.0.0.1 常驻入口)
   participant EXEC as qp-exec (交易树根)
-  participant Tree as qp-data + L3 × N (继承 qp-exec Job)
+  participant Tree as qp-data + 策略宿主 × N (继承 qp-exec Job)
 
   User->>Web: 开机项 qp up --web-only (仅启 Web, 绝不拉 qp-exec)
   User->>Web: 点击“启动平台” / qp up (POST /api/platform/start: launch_key, observed_boot_seq)
@@ -29,7 +29,7 @@ sequenceDiagram
   User->>Web: 人工解除适用暂停后, 确认“上次运行清单” (代次 + desired_ver)
   loop 逐个串行恢复 (首个失败即停)
     Web->>EXEC: strat_start (长动作, 等 SUCCEEDED 才发下一个)
-    EXEC->>Tree: 派生对应 L3 策略子进程
+    EXEC->>Tree: 派生对应策略宿主子进程
   end
 ```
 
@@ -57,7 +57,7 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
 
 通用展示铁律：定点数右对齐等宽（`--font-mono` + `tabular-nums`）；`null` 一律显示 `—` 绝不填 `0`；过期视图整块变灰标 `STALE`（只熄灭安心色，`UNKNOWN` / `MANUAL_HOLD` 等危险标识保留并注“最近已知”，不靠降低透明度）；模块状态严格区分 `DISABLED` / `UNOBSERVED` / `OK` / `STALE`。未协商能力、`UNOBSERVED`、`null`、`0 / false / []`、未加载、截断、`STALE` 七种情况各有不同的文字，不得互相替代；契约里没有的字段显示「未接入（M1）」，不与 `UNOBSERVED` 混用。
 
-- **常驻顶栏**：环境徽章、执行组、`db_id` 尾 6 位、平台状态、`UNKNOWN` 数量与最长滞留计时、`MANUAL_HOLD` 屏障数与生效暂停数、数据新鲜度（`exec_fresh_us`）、进行中长动作数、皮肤切换器、外链 `打开 L0 Gateway 工作台 ↗`。
+- **常驻顶栏**：环境徽章、执行组、`db_id` 尾 6 位、平台状态、`UNKNOWN` 数量与最长滞留计时、`MANUAL_HOLD` 屏障数与生效暂停数、数据新鲜度（`exec_fresh_us`）、进行中长动作数、皮肤切换器、外链 `打开 Gateway 工作台 ↗`。
 
 | 路由 | 核心展示内容 | 允许的页面操作 |
 |---|---|---|
@@ -67,7 +67,7 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
 | `/strategies/new`、`/strategies/<id>/deploy` | 8 步创建与新代次向导（§5.1） | 备环境、校验、登记、激活、启动（独立确认） |
 | `/accounts`、`/accounts/<id>` | 交易门、屏障（回放标记的 `trusted_origin` 合取结果与原始输入，另栏标明“当前”水位与屏障；仅在 `(domain, account_id, segment)` 三者都已知且相等时并排对照，缺任一项单列）、子账本与 `UNALLOCATED`（柜台物理资产「未接入（M1）」，绝不反推）、预占、互锁、标的冻结、策略分配额（激活代次 `routes[].allocation_e4`）与上限 | 冻结账户/标的；关屏障与解冻生成带参数的 CLI 命令 |
 | `/orders` | 活动单（含完整归属）、P0–P3 队列与令牌桶、最近成交与目标（游标分页） | 无（撤单走停止/撤回/暂停） |
-| `/modules` 内部状态 | qp-exec 事件循环、每账户 Actor、Journal（`synchronous`、WAL 大小、提交分位）、`qpx`/`qpm` 会话、`RefCache`、对账器、告警与机外心跳、`qp-ctl`、`qp-data`（自带 `sampled_us`，TickFlow 与 `qpd` 独立成行，外源故障标注“仅影响信号不冻账户”）及分页订阅者、各 L3 进程、Gateway 已知事实（未知标 `UNOBSERVED`）、`qp-web` 自身、部署任务 | 重启 `qp-data` |
+| `/modules` 内部状态 | qp-exec 事件循环、每账户 Actor、Journal（`synchronous`、WAL 大小、提交分位）、`qpx`/`qpm` 会话、`RefCache`、对账器、告警与机外心跳、`qp-ctl`、`qp-data`（自带 `sampled_us`，TickFlow 与 `qpd` 独立成行，外源故障标注“仅影响信号不冻账户”）及分页订阅者、各策略宿主进程、Gateway 已知事实（未知标 `UNOBSERVED`）、`qp-web` 自身、部署任务 | 重启 `qp-data` |
 | `/control` 运维 | 四级暂停、停机轮次与剩余挂单、长动作、审计尾部、wheelhouse/环境引用（`env_refs`）与构建日志 | 暂停、解除 `MANUAL` 暂停、停机、中止停机（仅 `DRAINING`）；`SHUTDOWN`/`EMERGENCY` 解除生成 CLI 命令 |
 
 ## 3. 实时更新模型（缓存 + SSE + 大整数）
@@ -174,7 +174,7 @@ flowchart LR
 
 ### 6.2 CSS Token 可换肤引擎（4 套内置浅色预设 + 双安全守卫）
 
-`qmt-gateway-web`（L0）采用碳黑终端风（`#0D1117`）。`qp-web` 全部内置预设固定为**浅色高可读主线**，确保操作者 0.1 秒区分 L0 与平台；通过 `<html data-theme="<id>">` 零刷新切换，偏好存 `localStorage`（`qp.web.theme`，禁 Cookie）。M1 交付 4 套预设与顶栏切换器，自定义 JSON/CSS 导入导出推迟到 M2。
+`qmt-gateway-web`（Gateway）采用碳黑终端风（`#0D1117`）。`qp-web` 全部内置预设固定为**浅色高可读主线**，确保操作者 0.1 秒区分 Gateway 与平台；通过 `<html data-theme="<id>">` 零刷新切换，偏好存 `localStorage`（`qp.web.theme`，禁 Cookie）。M1 交付 4 套预设与顶栏切换器，自定义 JSON/CSS 导入导出推迟到 M2。
 
 | 预设 ID | 皮肤名称 | 画布 / 卡片 / 边线 | 顶栏风格 |
 |---|---|---|---|

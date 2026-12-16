@@ -461,10 +461,12 @@ def _check_target_legs(target: StrategyTarget, *, milestone: Literal["M1", "M2"]
 def _check_target_exec_and_tags(target: StrategyTarget) -> RuleError | None:
     if target.exec is not None:
         if target.exec.profile_id is not None:
-            return RuleError(code="E_INVALID_TARGET", field="exec.profile_id", detail="L3 must not set profile_id")
+            return RuleError(
+                code="E_INVALID_TARGET", field="exec.profile_id", detail="strategy must not set profile_id"
+            )
         if target.exec.params_canonical is not None:
             return RuleError(
-                code="E_INVALID_TARGET", field="exec.params_canonical", detail="L3 must not set params_canonical"
+                code="E_INVALID_TARGET", field="exec.params_canonical", detail="strategy must not set params_canonical"
             )
     if check_order_tags(target.tags) is not None:
         return RuleError(code="E_INVALID_TARGET", field="tags", detail="invalid tags")
@@ -477,7 +479,7 @@ def check_target_structure(
     max_legs: int = 2000,
     milestone: Literal["M1", "M2"] = "M1",
 ) -> RuleError | None:
-    """Structural pre-check shared by L3 host and qp-exec intake (config-independent)."""
+    """Structural pre-check shared by strategy host and qp-exec intake (config-independent)."""
     if milestone == "M1" and target.mode == "DELTA":
         return RuleError(code="E_UNSUPPORTED", field="DELTA", detail="DELTA targets disabled in M1")
     if len(target.legs) > max_legs:

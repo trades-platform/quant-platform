@@ -1,4 +1,4 @@
-"""L0 heavy_concurrency=2 throttling and range limits for qmt_qpd (doc/05 §2.1)."""
+"""Gateway heavy_concurrency=2 throttling and range limits for qmt_qpd (doc/05 §2.1)."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ class HeavyGateConfig:
 
 
 class HeavyGateGuard:
-    """MarketDataSource wrapper enforcing L0 heavy-gate concurrency, symbol, range, and intraday rules."""
+    """MarketDataSource wrapper enforcing Gateway heavy-gate concurrency, symbol, range, and intraday rules."""
 
     def __init__(
         self,

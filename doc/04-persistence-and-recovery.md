@@ -104,7 +104,7 @@ CREATE TABLE book_versions (
   PRIMARY KEY (strategy_id, book_id)
 ) WITHOUT ROWID;
 
--- 4) L3 逻辑目标原件表
+-- 4) 策略逻辑目标原件表
 CREATE TABLE strategy_targets (
   strategy_id          TEXT    NOT NULL,
   book_id              TEXT    NOT NULL,
@@ -831,7 +831,7 @@ stateDiagram-v2
    - 在 Actor 串行事务内一次性复核全部排空谓词（仍在 `DRAINING` 且轮次匹配、会话与 `conn_instance` 未变、Actor 邮箱无待处理输入、全账户零非终态/零 `UNKNOWN`/零未齐成交/零未决撤单/零新异常）；
    - 通过则**同事务原子写入**：系统核验审计 `audit_log(action='shutdown_drain_verified')` → 更新 `pauses.verify_audit_id`（`pause_ver += 1`）→ `exec_meta.exec_lifecycle_state = 'STOPPING'` → `long_operations` 推进阶段。
    - **进入 `STOPPING` 后永久拒绝一切写动作（含 `shutdown_abort`）**。
-4. **清洁收尾（`STOPPING → STOPPED_CLEAN`）**：回收 `qp-data` 与 L3 子进程 → 关闭网关会话 → 最后一个事务写 `exec_meta.(exec_lifecycle_state='STOPPED_CLEAN', clean_shutdown='1')` 与 `long_operations(state='SUCCEEDED')` → 原子更新 `exec.status.json` → 关库释锁 → 进程自停退出。
+4. **清洁收尾（`STOPPING → STOPPED_CLEAN`）**：回收 `qp-data` 与策略宿主子进程 → 关闭网关会话 → 最后一个事务写 `exec_meta.(exec_lifecycle_state='STOPPED_CLEAN', clean_shutdown='1')` 与 `long_operations(state='SUCCEEDED')` → 原子更新 `exec.status.json` → 关库释锁 → 进程自停退出。
 
 ### 6.1 冷启动转移对照表（开库后、开放任何请求前单个启动事务完成）
 

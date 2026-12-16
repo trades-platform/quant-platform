@@ -1,4 +1,7 @@
-"""qp-exec runtime assembly end to end: qp-ctl long ops drive a real L3 child over stdio against the sim broker."""
+"""qp-exec runtime assembly end to end.
+
+qp-ctl long ops drive a real strategy-host child over stdio against the sim broker.
+"""
 
 from __future__ import annotations
 

@@ -74,7 +74,7 @@ CREATE TABLE book_versions (
   PRIMARY KEY (strategy_id, book_id)
 ) WITHOUT ROWID;
 
--- 4) L3 逻辑目标原件表
+-- 4) 策略逻辑目标原件表
 CREATE TABLE strategy_targets (
   strategy_id          TEXT    NOT NULL,
   book_id              TEXT    NOT NULL,

@@ -117,7 +117,7 @@ class LinkConfig:
 
 
 class LinkConnection:
-    """Sans-IO qp-link/1 state machine supporting both qp-exec server and L3 host roles."""
+    """Sans-IO qp-link/1 state machine supporting both qp-exec server and strategy host roles."""
 
     def __init__(
         self,
@@ -169,7 +169,7 @@ class LinkConnection:
         self._last_rx_us = now_us
 
     def send_hello(self, hello: Hello, *, now_us: int) -> None:
-        """Host (L3) replies with Hello after verifying Init."""
+        """Host replies with Hello after verifying Init."""
         if self.role != "host" or self.state != "INIT_RECEIVED":
             raise ValueError(f"send_hello invalid for role={self.role} state={self.state}")
         raw = encode_frame("hello", hello, ts_us=now_us, max_frame_bytes=self._max_frame_bytes)

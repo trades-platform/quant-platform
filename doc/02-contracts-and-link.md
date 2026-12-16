@@ -38,7 +38,7 @@ packages/qp-contracts/src/qp_contracts/
     errors.py          # WireCode, WireError
     prescan.py         # msgpack 严格预扫描（嵌套≤32、拒重复键/float/bin/ext/控制字符/uint64 溢出）
     frame.py           # 4B 大端长度头 + Envelope + FrameDecoder（读头即拒超限，默认 4 MiB）
-  link/                # qp-link/1（L3 ↔ qp-exec，继承 stdio + 内存回环）
+  link/                # qp-link/1（策略宿主 ↔ qp-exec，继承 stdio + 内存回环）
     errors.py, messages.py, connection.py, lease.py, stream.py, loopback.py
   ctl/                 # qp-ctl/1（本机回环 TCP 无鉴权控制与观测协议）
     errors.py, scope.py, canonical.py, actions.py, messages.py, client.py, server.py
@@ -160,7 +160,7 @@ class ExecProfile(QpStruct, kw_only=True):
     urgency: Literal["LOW", "NORMAL", "HIGH"] = "NORMAL"
     price_guard_mode: Literal["CLAMP", "WAIT"] = "CLAMP"
     max_quote_age_ms: PosI64 = 3000
-    profile_id: ShortStr | None = None        # 只读：由 qp-exec 首次受理补齐冻结，L3 不得填写
+    profile_id: ShortStr | None = None        # 只读：由 qp-exec 首次受理补齐冻结，策略宿主不得填写
     params_canonical: str | None = None       # 只读：由 qp-exec 补齐缺省值后规范化
 ```
 
@@ -219,7 +219,7 @@ class ExecProfile(QpStruct, kw_only=True):
 
 | 栅栏 | 适用 | `current_session` | 额外条件 |
 |---|---|---|---|
-| **C1 紧急撤单** | P0（强停）、P1（减险、TTL 到期、L3 断线、旧目标被替换清理） | `require_live=False`（已认证即可，允许 `DEFERRED`） | 本账户、本身份、`cid` 已知、本地非终态；**不卡 `READY` 与新单门** |
+| **C1 紧急撤单** | P0（强停）、P1（减险、TTL 到期、策略宿主断线、旧目标被替换清理） | `require_live=False`（已认证即可，允许 `DEFERRED`） | 本账户、本身份、`cid` 已知、本地非终态；**不卡 `READY` 与新单门** |
 | **C2 常规撤单** | P2（算法换槽/切片过期）、P3（算法追价） | `require_live=True`（必须 `LIVE`） | 账户 `READY`；P2 不卡新单门，P3 另需新单门 `OPEN`；受 `(strategy, book)` 撤单限额 |
 | **C3 终态查回** | 仅 `CancelAck` 丢失补绑 `cancel_uid` | `require_live=False` | **仅限同域同 scope 下 `is_closed == 1` 且 `state_source == BROKER` 实证终态单**；未实证终态、活动单、`UNKNOWN` 严禁发 C3 |
 
@@ -237,15 +237,15 @@ class ExecProfile(QpStruct, kw_only=True):
 - **信封**：`Envelope{v: Literal[1], t: str, id: PosI64 | None, ts_us: Int64, p: msgspec.Raw}`。
 - **严格 `prescan`**：嵌套深度 ≤ 32；拒绝重复 map 键、非字符串 map 键、msgpack `float`/`bin`/`ext`、超 int64 整数、非法 UTF-8、任何 ASCII 控制字符（`U+0000–U+001F`、`U+007F`）及尾随字节。
 
-## 8. L3 ↔ qp-exec 线协议：`qp-link/1`
+## 8. 策略宿主 ↔ qp-exec 线协议：`qp-link/1`
 
 ### 8.1 传输与派生握手（`qp-exec init → 宿主校验 → hello → welcome`）
 
 ```mermaid
 sequenceDiagram
   participant EXEC as qp-exec (qp-link 服务端)
-  participant Boot as L3 qp_boot.py (-I -S)
-  participant Host as L3 qp_cli.host + Strategy
+  participant Boot as 策略宿主 qp_boot.py (-I -S)
+  participant Host as 策略宿主 qp_cli.host + Strategy
 
   EXEC->>Boot: 派生子进程 (继承 Job + 继承二进制 stdio 管道)
   Note over Boot: 挂载任何目录之前先复制私有协议流<br/>标准 stdin→空设备, stdout→日志, stderr→crash.log
@@ -280,7 +280,7 @@ sequenceDiagram
 |---|---|---|---|
 | `init` / `hello` / `welcome` / `reject` | 双向握手 | HI | 建链与拒绝 |
 | `target` / `withdraw` | H→S | HI | 必须带单调递增信封 `id`；`target` 载荷解码失败保持连接并回 `reject{E_INVALID_TARGET, ref_id}` |
-| `target_ack` / `control` / `feed_changed` / `bye` | S→H（`bye` 双向） | HI | `feed_changed{addr, instance}` 通知 L3 `qp-data` 重启后的新地址（重置累计量并向策略发 `GAP`）；`bye` 必为最后一帧 |
+| `target_ack` / `control` / `feed_changed` / `bye` | S→H（`bye` 双向） | HI | `feed_changed{addr, instance}` 通知策略宿主 `qp-data` 重启后的新地址（重置累计量并向策略发 `GAP`）；`bye` 必为最后一帧 |
 | `hb`（双向各异载荷）/ `target_status` / `book_view` | 双向 | LO | 按键合并（`"hb"`、`("ts", target_id)`、`"book_view"`），只保留最新值；`HostHeartbeat` 可选携带 `triggers: TriggerCounters` 观测计数 |
 
 - 出站队列先 HI（FIFO，满则 `E_BACKPRESSURE` 断连）后 LO；任何入站帧刷新 `last_rx_us`，超时 `hb_timeout_ms` 断连并触发 P1 清理该策略挂单；OPEN 态遇到未知 `t` 忽略（前向兼容）。M1 禁用 `link_outbox`。

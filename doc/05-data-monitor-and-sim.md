@@ -27,8 +27,8 @@ flowchart TB
     TF_AD & QPD_AD --> AGG --> FEED
   end
 
-  L3["子进程 L3 × N (qp_data.client 轻量订阅端)"]
-  GW["L0 qmt-gateway (qpx / qpm / qpd 三身份)"]
+  HOST["策略宿主子进程 × N (qp_data.client 轻量订阅端)"]
+  GW["qmt-gateway (qpx / qpm / qpd 三身份)"]
   TF_EXT["TickFlow 外部行情 API (永只作 SIGNAL)"]
   EXT_ALERT["Webhook 告警 + 机外死人开关心跳 (30s)<br/>(检测 qp-exec 卡死 / qpm 失活 / 断电断网)"]
 
@@ -36,9 +36,9 @@ flowchart TB
   GW -->|"qpm (独立只读 observe_all)"| RECON
   GW -->|"qpd (只读 allow_download)"| QPD_AD
   TF_EXT --> TF_AD
-  FEED -->|"仅数据与 DataStatusEvent"| L3
+  FEED -->|"仅数据与 DataStatusEvent"| HOST
   DATA_PROC -. "stdio 1Hz 健康帧 (自带 sampled_us)" .-> EXEC_PROC
-  EXEC_PROC -. "重启换端口时发 feed_changed 控制帧" .-> L3
+  EXEC_PROC -. "重启换端口时发 feed_changed 控制帧" .-> HOST
   ALERT --> EXT_ALERT
 
   subgraph SIM_BOX["离线回测 / G3 (单进程内存回环, 零常驻服务)"]
@@ -51,14 +51,14 @@ flowchart TB
 
 ## 2. `qp_data`：多源信号分流与回环 TCP `DataFeed`
 
-`qp_data` 分为四个子包：`qp_data.client`（轻量订阅端，R6 禁重依赖，供 L3 使用）、`qp_data.service`（`SourceRouter` + 唯一 Bar 聚合器 + 回环 TCP 服务器，由 qp-exec 派生为子进程 `qp data run`）、`qp_data.sources.<name>`（外部 `SIGNAL` 适配器如 `tickflow`，每源一个 extra）与 `qp_data.store`（M2 Parquet/DuckDB 列存）。
+`qp_data` 分为四个子包：`qp_data.client`（轻量订阅端，R6 禁重依赖，供策略宿主使用）、`qp_data.service`（`SourceRouter` + 唯一 Bar 聚合器 + 回环 TCP 服务器，由 qp-exec 派生为子进程 `qp data run`）、`qp_data.sources.<name>`（外部 `SIGNAL` 适配器如 `tickflow`，每源一个 extra）与 `qp_data.store`（M2 Parquet/DuckDB 列存）。
 
 ### 2.1 `SIGNAL` vs `REFERENCE` 双角色红线
 
 | 角色 / 数据类别 | 唯一可信来源 | 规则与工程依据 |
 |---|---|---|
 | **qp-exec `REFERENCE`（交易日历、合约、qp-exec 定价/护栏报价）** | 仅 `qp-exec` 内 `RefCache`（交易网关侧） | 外部源在任何里程碑均禁作 `REFERENCE`；适配器自报 `REFERENCE` 启动即拒启 |
-| **策略侧参考与历史兜底** | `qmt_qpd`（`qpd-<group>`） | 遵循 L0 `heavy_concurrency=2` 限流：单次 ≤50 标的，`tick` ≤1 天、分钟线 ≤31 天、日线 ≤3660 天，盘中禁用离线重拉 |
+| **策略侧参考与历史兜底** | `qmt_qpd`（`qpd-<group>`） | 遵循 Gateway `heavy_concurrency=2` 限流：单次 ≤50 标的，`tick` ≤1 天、分钟线 ≤31 天、日线 ≤3660 天，盘中禁用离线重拉 |
 | **`SIGNAL`（历史 K 线、高频实时行情、信号 Bar）** | M1 静态绑定 `tickflow`（或 `qmt_qpd`） | 卸载 QMT heavy gate 与 L1 覆盖缓冲；故障仅发 `STALE`/`GAP`，**绝不冻结账户** |
 
 ### 2.2 `src_gen`/`src_seq`、唯一聚合与四步防混料协议
@@ -75,7 +75,7 @@ flowchart TB
 ### 2.3 `qp-data` 子进程控制、无独立管理管道与 `feed_changed`
 
 - **控制通道**：`qp-data` 不暴露独立管理端口，经与父进程 `qp-exec` 的 stdio 控制通道上报 `ready{feed_addr, run_id}` 及 1 Hz 健康帧（自带 `qp-data` 自身 `sampled_us`、各源 `sources[]` 水位证明能力/按封窗方式计数/迟到条数与分页订阅者指标，qp-exec 原样转存供 `runtime_info` 与 `data_subscribers` 展示）。
-- **换源与重启**：M1 `SIGNAL` 数据集静态绑定单一源；换源 = 改配置 + 经 `qp-ctl` 发 `data_restart(run_id)` 让 qp-exec 重启 `qp-data` 子进程（不连带 qp-exec）。重启后 qp-exec 通过 `qp-link` 有序控制帧 `feed_changed{addr, instance}` 通知全部 L3 切换到新实例（以 **`instance` 变化**为准，即便端口复用亦丢弃旧实例迟到数据、重新订阅 `WindowFeed`、重置累计基线并向策略发 `GAP`，数据源变更另发 `SOURCE_CHANGED`）。
+- **换源与重启**：M1 `SIGNAL` 数据集静态绑定单一源；换源 = 改配置 + 经 `qp-ctl` 发 `data_restart(run_id)` 让 qp-exec 重启 `qp-data` 子进程（不连带 qp-exec）。重启后 qp-exec 通过 `qp-link` 有序控制帧 `feed_changed{addr, instance}` 通知全部策略宿主切换到新实例（以 **`instance` 变化**为准，即便端口复用亦丢弃旧实例迟到数据、重新订阅 `WindowFeed`、重置累计基线并向策略发 `GAP`，数据源变更另发 `SOURCE_CHANGED`）。
 - **M1 vs M2**：M1 用本机回环 TCP（`127.0.0.1`）+ 按需缓存 + 静态单源；M2 增加 `qp_data.store`（原始不复权 Parquet + 独立除权因子表 + DuckDB 动态复权）、ZMQ PUB/SUB 实时总线与带 `failback_stable_ms` 的优先级自动主备切换。
 
 ## 3. `qp_monitor`：进程内独立对账器与机外死人开关
@@ -84,7 +84,7 @@ flowchart TB
 
 `qp_monitor` 仅接收 `MonitorEventPort`（绑定独立 `qpm-<execution_group>` 会话与独立 `seq_store`）、`LedgerReadPort` 与 `ExecControlPort`（仅 `freeze`），绝不触碰 Actor 内部状态，且每事件循环拍按上限消费 `qpm` 回调并让出，异常被捕获隔离绝不取消写者。
 
-校准至 L0 事实：外部手工单存 `broker_orders_external`，未关联外部成交不进入北向 `trade` 流（`visibility()` 标明 `external_orders=PARTIAL, unlinked_fills=HIDDEN_IN_STREAM`），`qpx` 绝不代撤外部单。
+校准至 Gateway 事实：外部手工单存 `broker_orders_external`，未关联外部成交不进入北向 `trade` 流（`visibility()` 标明 `external_orders=PARTIAL, unlinked_fills=HIDDEN_IN_STREAM`），`qpx` 绝不代撤外部单。
 
 1. **越权北向身份即时捕获**：`qpm` 收到 `owner != qpx-<execution_group>` 的委托或成交事件，立即触发 P0 越权异常并冻结账户。
 2. **双源周期比对（同进程 ≠ 同时点）**：即便同进程，柜台观测仍存在滞后，比对前必须核对水位、在途与 `Observed.freshness`：
@@ -104,12 +104,12 @@ M1 不部署独立指标服务器与告警套件，改由 `qp-exec` 内的**独�
 
 | 层级 | 离线回测 / G3（M1） | 实时纸面（M2） | 实盘（M1） | 共享同一份代码 |
 |---|---|---|---|:-:|
-| L3 策略 wheel + `qp_contracts` + qp-exec `qp_exec`（Router/Actor/预占/`ExecAlgo`/撤单/WAL/Ledger） | 相同 | 相同 | 相同 | **是** |
+| 策略 wheel + `qp_contracts` + qp-exec `qp_exec`（Router/Actor/预占/`ExecAlgo`/撤单/WAL/Ledger） | 相同 | 相同 | 相同 | **是** |
 | `Clock` / `DataFeed` / `BrokerPort` / `qp-link` 传输 | `SimClock` / `HistoricalFeed` / `SimBrokerPort` / `loopback.shuttle` | `SystemClock` / `LiveFeed` / `SimBrokerPort` / 继承 stdio | `SystemClock` / `LiveFeed` / `QmtBrokerPort` / 继承 stdio | 替换 |
 
 ### 4.2 `SimClock` 四条确定性规则
 所有归档报告记录 `(strategy_id, code_ver, params_hash, plan_hash, session_template_ver, calendar_ver, delay_model, data_snapshot_id, source, derivation, sim_cfg_hash, seed)`：
-1. **同时间戳 5 步事件序**：`(1) 发布此刻可见行情与已封窗口 → (2) 已挂委托撮合与成交回报 → (3) 定时器与 ExecAlgo 唤醒（只产生计划事件，不直接执行策略）→ (4) L3 策略串行回调与新目标提交（同刻固定序：on_data_status → on_target_status → on_schedule(按 id) → on_bar_close(按组内最短周期分钟数、再按组 id)，且回调内拉取严格受冻结快照 visible_seq 约束，按到达记录或合成延迟 bar_end_us + allowed_lateness 排定）→ (5) qp-exec 新发单与撤单入队`；同层按 `(account_id, strategy_id, book_id, symbol, cid)` 字典序打破平局。
+1. **同时间戳 5 步事件序**：`(1) 发布此刻可见行情与已封窗口 → (2) 已挂委托撮合与成交回报 → (3) 定时器与 ExecAlgo 唤醒（只产生计划事件，不直接执行策略）→ (4) 策略宿主串行回调与新目标提交（同刻固定序：on_data_status → on_target_status → on_schedule(按 id) → on_bar_close(按组内最短周期分钟数、再按组 id)，且回调内拉取严格受冻结快照 visible_seq 约束，按到达记录或合成延迟 bar_end_us + allowed_lateness 排定）→ (5) qp-exec 新发单与撤单入队`；同层按 `(account_id, strategy_id, book_id, symbol, cid)` 字典序打破平局。
 2. **下单前 Bar 不可食与多周期不重算流动性**：时刻 $t$ 提交的委托只能与 `bar_start_us >= t + order_latency_us` 的新 Bar 撮合（不能食刚触发它的 5m 或包含同一区间的 60m）；5m 与 60m 是同一批成交的两种视图，撮合只使用基础执行行情与共享成交量池，多订 60m 不多吃流动性。
 3. **同 Bar 多策略共享成交量池**：竞争同一根 Bar 时按到达优先 → 价格优先 → `cid` 字典序共享 `max_participation_bp * bar.volume` 上限。
 4. **市场硬约束与缺口停撮**：遇 `Bar.complete == False`/停牌/缺口停撮；落实涨跌停、T+1/T+0、与预占一致的向上取整 `FeeSchedule` 及 **1.9s 撤单传播延迟 / `DEFERRED`**。纸面撮合不替代 E1 小额柜台核验。

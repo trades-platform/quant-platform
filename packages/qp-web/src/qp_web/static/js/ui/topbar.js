@@ -54,7 +54,7 @@ export function TopBar({ theme, density, onTheme, onDensity }) {
       : html`<${StatusBadge} kind=${holds > 0 ? 'MANUAL_HOLD' : 'DISABLED'} text=${`屏障 ${holds} · 暂停 ${pauses ?? '—'}`} />`}</span>
     <span class="qp-key-badge num" title="qp-web 最近一次收到 qp-exec 应答距今">数据 ${snap.execAgeMs === null ? '—' : fmtAgeMs(snap.execAgeMs)}</span>
     <span class="qp-spacer"></span>
-    ${meta?.web?.l0_url ? html`<a href=${meta.web.l0_url} target="_blank" rel="noopener noreferrer">L0 Gateway 工作台 ↗</a>` : null}
+    ${meta?.web?.gateway_url ? html`<a href=${meta.web.gateway_url} target="_blank" rel="noopener noreferrer">Gateway 工作台 ↗</a>` : null}
     <label class="qp-ident">皮肤
       <select aria-label="皮肤" value=${theme} onChange=${(e) => onTheme(e.currentTarget.value)}>
         ${THEMES.map((t) => html`<option value=${t.id}>${t.name}</option>`)}

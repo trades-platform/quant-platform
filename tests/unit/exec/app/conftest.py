@@ -1,4 +1,7 @@
-"""Fixtures for qp-exec runtime assembly tests: real sim broker + journal, scripted L3 child, sim-time driver."""
+"""Fixtures for qp-exec runtime assembly tests.
+
+Real sim broker + journal, scripted strategy-host child, sim-time driver.
+"""
 
 from __future__ import annotations
 

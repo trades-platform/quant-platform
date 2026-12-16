@@ -1,8 +1,8 @@
 """Exec-side qp-link/1 session hub over inherited stdio pipes (doc/02 §8, doc/03 §3.1 gate 3).
 
 The hub owns the in-memory `conn_gen` lease table (`qp_contracts.link.lease.LeaseTable`) and one session per
-spawned L3 child. Handshake is exec-initiated (`init -> hello -> welcome`): `hello` is compared field by field with
-the spawn registration before the lease is acquired. Business frames are handed to a `TargetHandler`; on any
+spawned strategy-host child. Handshake is exec-initiated (`init -> hello -> welcome`): `hello` is compared field by
+field with the spawn registration before the lease is acquired. Business frames are handed to a `TargetHandler`; on any
 disconnect the lease is released first and the handler is told so it can run P1 cleanup.
 """
 
@@ -242,7 +242,7 @@ class LinkHub:
         return True
 
     def broadcast_feed_changed(self, feed: FeedEndpoint) -> int:
-        """qp-data restarted: remember the endpoint for future `init` and tell every open L3 (HI, ordered).
+        """qp-data restarted: remember the endpoint for future `init` and tell every open strategy host (HI, ordered).
 
         Sessions still in handshake are reconciled right after their `welcome` (see `_on_hello`).
         """

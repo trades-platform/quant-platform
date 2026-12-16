@@ -1,7 +1,7 @@
 """Process-tree root guards: refuse an outer Job, own a KILL_ON_JOB_CLOSE Job (doc/06 §1.1, doc/03 §1).
 
 Windows: `IsProcessInJob` must be false (we are never launched inside someone else's Job), then qp-exec creates its
-own Job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and assigns itself, so `qp-data` and every L3 child inherit
+own Job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and assigns itself, so `qp-data` and every strategy-host child inherit
 it and die with qp-exec. POSIX has no Job objects: the guard is a no-op and children are reaped explicitly.
 """
 

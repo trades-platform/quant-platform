@@ -7,11 +7,11 @@
 ## 1. 职责定位与分期执行边界
 
 `qp_exec` 是平台唯一的交易写入中台与交易进程树根（`qp exec run`），以统一执行身份 `qpx-<execution_group>` 对接 `BrokerPort`，承担：
-1. 接收并校验 L3 策略提交的 `StrategyTarget`（含 `ExecProfile`）；
+1. 接收并校验策略宿主提交的 `StrategyTarget`（含 `ExecProfile`）；
 2. 经纯函数 `qp_exec.router.AccountRouter` 将 `(strategy_id, book)` 逻辑目标映射为各物理账户期望子持仓；
 3. 在每个物理账户的唯一 `qp_exec.actor.AccountActor` 内串行完成目标 → `OrderBiz` 解析、双层预占（`reserve`）、插件化 `ExecAlgo` 拆单（`algo`）、跨账户反向互锁、P0–P3 撤单调度与守恒分账（`ledger`）；
 4. 通过进程内 `qp_exec.ref.RefCache` 直接从交易网关订阅参考报价、合约与日历；
-5. 通过 `qp_exec.ctl` 暴露本机 `qp-ctl/1` 控制与只读观测，并作为唯一父进程托管 `qp-data` 与各 L3 子进程。
+5. 通过 `qp_exec.ctl` 暴露本机 `qp-ctl/1` 控制与只读观测，并作为唯一父进程托管 `qp-data` 与各策略宿主子进程。
 
 | 阶段 | 允许范围 | 明确关闭项（无可达代码路径） |
 |---|---|---|
@@ -53,7 +53,7 @@
 
 1. **qp-exec 全局连接门**：`BrokerPort.current_session(require_live=True)` 非 `None`（已认证且 `LIVE` 且通过 replay 校验）；
 2. **账户交易门（`AccountActorState`）**：`BOOTING → REPLAYING → RECONCILING → READY(新单门 OPEN) / FROZEN(CLOSED) / DRAINING / STOPPED`。凡出现断连、游标缺口、`ResyncFact`、`readiness != READY`、任意 `UNKNOWN`、外部差额或 SQLite 写错，一律立即进 `FROZEN`，禁止一切新单与 P3 改价撤单；
-3. **策略会话与代次门**：精确匹配按 `strategy_id` 索引的 `conn_gen` 且 `target.generation == active_generation`；L3 断线立即转 `ABORTED{DISCONNECTED}` 并 P1 清理该策略挂单；
+3. **策略会话与代次门**：精确匹配按 `strategy_id` 索引的 `conn_gen` 且 `target.generation == active_generation`；策略宿主断线立即转 `ABORTED{DISCONNECTED}` 并 P1 清理该策略挂单；
 4. **目标与委托分离门**：目标终态仅停止派生新切片，不代表在途委托已终态；晚到成交照常按原归属入账。
 
 ### 3.2 9 项写前复核、零让出与立即单片单次 `FULL` 提交
@@ -82,7 +82,7 @@ flowchart TB
   TXD --> RECHK
 ```
 - **安全边界与退路**：
-  - 提交前崩溃：无落盘，L3 未获 ACK，重启后以 `FULL` 重建；
+  - 提交前崩溃：无落盘，策略宿主未获 ACK，重启后以 `FULL` 重建；
   - 提交后、入队前崩溃：库中为 `DISPATCHING`，按 **B2** 不确定发送收敛（不重发、不释占、走屏障核验）；提交后时间复核失败且可证未入队 → 写 `ABORTED_BEFORE_SEND` 释占；存疑 → `UNKNOWN` 立即关账户门；
   - **排队片**（限速/门关/多槽后续片）仍严格走两阶段 `PREPARED → DISPATCHING`；
   - **禁止跨账户同拍合并提交**：防止两 Actor 读同一份提交前方向表各自规划反向单，或在首片让出后连接已换；
@@ -115,7 +115,7 @@ flowchart TB
 - qp-exec 经 `qp_broker_qmt` 在 `qpx` 会话上直接获取**唯一 `REFERENCE` 交易参考源**（日历、合约 `InstrumentMeta`、参考报价 `Quote`），彻底脱离 `qp-data` 与 TickFlow 故障域。
 - **订阅集**：覆盖当前持仓、在途委托与活跃策略配置的标的池；容量不足时相关腿阻塞 `REF_UNAVAILABLE`。
 - **`ref_gen` 独立于 `conn_instance`**：会话重连、同连接快照刷新、退订再订阅或外层 `stale=True` 时，均递增 `ref_gen` 作废旧价，发单前 9 项复核强制校验 `ref_gen` 未变且新鲜。
-- **X1 退路**：若锁定 L0 实测 `qpx` 叠加行情订阅拖慢委托 RPC，仅改 `qp_cli` 装配把 `RefCache` 切到第二条只读网关会话（不复登 `qp-data` 的 `qpd` 身份，永不回退 TickFlow）。
+- **X1 退路**：若锁定 Gateway 实测 `qpx` 叠加行情订阅拖慢委托 RPC，仅改 `qp_cli` 装配把 `RefCache` 切到第二条只读网关会话（不复登 `qp-data` 的 `qpd` 身份，永不回退 TickFlow）。
 
 ## 6. STOCK / CREDIT 双层预占与守恒分账
 
@@ -144,7 +144,7 @@ flowchart TB
 | 优先级 | 栅栏 | 场景 | 受 book P2/P3 限额 |
 |---|---|---|:-:|
 | **P0** | C1 | 强停 / 账户应急清挂单 | 豁免 |
-| **P1** | C1 | 减险、策略停机/切代/崩溃清理、目标 TTL 到期、L3 断线、旧目标被取代清理 | 豁免 |
+| **P1** | C1 | 减险、策略停机/切代/崩溃清理、目标 TTL 到期、策略宿主断线、旧目标被取代清理 | 豁免 |
 | **P2** | C2 | 算法换槽 / 切片过期清理（不卡新单门） | ✔ |
 | **P3** | C2 | 算法追价优化撤单（须 `LIVE + READY + 新单门 OPEN`，按 book DRR 轮询） | ✔ |
 
@@ -161,15 +161,15 @@ flowchart TB
 sequenceDiagram
   participant Client as qp-web / CLI
   participant EXEC as qp-exec (ctl + Actor)
-  participant L3 as 旧 L3 子进程
-  participant GW as L0 Gateway (qpx)
+  participant HOST as 旧策略宿主子进程
+  participant GW as Gateway (qpx)
 
   Client->>EXEC: strat_switch / strat_stop / strat_restart (带 ctx + request_key + 精确版本/run_id)
   EXEC-->>Client: ACCEPTED + operation_id (写 audit_log + long_operations)
 
   rect rgb(254, 249, 195)
-    Note over EXEC,L3: 阶段 1: FENCE (封旧租约 + 旧目标 ABORTED)
-    EXEC->>L3: 封租约 / 终止进程 (非预期退出另走崩溃分支)
+    Note over EXEC,HOST: 阶段 1: FENCE (封旧租约 + 旧目标 ABORTED)
+    EXEC->>HOST: 封租约 / 终止进程 (非预期退出另走崩溃分支)
   end
 
   rect rgb(254, 226, 226)
@@ -191,7 +191,7 @@ sequenceDiagram
     alt 任一校验不符
       Note over EXEC: E_CONFLICT, 事务回滚不激活, long_op=FAILED
     else 全部通过
-      Note over EXEC: 同事务原子激活 (首次建 strategy_active_gen + book_ver=0，无代次 0)<br/>仅原运行态 SPAWN 新代次 L3，原停止态不派生
+      Note over EXEC: 同事务原子激活 (首次建 strategy_active_gen + book_ver=0，无代次 0)<br/>仅原运行态 SPAWN 新代次策略宿主，原停止态不派生
     end
   end
 ```
@@ -204,4 +204,4 @@ sequenceDiagram
   - `strat_switch`：`FENCE`（封旧会话、旧目标置 `ABORTED{FENCED}`）→ `CANCEL / VERIFY`（逐单 P1 清旧单至 `BROKER` 实证终态、成交入账齐全且预占核验完毕）→ 在**提交激活的同一个 qp-exec 串行事务**内复验目标代次为 `REGISTERED`、环境清单与期望版本（`expected_active_generation`、`expected_book_ver`）、共享账户分配总额（计入其他已激活策略及 `STOPPED` 但仍有持仓/资源的策略，不重复计入本策略旧代次）、固定 `book` 名与未清持仓/负债账户路由不可删（平台配置版本变化时重跑登记校验），任一不符则以 `E_CONFLICT` 结束不激活，通过后同事务原子激活（首次激活原子创建 `strategy_active_gen` 激活行与 `book_ver = 0` 的 book 行，无代次 0）；策略原本在运行则派生新实例，原本停止则不派生；
   - **崩溃不自启**：非预期退出置 `STOPPED(CRASHED(code))`、写审计、发 Webhook 并走 `CANCEL → VERIFY`；
   - **重启不自启**：qp-exec 启动事务把所有 `RUNNING` 策略改为 `STOPPED(PLATFORM_RESTART)` 并记录 `last_run`（仅紧邻 `boot_seq - 1`），由人核验后按清单逐个确认启动；
-  - **`qp-data` 子进程**：qp-exec 派生并经 stdio 接收 `ready{feed_addr}` 与 1 Hz 健康帧；崩溃退避重启，换端口后向全部 L3 发有序 `feed_changed{addr, instance}` 控制帧。
+  - **`qp-data` 子进程**：qp-exec 派生并经 stdio 接收 `ready{feed_addr}` 与 1 Hz 健康帧；崩溃退避重启，换端口后向全部策略宿主发有序 `feed_changed{addr, instance}` 控制帧。
