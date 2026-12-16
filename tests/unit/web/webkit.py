@@ -99,6 +99,7 @@ class FakeL2:
     requests: list[ValidatedCtlRequest] = field(default_factory=list)
     answer_pings: bool = True
     drop_on_write: bool = False
+    watch_gate: asyncio.Event | None = None  # when set, the `watch` reply is held until the event fires
     port: int = 0
     topic_vers: dict[str, int] = field(default_factory=dict)
     _server: asyncio.base_events.Server | None = None
@@ -167,6 +168,8 @@ class FakeL2:
                         continue
                     if ev.spec.kind == "write" and self.drop_on_write:
                         return
+                    if ev.action == "watch" and self.watch_gate is not None:
+                        await self.watch_gate.wait()
                     out = self.handlers.get(ev.action, self.default)(ev)
                     if isinstance(out, tuple):
                         conn.send_error(ev.req_id, out[0], now_us=1_800_000_000_000_000, detail=out[1])

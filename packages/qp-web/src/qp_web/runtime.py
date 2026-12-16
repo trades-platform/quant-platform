@@ -214,10 +214,7 @@ class L2Link:
             await write.aclose("identity mismatch")
             raise CtlConnectError("read and write connections disagree on identity or capabilities")
         self._identity_mismatch = False
-        self.read, self.write = read, write
-        self.capabilities = read.capabilities
         self.last_welcome = w_read
-        self.l2_fresh_us = now_us()
         self.topic_vers = {}
         try:
             ans = await read.request("watch", WatchParams(topics=ALL_TOPICS), timeout_s=self.cfg.timing.read_timeout_s)
@@ -226,9 +223,14 @@ class L2Link:
                 raise CtlConnectError(f"watch rejected: {code}")
             watched = msgspec.msgpack.decode(ans.resp.result, type=WatchResult)
         except (CtlConnectError, CtlDisconnected, TimeoutError, msgspec.DecodeError, msgspec.ValidationError) as exc:
-            await self._close_pair()
+            await read.aclose("watch failed")
+            await write.aclose("watch failed")
             raise CtlConnectError(f"watch failed: {exc}") from exc
         self.topic_vers = {str(t): v for t, v in watched.topic_vers.items()}
+        # The link is published (connected / live, usable for cache reads) only once the watch is established.
+        self.read, self.write = read, write
+        self.capabilities = read.capabilities
+        self.l2_fresh_us = now_us()
 
     def check_event(self, event: CtlEvent) -> str:
         """'ok', 'gap' (topic_ver not exactly last+1: new cache epoch) or 'boot' (another L2 boot: drop the link)."""
