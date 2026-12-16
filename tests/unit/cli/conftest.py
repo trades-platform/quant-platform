@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 STRATEGY_MODULE = r'''
+import asyncio
 import json
 import msgspec
 from qp_contracts.model.target import StrategyTarget, TargetLeg
@@ -31,6 +32,7 @@ class Params(msgspec.Struct, frozen=True, kw_only=True):
     submit_on_start: bool = False
     schedule_at: str = ""
     window_symbols: tuple[str, ...] = ()
+    start_delay_ms: int = 0
 
 
 def _log(ctx, kind, **fields):
@@ -41,7 +43,9 @@ def _log(ctx, kind, **fields):
 
 class Strat:
     async def on_start(self, ctx):
-        _log(ctx, "start", strategy_id=ctx.strategy_id, generation=ctx.generation)
+        if ctx.params.start_delay_ms:
+            await asyncio.sleep(ctx.params.start_delay_ms / 1000)
+        _log(ctx, "start", strategy_id=ctx.strategy_id, generation=ctx.generation, now_us=ctx.clock.now_us())
         if ctx.params.submit_on_start:
             ack = await ctx.submit(StrategyTarget(
                 strategy_id=ctx.strategy_id, book=ctx.book, generation=ctx.generation,

@@ -77,21 +77,30 @@ class SystemClock:
 
 
 class SyncedClock:
-    """Local monotonic clock re-based on L2's `server_us` (L2 is the time authority; sim L2 runs a SimClock).
+    """Strategy clock re-based on L2's `server_us` (L2 is the time authority; a sim L2 runs a SimClock).
 
-    Never goes backwards: a re-sync that would move time back only slows the clock until it catches up.
+    Before the first sync it reads the base clock but records nothing, so a sync to an earlier (historical
+    sim) time is honoured. After that it never goes backwards: a re-sync that would move time back only
+    slows the clock until it catches up. Link heartbeat/timeout timing never uses this clock.
     """
 
     def __init__(self, base: Clock | None = None) -> None:
         self._base = base or SystemClock()
         self._offset = 0
         self._last = 0
+        self.synced = False
 
     def sync(self, server_us: int) -> None:
         self._offset = server_us - self._base.now_us()
+        if not self.synced:
+            self.synced = True
+            self._last = 0
 
     def now_us(self) -> int:
-        now = max(self._last, self._base.now_us() + self._offset)
+        now = self._base.now_us() + self._offset
+        if not self.synced:
+            return now
+        now = max(self._last, now)
         self._last = now
         return now
 
@@ -248,7 +257,13 @@ def _default_data_client(client_id: str, clock: Clock) -> DataClient:
     return TcpDataClient(client_id=client_id, now_us_fn=clock.now_us)
 
 
+def _wall_us() -> int:
+    return time.time_ns() // 1000
+
+
 class StrategyHost:
+    _link_now = staticmethod(_wall_us)
+
     def __init__(
         self,
         transport: LinkTransport,
@@ -271,7 +286,7 @@ class StrategyHost:
         self._opt = options or HostOptions()
         self._conn = LinkConnection(
             "host",
-            now_us=self.clock.now_us(),
+            now_us=self._link_now(),
             config=LinkConfig(hb_timeout_ms=self._opt.handshake_timeout_ms),
         )
         self.kv = MemoryKV()
@@ -309,6 +324,9 @@ class StrategyHost:
         self.l2_paused = False
         self.loop_lag_ms = 0
         self._closed_evt = asyncio.Event()
+        self._sync_evt = asyncio.Event()
+        self._feed_lock = asyncio.Lock()
+        self._subscribed: set[str] = set()
 
     # ------------------------------------------------------------------ accessors
 
@@ -364,7 +382,7 @@ class StrategyHost:
                     reader.cancel()
                     break
                 data = reader.result()
-                now = self.clock.now_us()
+                now = self._link_now()
                 if not data:
                     self._handle(self._conn.receive_eof(now_us=now))
                     break
@@ -398,7 +416,7 @@ class StrategyHost:
             t0 = loop.time()
             await asyncio.sleep(interval)
             self.loop_lag_ms = max(0, int((loop.time() - t0 - interval) * 1000))
-            self._handle(self._conn.tick(now_us=self.clock.now_us()))
+            self._handle(self._conn.tick(now_us=self._link_now()))
             await self._flush()
             if self._conn.state == "CLOSED":
                 self._closed_evt.set()
@@ -408,7 +426,7 @@ class StrategyHost:
         self._failure = reason
         _LOG.error("host failure %s: %s", code.value, reason)
         if self._conn.state != "CLOSED":
-            self._conn.close(code, reason, now_us=self.clock.now_us())
+            self._conn.close(code, reason, now_us=self._link_now())
         self._closed_code = code
 
     # ------------------------------------------------------------------ link events
@@ -466,7 +484,7 @@ class StrategyHost:
             plan_hash=resolved.plan_hash,
             plan_summary=resolved.summary,
         )
-        self._conn.send_hello(hello, now_us=self.clock.now_us())
+        self._conn.send_hello(hello, now_us=self._link_now())
 
     def _on_message(self, payload: object) -> None:
         if isinstance(payload, TargetAck):
@@ -481,6 +499,7 @@ class StrategyHost:
             self.l2_state = payload.l2_state
             if self._synced is not None:
                 self._synced.sync(payload.server_us)
+                self._sync_evt.set()
         elif isinstance(payload, Control):
             self._on_control(payload)
         elif isinstance(payload, FeedChanged):
@@ -500,7 +519,7 @@ class StrategyHost:
         hb = HostHeartbeat(
             state=self.state, loop_lag_ms=self.loop_lag_ms, data_lag_ms=0, triggers=self.counters.snapshot()
         )
-        self._handle(self._conn.send(hb, now_us=self.clock.now_us()))
+        self._handle(self._conn.send(hb, now_us=self._link_now()))
 
     def _fail_pending(self, exc: BaseException) -> None:
         for fut in self._pending.values():
@@ -510,20 +529,40 @@ class StrategyHost:
 
     # ------------------------------------------------------------------ start-up after welcome
 
+    async def _attach_feed(self, addr: str, instance: str) -> bool:
+        """Connect a fresh data client; on failure keep the current feed/calendar untouched. Caller holds the lock."""
+        client = self._data_factory(self.init.strategy_id, self.clock)
+        try:
+            await client.connect(addr, expected_instance=instance)
+            calendar = await client.session_calendar(self.clock)
+        except Exception as exc:
+            _LOG.warning("data feed %s unavailable (%s: %s)", addr, type(exc).__name__, exc)
+            self.state = HostState.DEGRADED
+            with contextlib.suppress(Exception):
+                await client.close()
+            return False
+        self._data = client
+        self.calendar = calendar
+        return True
+
+    async def _await_clock_sync(self) -> None:
+        """Strategy time comes from L2: wait (bounded) for the first `ServerHeartbeat.server_us` before on_start."""
+        if self._synced is None or self._synced.synced:
+            return
+        interval_ms = self._welcome.hb_interval_ms if self._welcome is not None else 1000
+        try:
+            await asyncio.wait_for(self._sync_evt.wait(), timeout=interval_ms * 3 / 1000)
+        except TimeoutError:
+            _LOG.warning("no L2 heartbeat within %d ms; strategy clock not yet synced to L2", interval_ms * 3)
+
     async def _start(self) -> None:
         init = self.init
-        try:
-            if init.feed.addr != "none":
-                client = self._data_factory(init.strategy_id, self.clock)
-                await client.connect(init.feed.addr, expected_instance=init.feed.instance)
-                self._data = client
-                self.calendar = await client.session_calendar(self.clock)
-            else:
+        async with self._feed_lock:
+            if init.feed.addr != "none" and self._data is None:
+                await self._attach_feed(init.feed.addr, init.feed.instance)
+            if self.calendar is None:
                 self.calendar = self._fallback_calendar
-        except Exception as exc:
-            _LOG.warning("data feed unavailable (%s: %s); continuing without market data", type(exc).__name__, exc)
-            self.state = HostState.DEGRADED
-            self.calendar = self._fallback_calendar
+        await self._await_clock_sync()
         done = asyncio.get_running_loop().create_future()
 
         async def on_start(_frame: _Frame) -> None:
@@ -538,7 +577,8 @@ class StrategyHost:
         if self._failure is not None or self._stopping:
             return
         self._started = True
-        await self._subscribe_windows()
+        async with self._feed_lock:
+            await self._subscribe_windows()
         if self.triggers.plan.schedules:
             self._spawn(self._schedule_loop())
         if self.state == HostState.WARMING:
@@ -547,6 +587,7 @@ class StrategyHost:
         await self._flush()
 
     async def _subscribe_windows(self) -> None:
+        """Exactly one subscription per WindowSpec id (caller holds `_feed_lock`)."""
         plan = self.triggers.plan
         if not plan.windows:
             return
@@ -555,6 +596,8 @@ class StrategyHost:
             self.state = HostState.DEGRADED
             return
         for ws in plan.windows:
+            if ws.id in self._subscribed:
+                continue
             sub = await self._data.subscribe_windows(
                 group_id=ws.id,
                 symbols=ws.symbols,
@@ -562,21 +605,21 @@ class StrategyHost:
                 on_close=self._on_window_close,
                 on_status=self._on_feed_status,
             )
+            self._subscribed.add(ws.id)
             self._subs.append(sub)
 
     async def _on_feed_changed(self, msg: FeedChanged) -> None:
-        try:
+        async with self._feed_lock:
             if self._data is None:
-                client = self._data_factory(self.init.strategy_id, self.clock)
-                await client.connect(msg.addr, expected_instance=msg.instance)
-                self._data = client
-                self.calendar = await client.session_calendar(self.clock)
-                await self._subscribe_windows()
+                # Before on_start finishes, `_start` subscribes; afterwards only the missing windows are added.
+                if await self._attach_feed(msg.addr, msg.instance) and self._started:
+                    await self._subscribe_windows()
             else:
-                await self._data.handle_feed_changed(addr=msg.addr, instance=msg.instance)
-        except Exception as exc:
-            _LOG.warning("feed_changed handling failed: %s: %s", type(exc).__name__, exc)
-            self.state = HostState.DEGRADED
+                try:
+                    await self._data.handle_feed_changed(addr=msg.addr, instance=msg.instance)
+                except Exception as exc:
+                    _LOG.warning("feed_changed handling failed: %s: %s", type(exc).__name__, exc)
+                    self.state = HostState.DEGRADED
         if not self._subs:
             gap = DataStatusEvent(
                 kind="GAP",
@@ -750,7 +793,7 @@ class StrategyHost:
         fut: asyncio.Future[TargetAck] = asyncio.get_running_loop().create_future()
         self._pending[target.target_id] = fut
         self._frame_id += 1
-        self._handle(self._conn.send(target, now_us=self.clock.now_us(), frame_id=self._frame_id))
+        self._handle(self._conn.send(target, now_us=self._link_now(), frame_id=self._frame_id))
         await self._flush()
         try:
             ack = await asyncio.wait_for(fut, timeout=self._opt.submit_timeout_s)
@@ -763,7 +806,7 @@ class StrategyHost:
         self._check_open()
         self._frame_id += 1
         msg = Withdraw(book=self.init.book, reason=reason)
-        self._handle(self._conn.send(msg, now_us=self.clock.now_us(), frame_id=self._frame_id))
+        self._handle(self._conn.send(msg, now_us=self._link_now(), frame_id=self._frame_id))
         await self._flush()
 
     # ------------------------------------------------------------------ shutdown
@@ -772,7 +815,7 @@ class StrategyHost:
         """Strategy-side graceful stop: run `on_stop`, then send `bye{E_NORMAL}`."""
         await self._stop_strategy()
         if self._conn.state != "CLOSED":
-            self._conn.close(LinkCode.E_NORMAL, reason[:200], now_us=self.clock.now_us())
+            self._conn.close(LinkCode.E_NORMAL, reason[:200], now_us=self._link_now())
             self._closed_code = LinkCode.E_NORMAL
             await self._flush()
         self._closed_evt.set()
@@ -813,6 +856,6 @@ class StrategyHost:
             with contextlib.suppress(BaseException):
                 await task
         if self._conn.state != "CLOSED":
-            self._conn.close(LinkCode.E_NORMAL, "host exit", now_us=self.clock.now_us())
+            self._conn.close(LinkCode.E_NORMAL, "host exit", now_us=self._link_now())
         await self._flush()
         self._transport.close()
