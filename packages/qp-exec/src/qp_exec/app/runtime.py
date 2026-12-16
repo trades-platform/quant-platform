@@ -1,10 +1,12 @@
 """`qp l2 run` assembly: lock -> journal cold start -> actors/link/ctl -> serve -> shutdown state machine.
 
 Start order (doc/04 §1, §6.1; doc/06 §1.2):
-1. `l2.status.json` = STARTING (before the DB is touched) and the process-tree Job guard (outer Job refused);
-2. `Journal.open` takes `<exec_db>.lock`, verifies identity (B5) and runs the single cold-start transaction;
+1. take `<exec_db>.lock` first; only the lock holder may write `l2.status.json` (STARTING), so a refused second
+   instance never clobbers the live instance's status file; then the process-tree Job guard (outer Job refused);
+2. `Journal.open` (with that lock) verifies identity (B5) and runs the single cold-start transaction;
 3. status gets `db_id` / `boot_seq`; RefCache, one `AccountActor` per account, link hub, intake, children;
-4. broker session opened with a per-account fact router; `qp-ctl` starts on loopback; pumps start.
+4. broker session opened with a per-account fact router; `qp-ctl` starts on loopback; pumps start; the optional
+   out-of-band monitor (`RuntimePorts.monitor_factory`) starts on its own session and ticks periodically.
 
 Shutdown (doc/04 §6): `shutdown` -> DRAINING (journal) -> P0 per known order + quiet DB double check ->
 serial `commit_drain` -> STOPPING -> reap children, close link + broker -> `finish_clean` -> STOPPED_CLEAN in
@@ -22,12 +24,16 @@ from typing import Any, Literal
 
 from qp_contracts.ctl.messages import CtlLimits
 from qp_contracts.ctl.server import CtlServerIdentity
-from qp_contracts.enums import L2LifecycleState, L2State, Readiness
+from qp_contracts.enums import FreezeReason, L2LifecycleState, L2State, Readiness
 from qp_contracts.link.errors import LinkCode
 from qp_contracts.link.lease import LeaseTable
 from qp_contracts.link.messages import FeedEndpoint, Withdraw
 from qp_contracts.model.common import ExecDomain as WireDomain
 from qp_contracts.model.ctl_views import (
+    DataSubscriberView,
+    Evidence,
+    FreezeAck,
+    FreezeScope,
     PlatformConfigView,
     QueueDepthView,
     RuntimeInfoView,
@@ -55,12 +61,24 @@ from qp_exec.app.intake import IntakeDeps, TargetIntake
 from qp_exec.app.job import JobGuard, process_create_us
 from qp_exec.app.ops import OpsDeps, StrategyOps
 from qp_exec.app.pump import ActorHost, HostOptions, QuoteRelay, RelayingSource
+from qp_exec.app.seams import DataHealthSource, MonitorFactory, ReconMonitor
 from qp_exec.app.status import STARTING, L2Status, StatusFileWriter
-from qp_exec.ctl import AccountInfo, CommittedWrite, CtlServer, CtlServerOptions, CtlService, TopicBus
+from qp_exec.ctl import (
+    CTL_SERVER_CAPABILITIES,
+    AccountInfo,
+    CommittedWrite,
+    CtlServer,
+    CtlServerOptions,
+    CtlService,
+    LiveFacts,
+    StrategyLive,
+    TopicBus,
+)
 from qp_exec.ctl.service import STRATEGY_LONG_ACTIONS
 from qp_exec.journal import DrainCheck, Journal, JournalIdentity, barriers, lifecycle, meta, orders, pauses, streams
 from qp_exec.journal.errors import IdentityMismatchError
 from qp_exec.journal.journal import wall_clock_us
+from qp_exec.journal.lock import ExecDbLock
 from qp_exec.journal.model import DRAINING, RUNNING, STOPPED_CLEAN, STOPPING
 from qp_exec.journal.rows import fetch_one, scalar_int
 from qp_exec.link.hub import LinkHub, LinkSessionInfo, SpawnRegistration, WelcomeState
@@ -86,6 +104,8 @@ class RuntimePorts:
     alert_transport: Transport = http_post
     recon_health: ReconHealth | None = None
     broker_start: Literal["STORED", "EARLIEST"] = "STORED"
+    monitor_factory: MonitorFactory | None = None
+    data_health: DataHealthSource | None = None
 
 
 class FactRouter:
@@ -93,6 +113,8 @@ class FactRouter:
 
     A `SessionFact` from a foreign `ExecDomain` (gateway_id / identity drift) is never delivered: the router
     calls `on_identity_mismatch` so the runtime freezes every account (doc/04 §1.4, fail-closed).
+    After an account-scoped order / trade / cancel fact was handled, `on_applied(account_id)` lets the runtime
+    invalidate the ledger views (`ledger_changed`).
     """
 
     def __init__(
@@ -100,10 +122,12 @@ class FactRouter:
         actors: dict[str, AccountActor],
         domain: WireDomain | None = None,
         on_identity_mismatch: Callable[[str], None] | None = None,
+        on_applied: Callable[[str], None] | None = None,
     ) -> None:
         self._actors = actors
         self._domain = domain
         self._on_mismatch = on_identity_mismatch
+        self._on_applied = on_applied
         self.unrouted = 0
         self.rejected = 0
 
@@ -123,6 +147,8 @@ class FactRouter:
             self.unrouted += 1
             return
         await actor.on_fact(fact)
+        if self._on_applied is not None and not isinstance(fact, ReadinessFact | ReplayDoneFact):
+            self._on_applied(acct)
 
 
 class L2Runtime:
@@ -156,6 +182,9 @@ class L2Runtime:
         self.loop_lag_max_ms = 0
         self.loop_sampled_us: int | None = None
         self.journal_faults = 0
+        self.post_commit_errors = 0
+        self.monitor: ReconMonitor | None = None
+        self.monitor_errors = 0
 
     # ------------------------------------------------------------------ accessors
 
@@ -191,18 +220,29 @@ class L2Runtime:
 
     async def start(self) -> None:
         cfg = self.config
-        self.status.publish(lifecycle_state=STARTING)
         try:
+            # The lock comes first: STARTING is never written by an instance that does not hold exec.db.lock.
+            lock: ExecDbLock | None = ExecDbLock.acquire(cfg.db_path)
+        except BaseException:
+            await self.close()
+            raise
+        try:
+            self.status.publish(lifecycle_state=STARTING)
             self._job = JobGuard.establish(refuse_outer=cfg.refuse_outer_job)
+            owned, lock = lock, None
             self._journal = Journal.open(
                 cfg.db_path,
                 JournalIdentity(cfg.domain, cfg.db_id),
                 clock=self.clock,
                 on_fault=self._on_fault,
                 on_gate_frozen=self._on_gate_frozen,
+                on_post_commit_error=self._on_post_commit_error,
+                lock=owned,
             )
             await self._assemble()
         except BaseException:
+            if lock is not None:
+                lock.release()
             await self.close()
             raise
 
@@ -278,23 +318,31 @@ class L2Runtime:
         ctl = CtlServer(
             service, self.ctl_identity, clock=self.clock, options=CtlServerOptions(cfg.ctl_host, cfg.ctl_port)
         )
-        self._components = _Components(ref, relay, bus, alerts, hub, hosts, intake, ops, children, data, ctl)
-        router = FactRouter(actors, self._wire_domain(), self._on_identity_mismatch)
+        self._components = _Components(ref, relay, bus, alerts, hub, hosts, intake, ops, children, data, ctl, service)
+        router = FactRouter(actors, self._wire_domain(), self._on_identity_mismatch, self._on_fact_applied)
         await broker.open(router, [s.account_id for s in cfg.accounts], ports.broker_start)
         with contextlib.suppress(Exception):
             await ref.load_calendar()
-        host, port = await ctl.start()
+        await self._serve(relay)
+
+    async def _serve(self, relay: QuoteRelay) -> None:
+        comp, j = self.c, self.journal
+        host, port = await comp.ctl.start()
         self.status.publish(ctl_addr=f"{host}:{port}")
-        alerts.start()
+        comp.alerts.start()
         self._spawn(self._pump_loop())
-        self._spawn(relay.run(list(hosts.values())))
+        self._spawn(relay.run(list(comp.hosts.values())))
         self._spawn(self._lag_loop())
         self._spawn(self._cash_loop())
-        if data is not None:
-            data.start()
+        if comp.data is not None:
+            comp.data.start()
+        if self.ports.monitor_factory is not None:
+            await self._start_monitor(self.ports.monitor_factory)
         report = j.cold_start_report
         if report.branch != "CLEAN":
-            alerts.alert("CRITICAL", "cold_start", f"unclean previous exit: {report.branch}", boot_seq=report.boot_seq)
+            comp.alerts.alert(
+                "CRITICAL", "cold_start", f"unclean previous exit: {report.branch}", boot_seq=report.boot_seq
+            )
 
     def _verify_broker_identity(self, broker: BrokerPort) -> None:
         """B5: the adapter's ExecDomain must equal exec_meta (gateway_id) and the configured identity."""
@@ -311,6 +359,11 @@ class L2Runtime:
         d = self.journal.domain
         return WireDomain(broker_id=d.broker_id, gateway_id=d.gateway_id, identity=d.exec_identity)
 
+    def _on_fact_applied(self, account_id: str) -> None:
+        comp = self._components
+        if comp is not None:
+            comp.bus.publish("ledger_changed", (f"ACCOUNT:{account_id}",))
+
     def _on_identity_mismatch(self, detail: str) -> None:
         self.freeze_all(f"identity:{detail}"[:64])
 
@@ -324,6 +377,35 @@ class L2Runtime:
             if not already:
                 comp.bus.publish("gate_changed", (f"ACCOUNT:{acct}",))
         comp.alerts.alert("CRITICAL", "accounts_frozen", reason)
+
+    async def _start_monitor(self, factory: MonitorFactory) -> None:
+        """The monitor runs on its own observe-all session; a failure to start is alerted, never fatal."""
+        try:
+            monitor = factory(self)
+            await monitor.start()
+        except Exception as exc:
+            self.monitor_errors += 1
+            self.c.alerts.alert("CRITICAL", "monitor_start", f"monitor not started: {type(exc).__name__}")
+            return
+        self.monitor = monitor
+        self._spawn(self._monitor_loop(monitor))
+
+    async def _monitor_loop(self, monitor: ReconMonitor) -> None:
+        interval = self.config.timing.recon_interval_ms / 1000
+        while True:
+            try:
+                await monitor.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self.monitor_errors += 1
+            await asyncio.sleep(interval)
+
+    async def _close_monitor(self) -> None:
+        monitor, self.monitor = self.monitor, None
+        if monitor is not None:
+            with contextlib.suppress(Exception):
+                await monitor.close()
 
     def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
         task = asyncio.get_running_loop().create_task(coro)
@@ -345,6 +427,7 @@ class L2Runtime:
         if self._drain_task is not None:
             self._drain_task.cancel()
         await self._cancel_tasks()
+        await self._close_monitor()
         comp = self._components
         if comp is not None:
             await comp.ops.drain_tasks()
@@ -418,9 +501,8 @@ class L2Runtime:
                 return Health(False, f"actor {host.account_id} stalled")
         if self.journal_faults:
             return Health(False, "journal write fault")
-        if self.ports.recon_health is not None:
-            return self.ports.recon_health()
-        return Health(True)
+        recon = self.monitor.health if self.monitor is not None else self.ports.recon_health
+        return Health(True) if recon is None else recon()
 
     # ------------------------------------------------------------------ journal listeners
 
@@ -432,12 +514,22 @@ class L2Runtime:
             self.freeze_all(f"journal_fault:{type(exc).__name__}"[:64])
             comp.bus.publish("module_changed", ("journal",))
 
+    def _on_post_commit_error(self, exc: BaseException) -> None:
+        """A committed write's `after_commit` callback failed: report and degrade, never fault the gates."""
+        self.post_commit_errors += 1
+        comp = self._components
+        if comp is not None:
+            comp.service.on_post_commit_error(exc)
+            comp.alerts.alert("WARN", "post_commit", f"after_commit failed: {type(exc).__name__}")
+
     def _on_gate_frozen(self, account_id: str, reason: str) -> None:
         self._gate_vers[account_id] = self._gate_vers.get(account_id, 0) + 1
         comp = self._components
         if comp is None:
             return
         comp.bus.publish("gate_changed", (f"ACCOUNT:{account_id}",))
+        if reason in ("manual", "monitor_freeze"):
+            comp.bus.publish("barrier_updated", (f"ACCOUNT:{account_id}",))
         if reason == "unknown_order":
             comp.bus.publish("unknown_detected", (f"ACCOUNT:{account_id}",))
             comp.alerts.alert("CRITICAL", "unknown_order", f"account {account_id} frozen", account_id=account_id)
@@ -501,6 +593,7 @@ class L2Runtime:
             l2_boot_id=self.l2_boot_id,
             lifecycle_state=L2LifecycleState(self.lifecycle_state()),
             limits=CtlLimits(),
+            capabilities=CTL_SERVER_CAPABILITIES,
         )
 
     def accounts(self) -> Sequence[AccountInfo]:
@@ -537,6 +630,37 @@ class L2Runtime:
             gate_state_ver=self._gate_vers.get(account_id, 0),
             actor_pending_inputs=0 if host is None else host.mailbox_depth,
         )
+
+    def live_facts(self) -> LiveFacts:
+        comp = self.c
+        session = self.broker.current_session(require_live=True)
+        strategies: dict[str, StrategyLive] = {}
+        for snap in comp.children.snapshots():
+            strategies[snap.strategy_id] = StrategyLive(snap.state, comp.hub.lease_lookup(snap.strategy_id) is not None)
+        for link in comp.hub.snapshots():
+            if link.strategy_id not in strategies:
+                strategies[link.strategy_id] = StrategyLive(
+                    "ABSENT", comp.hub.lease_lookup(link.strategy_id) is not None
+                )
+        return LiveFacts(
+            l2_state=self.l2_state(),
+            session_live=session is not None and not session.authenticated_only,
+            fee_overflow_accounts=frozenset(self.fee_overflow_accounts()),
+            readiness={a: h.actor.readiness for a, h in comp.hosts.items()},
+            strategies=strategies,
+        )
+
+    def data_subscribers(self) -> tuple[DataSubscriberView, ...]:
+        src = self.ports.data_health
+        return () if src is None else src.subscribers()
+
+    def monitor_freeze(self, scope: FreezeScope, reason: FreezeReason, evidence: Evidence) -> FreezeAck:
+        """`ExecControlPort.freeze` target: one audited, idempotent MANUAL_HOLD barrier (gate closes on commit)."""
+        ack = self.c.service.freeze_internal(scope, reason, evidence)
+        self.c.alerts.alert(
+            "CRITICAL", "monitor_freeze", f"{scope.account_id} frozen: {reason.value}", account_id=scope.account_id
+        )
+        return ack
 
     def strategy_run_id(self, strategy_id: str) -> str | None:
         key = self.c.children.current(strategy_id)
@@ -651,6 +775,7 @@ class L2Runtime:
             await comp.data.stop()
         comp.hub.close_all()
         await self._cancel_tasks()
+        await self._close_monitor()
         with contextlib.suppress(Exception):
             await self.broker.close()
         self.journal.finish_clean()
@@ -678,3 +803,4 @@ class _Components:
     children: StrategyChildren
     data: DataChild | None
     ctl: CtlServer
+    service: CtlService

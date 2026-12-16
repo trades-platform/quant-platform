@@ -6,13 +6,14 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from qp_contracts.enums import AccountType, L2LifecycleState, ObsState
+from qp_contracts.enums import AccountType, L2LifecycleState, ObsState, TargetState
 from qp_contracts.model.common import ExecDomain as WireDomain
 from qp_contracts.model.ctl_views import (
     AccountCapsView,
     AccountStaticView,
     ActorRuntimeView,
     ChildProcRuntimeView,
+    CurrentTargetRef,
     LinkBackpressureView,
     ObsStatus,
     PlatformConfigView,
@@ -129,7 +130,6 @@ def runtime_info(rt: L2Runtime) -> RuntimeInfoView:
         loop_state = "STALE"
     alert_on = cfg.alerts.webhook_url is not None or cfg.alerts.heartbeat_url is not None
     ref = c.ref
-    data = c.data
     return RuntimeInfoView(
         env=cfg.env,
         execution_group=cfg.execution_group,
@@ -165,7 +165,7 @@ def runtime_info(rt: L2Runtime) -> RuntimeInfoView:
             subscribed_cnt=len(ref.subscribed_symbols),
             ref_gen=ref.ref_gen,
         ),
-        recon=RuntimeReconView(obs=_obs("DISABLED" if rt.ports.recon_health is None else "OK", now)),
+        recon=_recon_view(rt, now),
         alert=RuntimeAlertView(
             obs=_obs("OK" if alert_on else "DISABLED", now),
             queue_depth=c.alerts.queue_depth,
@@ -177,16 +177,62 @@ def runtime_info(rt: L2Runtime) -> RuntimeInfoView:
             obs=_obs("OK", now), conn_count=c.ctl.stats.conn_count, slow_disconnects=c.ctl.stats.slow_disconnects
         ),
         gateway=RuntimeGatewayView(obs=_obs("UNOBSERVED", None)),
-        data=RuntimeDataView(
-            obs=_obs("DISABLED" if data is None else ("OK" if data.status.state == "LIVE" else "STALE"), now),
-            proc_state="ABSENT" if data is None else data.status.state,
-            run_id=None if data is None else data.status.run_id,
-            feed_addr=None if data is None or data.status.feed is None else data.status.feed.addr,
-        ),
+        data=_data_view(rt, now),
         actors=_actor_views(rt),
         children=_children_views(rt),
         truncated=len(cfg.accounts) > MAX_ACTORS,
     )
+
+
+def _recon_view(rt: L2Runtime, now: int) -> RuntimeReconView:
+    if rt.monitor is not None:
+        try:
+            return rt.monitor.recon_view()
+        except Exception:
+            return RuntimeReconView(obs=_obs("STALE", now))
+    return RuntimeReconView(obs=_obs("DISABLED" if rt.ports.recon_health is None else "OK", now))
+
+
+def _data_view(rt: L2Runtime, now: int) -> RuntimeDataView:
+    """Child process state from the supervisor; sources and freshness from the latest stdio health frame."""
+    data = rt.c.data
+    if data is None:
+        return RuntimeDataView(obs=_obs("DISABLED", now), proc_state="ABSENT")
+    st = data.status
+    feed_addr = None if st.feed is None else st.feed.addr
+    frame = None if rt.ports.data_health is None else rt.ports.data_health.runtime_data()
+    # the frame belongs to the supervised instance iff it reports the feed that instance announced as ready
+    if frame is not None and st.state == "LIVE" and feed_addr is not None and frame.feed_addr == feed_addr:
+        stale = frame.obs.sampled_us is None or now - frame.obs.sampled_us > rt.config.alerts.loop_stale_ms * 1000
+        return RuntimeDataView(
+            obs=_obs("STALE" if stale else frame.obs.state, frame.obs.sampled_us),
+            proc_state=st.state,
+            run_id=st.run_id,
+            feed_addr=feed_addr,
+            sources=frame.sources,
+        )
+    state: ObsState = "UNOBSERVED" if st.state == "LIVE" else "STALE"
+    return RuntimeDataView(obs=_obs(state, now), proc_state=st.state, run_id=st.run_id, feed_addr=feed_addr)
+
+
+def _current_targets(rt: L2Runtime) -> dict[str, list[CurrentTargetRef]]:
+    out: dict[str, list[CurrentTargetRef]] = {}
+    for r in fetch_all(
+        rt.journal.conn,
+        "SELECT b.strategy_id, b.book_id, t.generation, t.target_id, t.state, t.state_ver FROM book_versions b"
+        " JOIN strategy_targets t ON t.strategy_id = b.strategy_id AND t.book_id = b.book_id"
+        " AND t.generation = b.generation AND t.target_id = b.active_target_id ORDER BY b.strategy_id, b.book_id",
+    ):
+        out.setdefault(as_str(r[0]), []).append(
+            CurrentTargetRef(
+                book=as_str(r[1]),
+                generation=as_int(r[2]),
+                target_id=as_int(r[3]),
+                state=TargetState(as_str(r[4])),
+                state_ver=as_int(r[5]),
+            )
+        )
+    return out
 
 
 def _caps_view(rt: L2Runtime, account_id: str) -> AccountCapsView:
@@ -210,6 +256,7 @@ def strategy_sessions(rt: L2Runtime) -> StrategySessionsView:
         " LEFT JOIN strategy_active_gen a ON a.strategy_id = s.strategy_id ORDER BY s.strategy_id",
     )
     links = {s.strategy_id: s for s in rt.c.hub.snapshots()}
+    targets = _current_targets(rt)
     items: list[StrategySessionView] = []
     for r in rows:
         sid = as_str(r[0])
@@ -236,6 +283,9 @@ def strategy_sessions(rt: L2Runtime) -> StrategySessionsView:
                 plan_hash=None if stats is None else stats.plan_hash,
                 plan_summary=None if stats is None else stats.plan_summary,
                 triggers=None if stats is None else stats.triggers,
+                current_targets=tuple(targets.get(sid, ())),
+                loop_lag_ms=None if stats is None else stats.loop_lag_ms,
+                data_lag_ms=None if stats is None else stats.data_lag_ms,
             )
         )
     return StrategySessionsView(items=tuple(items))

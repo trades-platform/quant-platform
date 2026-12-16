@@ -42,23 +42,36 @@ class CorruptRowError(JournalError):
 
 
 class ConflictError(JournalError):
-    """E_CONFLICT: CAS / re-check failure or request_key reuse with a different digest."""
+    """E_CONFLICT: CAS / re-check failure or request_key reuse with a different digest.
+
+    `reason` is the fixed short code surfaced to qp-ctl clients (e.g. `PAUSE_NOT_ACTIVE`).
+    """
 
     code = "E_CONFLICT"
+    default_reason = "CONFLICT"
+
+    def __init__(self, message: str = "", *, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.reason: str = reason or self.default_reason
 
 
 class IdempotencyConflictError(ConflictError):
     """Same `request_key`, different canonical digest `D`."""
+
+    default_reason = "REQUEST_KEY_DIGEST_MISMATCH"
 
 
 class CrossBootReplayError(ConflictError):
     """A `request_key` recorded in an earlier `boot_seq` is never replayed (stale client context)."""
 
     code = "E_STALE_CONTEXT"
+    default_reason = "REQUEST_KEY_PRIOR_BOOT"
 
 
 class StaleVersionError(ConflictError):
     """Exact-version CAS (pause_ver / state_ver / desired_ver / generation) did not match."""
+
+    default_reason = "VERSION_MISMATCH"
 
 
 class BusyError(JournalError):
@@ -75,6 +88,10 @@ class LifecycleRejectedError(JournalError):
     """Write rejected by the lifecycle gate (DRAINING allow-list, or STOPPING and later)."""
 
     code = "E_LIFECYCLE"
+
+    def __init__(self, message: str = "", state: str | None = None) -> None:
+        super().__init__(message)
+        self.state: str | None = state
 
 
 class NotFoundError(JournalError):

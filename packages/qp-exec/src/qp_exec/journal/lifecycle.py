@@ -140,15 +140,15 @@ def assert_write_allowed(conn: sqlite3.Connection, req: WriteRequest) -> None:
     """DRAINING: only shutdown (state-idempotent), current-attempt shutdown_abort and freeze. STOPPING+: nothing."""
     state = lifecycle_state(conn)
     if state in (STOPPING, STOPPED_CLEAN):
-        raise LifecycleRejectedError(f"{state}: all write actions are rejected")
+        raise LifecycleRejectedError(f"{state}: all write actions are rejected", state)
     if state != DRAINING:
         return
     if req.action not in DRAINING_ALLOWED:
-        raise LifecycleRejectedError(f"DRAINING: action {req.action!r} is not allowed")
+        raise LifecycleRejectedError(f"DRAINING: action {req.action!r} is not allowed", DRAINING)
     if req.action == "shutdown_abort" and req.params.get("shutdown_attempt") != meta.require_int(
         conn, "shutdown_attempt"
     ):
-        raise LifecycleRejectedError("shutdown_abort does not match the current shutdown_attempt")
+        raise LifecycleRejectedError("shutdown_abort does not match the current shutdown_attempt", DRAINING)
 
 
 # ----------------------------------------------------------------------------- shutdown bodies
@@ -169,7 +169,7 @@ def begin_shutdown(uow: UnitOfWork, req: WriteRequest) -> WriteBody:
         result = _ticket(uow, op.operation_id, meta.require_int(conn, "shutdown_attempt"))
         return WriteBody(AuditOutcome("ALREADY_DRAINING", result, operation_id=op.operation_id))
     if state != RUNNING:
-        raise LifecycleRejectedError(f"shutdown not allowed from {state}")
+        raise LifecycleRejectedError(f"shutdown not allowed from {state}", state)
     operation_id = derived_id("op", req.request_key)
     spec = long_ops.LongOpSpec(operation_id, req.request_key, long_ops.SHUTDOWN_ACTION, "GLOBAL", "CANCELLING")
     long_ops.ensure_not_busy(conn, spec)
@@ -279,10 +279,10 @@ def shutdown_verify(uow: UnitOfWork, pause_id: str, pause_ver: int) -> WriteBody
     if pause is None:
         raise NotFoundError(f"pause {pause_id} not found")
     if pause.kind not in ("SHUTDOWN", "EMERGENCY"):
-        raise ConflictError("shutdown_verify only applies to SHUTDOWN/EMERGENCY pauses")
+        raise ConflictError("shutdown_verify only applies to SHUTDOWN/EMERGENCY pauses", reason="PAUSE_NOT_SHUTDOWN")
     blockers = orders.drain_blockers(uow.conn, 0)
     if blockers:
-        raise ConflictError(f"drain predicates not satisfied: {blockers}")
+        raise ConflictError(f"drain predicates not satisfied: {blockers}", reason="DRAIN_NOT_QUIET")
 
     def finalize(u: UnitOfWork, audit_id: int) -> None:
         pauses.bump(u, pause_id, pause_ver, audit_id)

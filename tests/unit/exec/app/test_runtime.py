@@ -239,9 +239,14 @@ def test_abnormal_exit_reboots_unclean_with_emergency_pause(stack_factory: Any) 
 def test_second_l2_on_same_db_is_refused_by_the_lifecycle_lock(stack_factory: Any) -> None:
     async def body(st: Any) -> None:
         other = stack_factory()
+        st.runtime.status.flush()
+        live = read_status(st.config.status_path)
+        assert live is not None and live.lifecycle_state == "RUNNING"
         with pytest.raises(LockConflictError):
             await other.runtime.start()
-        assert other.runtime.status.current.lifecycle_state == "STARTING"
+        # the refused instance never publishes STARTING over the live instance's status file
+        assert other.runtime.status.current.status_ver == 0
+        assert read_status(st.config.status_path) == live
         assert st.runtime.journal.boot_seq == 1
 
     _run(stack_factory, body)

@@ -371,9 +371,12 @@ def verify(uow: UnitOfWork, req: VerifyRequest) -> VerifyOutcome:
 def _manual_close(uow: UnitOfWork, req: ManualCloseRequest, scope_level: str) -> VerifyOutcome:
     barrier = _require(uow.conn, req.barrier_id, req.expected_state_ver)
     if barrier.state == "VERIFIED":
-        raise ConflictError(f"barrier {barrier.barrier_id} already VERIFIED")
+        raise ConflictError(f"barrier {barrier.barrier_id} already VERIFIED", reason="BARRIER_ALREADY_VERIFIED")
     if barrier.scope_level != scope_level:
-        raise ConflictError(f"barrier {barrier.barrier_id} is {barrier.scope_level}-scoped, not {scope_level}")
+        raise ConflictError(
+            f"barrier {barrier.barrier_id} is {barrier.scope_level}-scoped, not {scope_level}",
+            reason="BARRIER_SCOPE_LEVEL",
+        )
     failures = recheck(uow.conn, barrier, req.baseline, req.live)
     if failures:
         return VerifyOutcome(False, tuple(failures), barrier.state_ver)

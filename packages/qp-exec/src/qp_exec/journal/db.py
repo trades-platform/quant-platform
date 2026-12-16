@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -18,6 +19,7 @@ SYNCHRONOUS_FULL = 2
 Clock = Callable[[], int]
 FaultHandler = Callable[[BaseException], None]
 GateListener = Callable[[str, str], None]
+PostCommitErrorHandler = Callable[[BaseException], None]
 
 
 def _uri(path: Path, mode: str) -> str:
@@ -93,21 +95,25 @@ class UnitOfWork:
 class TxManager:
     """Serial write-transaction runner; any `sqlite3.Error`/`OSError` triggers the fault handler (FROZEN)."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - two optional post-commit listeners next to the fault handler
         self,
         conn: sqlite3.Connection,
         clock: Clock,
         domain: ExecDomain,
         on_fault: FaultHandler,
+        *,
         on_gate_frozen: GateListener | None = None,
+        on_post_commit_error: PostCommitErrorHandler | None = None,
     ) -> None:
         self._conn = conn
         self._clock = clock
         self._domain = domain
         self._on_fault = on_fault
         self._on_gate_frozen = on_gate_frozen
+        self._on_post_commit_error = on_post_commit_error
         self.boot_seq = 0
         self.faulted = False
+        self.post_commit_errors = 0
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -147,16 +153,42 @@ class TxManager:
         except ProjectionConflictError:
             # Conflicting replays are fail-closed: the freeze is published even though the write rolled back.
             self._rollback()
-            self._publish_freezes(uow)
+            try:
+                self._publish_freezes(uow)
+            except Exception as pub_exc:
+                self._fault(pub_exc)
             raise
         except BaseException:
             self._rollback()
             raise
-        self._publish_freezes(uow)
+        self._post_commit(uow)
+
+    def _post_commit(self, uow: UnitOfWork) -> None:
+        """The transaction is committed: nothing here may raise back into the caller (doc/04 §1.3).
+
+        A failed gate-freeze publication leaves the in-memory gates untrustworthy, so it faults (fail-closed);
+        a failed `after_commit` callback is only reported and never skips the remaining callbacks.
+        """
+        try:
+            self._publish_freezes(uow)
+        except Exception as exc:
+            self._fault(exc)
         for fn in uow._after_commit:
-            fn()
+            try:
+                fn()
+            except Exception as exc:
+                self.post_commit_errors += 1
+                if self._on_post_commit_error is not None:
+                    with contextlib.suppress(Exception):
+                        self._on_post_commit_error(exc)
 
     def _publish_freezes(self, uow: UnitOfWork) -> None:
         if self._on_gate_frozen is not None:
+            failure: Exception | None = None
             for account_id, reason in uow.frozen:
-                self._on_gate_frozen(account_id, reason)
+                try:
+                    self._on_gate_frozen(account_id, reason)
+                except Exception as exc:
+                    failure = failure or exc
+            if failure is not None:
+                raise failure

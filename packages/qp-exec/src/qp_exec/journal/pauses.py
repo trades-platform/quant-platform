@@ -134,7 +134,7 @@ def _require(conn: sqlite3.Connection, pause_id: str, pause_ver: int) -> Pause:
     if pause is None:
         raise NotFoundError(f"pause {pause_id} not found")
     if pause.state != "ACTIVE":
-        raise ConflictError(f"pause {pause_id} is already {pause.state}")
+        raise ConflictError(f"pause {pause_id} is already {pause.state}", reason="PAUSE_NOT_ACTIVE")
     if pause.pause_ver != pause_ver:
         raise StaleVersionError(f"pause {pause_id} pause_ver {pause.pause_ver} != expected {pause_ver}")
     return pause
@@ -155,11 +155,21 @@ def release(uow: UnitOfWork, pause_id: str, pause_ver: int, require_kind: str) -
 
     SHUTDOWN / EMERGENCY pauses additionally need a recorded `verify_audit_id` (CLI `shutdown_verify`).
     """
-    pause = _require(uow.conn, pause_id, pause_ver)
+    pause = get(uow.conn, pause_id)
+    if pause is None:
+        raise NotFoundError(f"pause {pause_id} not found")
+    # fixed order: kind / state (E_CONFLICT short codes) before the exact version (VERSION_MISMATCH)
+    if pause.state != "ACTIVE":
+        raise ConflictError(f"pause {pause_id} is already {pause.state}", reason="PAUSE_NOT_ACTIVE")
     if pause.kind != require_kind:
-        raise ConflictError(f"pause {pause_id} kind is {pause.kind}, not {require_kind}")
+        reason = "PAUSE_NOT_MANUAL" if require_kind == "MANUAL" else "PAUSE_KIND_MISMATCH"
+        raise ConflictError(f"pause {pause_id} kind is {pause.kind}, not {require_kind}", reason=reason)
+    _require(uow.conn, pause_id, pause_ver)
     if pause.kind != "MANUAL" and pause.verify_audit_id is None:
-        raise ConflictError(f"{pause.kind} pause {pause_id} has no verify_audit_id; run shutdown_verify first")
+        raise ConflictError(
+            f"{pause.kind} pause {pause_id} has no verify_audit_id; run shutdown_verify first",
+            reason="PAUSE_NOT_VERIFIED",
+        )
     uow.conn.execute(
         "UPDATE pauses SET state = 'RELEASED', pause_ver = pause_ver + 1, released_us = ? WHERE pause_id = ?",
         (uow.now_us, pause_id),

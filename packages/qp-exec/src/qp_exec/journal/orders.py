@@ -63,7 +63,9 @@ def accept_target(uow: UnitOfWork, spec: TargetSpec) -> None:
     if row is None:
         raise NotFoundError(f"book {spec.strategy_id}/{spec.book_id} not activated")
     if as_int(row[0]) != spec.generation:
-        raise ConflictError(f"target generation {spec.generation} != active book generation {row[0]}")
+        raise ConflictError(
+            f"target generation {spec.generation} != active book generation {row[0]}", reason="GENERATION_MISMATCH"
+        )
     if spec.target_id <= as_int(row[1]):
         raise StaleVersionError(f"target_id {spec.target_id} must exceed last_target_id {row[1]}")
     conn.execute(

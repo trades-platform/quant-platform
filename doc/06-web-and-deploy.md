@@ -41,7 +41,7 @@ sequenceDiagram
 
 ### 1.2 L2 不在时的离线显示语义（`<qp_home>/run/l2.status.json`）
 
-L2 内单一写入队列按单调 `status_ver` 原子替换 `l2.status.json`（含 `env`, `execution_group`, `db_id`, `boot_seq`, `pid`, 进程创建时间, `ctl_addr`, `lifecycle_state`, `status_ver`, `sampled_us`；写入时机：开库前 `STARTING`、取 `boot_seq` 后、每次状态转换、清洁收尾最后一步）。状态文件与日志**不参与冷启动判定**，只作为带时间戳的“最近已知”展示（整块按 `STALE` 样式）：
+L2 内单一写入队列按单调 `status_ver` 原子替换 `l2.status.json`（含 `env`, `execution_group`, `db_id`, `boot_seq`, `pid`, 进程创建时间, `ctl_addr`, `lifecycle_state`, `status_ver`, `sampled_us`；写入时机：取得 `exec.db.lock` 之后、开库前 `STARTING`（未取得锁的第二实例不写，避免覆盖在跑实例的状态文件）、取 `boot_seq` 后、每次状态转换、清洁收尾最后一步）。状态文件与日志**不参与冷启动判定**，只作为带时间戳的“最近已知”展示（整块按 `STALE` 样式）：
 
 | 观察到的情况 | 顶栏状态 | 说明 |
 |---|---|---|

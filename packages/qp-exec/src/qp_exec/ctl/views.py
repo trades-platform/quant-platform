@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
 from typing import Literal, cast
 
 from qp_contracts.ctl.actions import (
+    OPEN_INTENTS_MAX_ITEMS,
     ActivityParams,
     AuditTailParams,
     OpenIntentsResult,
@@ -29,6 +31,7 @@ from qp_contracts.enums import (
     Readiness,
     TargetState,
 )
+from qp_contracts.model.common import ExecDomain as WireDomain
 from qp_contracts.model.ctl_views import (
     AccountGateView,
     ActivityPage,
@@ -44,6 +47,7 @@ from qp_contracts.model.ctl_views import (
     BookPositionRowView,
     ConfigBlobView,
     DataSubscribersPage,
+    DataSubscriberView,
     DirectionLockView,
     EnvRefItem,
     EnvRefsView,
@@ -71,7 +75,7 @@ from qp_exec.journal import orders, strategies
 from qp_exec.journal.model import ExecDomain
 from qp_exec.journal.rows import as_int, as_opt_int, as_opt_str, as_str, fetch_all, fetch_one, scalar_int
 
-_OP_SELECT = (
+OP_SELECT = (
     "SELECT operation_id, request_key, action, strategy_id, scope_key, boot_seq, phase, state, reason,"
     " created_us, updated_us, finished_us FROM long_operations "
 )
@@ -89,7 +93,7 @@ _PAUSE_SELECT = (
 )
 
 
-def _op_view(r: tuple[object, ...]) -> LongOperationView:
+def op_view(r: tuple[object, ...]) -> LongOperationView:
     return LongOperationView(
         operation_id=as_str(r[0]),
         request_key=as_str(r[1]),
@@ -108,20 +112,20 @@ def _op_view(r: tuple[object, ...]) -> LongOperationView:
 
 def operation(conn: sqlite3.Connection, params: OperationQueryParams) -> LongOperationView:
     if params.operation_id is not None:
-        row = fetch_one(conn, _OP_SELECT + "WHERE operation_id = ?", (params.operation_id,))
+        row = fetch_one(conn, OP_SELECT + "WHERE operation_id = ?", (params.operation_id,))
     elif params.request_key is not None:
-        row = fetch_one(conn, _OP_SELECT + "WHERE request_key = ?", (params.request_key,))
+        row = fetch_one(conn, OP_SELECT + "WHERE request_key = ?", (params.request_key,))
     else:
         raise CtlError(CtlCode.E_INVALID_PARAMS, "operation_id")
     if row is None:
         raise CtlError(CtlCode.E_NOT_FOUND, "operation_id")
-    return _op_view(row)
+    return op_view(row)
 
 
 def operations(conn: sqlite3.Connection, *, active_only: bool, limit: int = 200) -> LongOperationsView:
     where = "WHERE state IN ('ACCEPTED','RUNNING') " if active_only else ""
-    rows = fetch_all(conn, _OP_SELECT + where + "ORDER BY created_us DESC, operation_id LIMIT ?", (limit,))
-    return LongOperationsView(items=tuple(_op_view(r) for r in rows))
+    rows = fetch_all(conn, OP_SELECT + where + "ORDER BY created_us DESC, operation_id LIMIT ?", (limit,))
+    return LongOperationsView(items=tuple(op_view(r) for r in rows))
 
 
 def audit_tail(conn: sqlite3.Connection, params: AuditTailParams) -> AuditTailPage:
@@ -179,14 +183,14 @@ def barriers_view(conn: sqlite3.Connection, domain: ExecDomain, *, limit: int = 
     brs = fetch_all(
         conn,
         "SELECT barrier_id, account_id, scope_level, symbol, reason, state, state_ver, baseline_id, created_us,"
-        " updated_us FROM resync_barriers WHERE broker_id = ? AND gateway_id = ? AND exec_identity = ?"
+        " updated_us, segment FROM resync_barriers WHERE broker_id = ? AND gateway_id = ? AND exec_identity = ?"
         " AND state != 'VERIFIED' ORDER BY barrier_id LIMIT ?",
         (*dom, limit),
     )
     wms = fetch_all(
         conn,
         "SELECT account_id, segment, last_applied_seq, replay_head_seq, resync_next_seq, verified_seq, verified_by,"
-        " baseline_id FROM stream_watermarks WHERE broker_id = ? AND gateway_id = ? AND exec_identity = ?"
+        " baseline_id, observe_all FROM stream_watermarks WHERE broker_id = ? AND gateway_id = ? AND exec_identity = ?"
         " ORDER BY account_id",
         dom,
     )
@@ -197,6 +201,7 @@ def barriers_view(conn: sqlite3.Connection, domain: ExecDomain, *, limit: int = 
         " ORDER BY recorded_us DESC LIMIT ?",
         (*dom, limit),
     )
+    wire = WireDomain(broker_id=domain.broker_id, gateway_id=domain.gateway_id, identity=domain.exec_identity)
     return BarriersView(
         barriers=tuple(
             BarrierRowView(
@@ -210,6 +215,8 @@ def barriers_view(conn: sqlite3.Connection, domain: ExecDomain, *, limit: int = 
                 baseline_id=as_opt_str(r[7]),
                 created_us=as_int(r[8]),
                 updated_us=as_int(r[9]),
+                domain=wire,
+                segment=as_int(r[10]),
             )
             for r in brs
         ),
@@ -223,6 +230,8 @@ def barriers_view(conn: sqlite3.Connection, domain: ExecDomain, *, limit: int = 
                 verified_seq=as_int(r[5]),
                 verified_by=as_str(r[6]),
                 baseline_id=as_opt_str(r[7]),
+                observe_all=bool(as_int(r[8])),
+                domain=wire,
             )
             for r in wms
         ),
@@ -235,6 +244,7 @@ def barriers_view(conn: sqlite3.Connection, domain: ExecDomain, *, limit: int = 
                 cursor_seq=as_int(r[4]),
                 trusted_origin=bool(as_int(r[5])),
                 recorded_us=as_int(r[6]),
+                domain=wire,
             )
             for r in marks
         ),
@@ -287,7 +297,8 @@ def strategy_catalog(conn: sqlite3.Connection, strategy_id: str | None, *, recen
     sql = (
         "SELECT s.strategy_id, s.desired_state, s.desired_ver, s.stop_reason, s.cleared, a.active_generation,"
         " (SELECT MAX(generation) FROM strategy_generations g WHERE g.strategy_id = s.strategy_id),"
-        " s.last_run_boot_seq, s.last_run_generation, s.last_run_prev_exit, s.note"
+        " s.last_run_boot_seq, s.last_run_generation, s.last_run_prev_exit, s.note,"
+        " (SELECT MAX(book_ver) FROM book_versions v WHERE v.strategy_id = s.strategy_id)"
         " FROM strategies s LEFT JOIN strategy_active_gen a ON a.strategy_id = s.strategy_id"
     )
     rows = (
@@ -318,6 +329,7 @@ def strategy_catalog(conn: sqlite3.Connection, strategy_id: str | None, *, recen
                 last_run=last_run,
                 note=as_opt_str(r[10]) or "",
                 recent_generations=tuple(_gen_view(g) for g in gens),
+                book_ver=as_opt_int(r[11]),
             )
         )
     if strategy_id is not None and not items:
@@ -412,12 +424,27 @@ def _pos_or_none(value: object) -> int | None:
     return v if v is not None and v > 0 else None
 
 
-def open_intents(conn: sqlite3.Connection, account_id: str, *, limit: int = 1000) -> OpenIntentsResult:
+_OPEN_WHERE = "WHERE account_id = ? AND is_closed = 0 AND dispatch_state != 'ABORTED_BEFORE_SEND' "
+
+
+def open_intents(conn: sqlite3.Connection, account_id: str, *, bounded: bool = True) -> OpenIntentsResult:
+    """Open intents in stable `(created_us, cid)` order.
+
+    With `bounded_intents` the first 512 are returned with `truncated`/`total`; without it a larger set is
+    `E_UNSUPPORTED{NEEDS_BOUNDED_INTENTS}` (an old reader must never take a silently cut list as complete).
+    """
+    total = scalar_int(
+        conn,
+        "SELECT COUNT(*) FROM outbound_orders WHERE account_id = ? AND is_closed = 0"
+        " AND dispatch_state != 'ABORTED_BEFORE_SEND'",
+        (account_id,),
+    )
+    if total > OPEN_INTENTS_MAX_ITEMS and not bounded:
+        raise CtlError(CtlCode.E_UNSUPPORTED, "open_intents", reason="NEEDS_BOUNDED_INTENTS")
     rows = fetch_all(
         conn,
-        _INTENT_SELECT + "WHERE account_id = ? AND is_closed = 0 AND dispatch_state != 'ABORTED_BEFORE_SEND'"
-        " ORDER BY local_order_id LIMIT ?",
-        (account_id, limit),
+        _INTENT_SELECT + _OPEN_WHERE + "ORDER BY created_us, cid LIMIT ?",
+        (account_id, OPEN_INTENTS_MAX_ITEMS),
     )
     items: list[OpenIntentView] = []
     for r in rows:
@@ -443,7 +470,9 @@ def open_intents(conn: sqlite3.Connection, account_id: str, *, limit: int = 1000
                 created_us=as_int(r[14]),
             )
         )
-    return OpenIntentsResult(items=tuple(items))
+    if not bounded:
+        return OpenIntentsResult(items=tuple(items))
+    return OpenIntentsResult(items=tuple(items), truncated=total > len(items), total=total)
 
 
 def ledger_detail(conn: sqlite3.Connection, strategy_id: str | None) -> LedgerDetailView:
@@ -664,9 +693,15 @@ def activity(conn: sqlite3.Connection, p: ActivityParams) -> ActivityPage:
     return ActivityPage(items=items, next_before=nxt)
 
 
-def data_subscribers() -> DataSubscribersPage:
-    """qp-data per-subscriber metrics are not part of any wired control frame yet: report an honest empty page."""
-    return DataSubscribersPage(items=())
+def data_subscribers(
+    subscribers: Sequence[DataSubscriberView], *, after: str | None, limit: int
+) -> DataSubscribersPage:
+    """Cursor page over the latest qp-data health frame's subscribers, ordered by `strategy_id`."""
+    ordered = sorted(subscribers, key=lambda s: s.strategy_id)
+    if after is not None:
+        ordered = [s for s in ordered if s.strategy_id > after]
+    items = tuple(ordered[:limit])
+    return DataSubscribersPage(items=items, next_cursor=items[-1].strategy_id if len(ordered) > limit else None)
 
 
 def env_refs(conn: sqlite3.Connection, env_id: str | None) -> EnvRefsView:

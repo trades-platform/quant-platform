@@ -103,6 +103,8 @@ class SessionStats:
     plan_summary: TriggerPlanSummary | None = None
     targets_rx: int = 0
     rejects_tx: int = 0
+    loop_lag_ms: int | None = None
+    data_lag_ms: int | None = None
 
 
 @dataclass(slots=True, eq=False)
@@ -446,6 +448,8 @@ class LinkHub:
         elif isinstance(payload, HostHeartbeat):
             s.stats.last_hb_us = now
             s.stats.host_state = payload.state
+            s.stats.loop_lag_ms = payload.loop_lag_ms
+            s.stats.data_lag_ms = payload.data_lag_ms
             if payload.triggers is not None:
                 s.stats.triggers = payload.triggers
 
