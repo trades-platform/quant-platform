@@ -24,8 +24,8 @@ defaults:
     shell: bash
 
 jobs:
-  g1-static:
-    name: G1 static (${{ matrix.os }}, py${{ matrix.python }})
+  static-checks:
+    name: Static Checks (${{ matrix.os }}, py${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -46,15 +46,15 @@ jobs:
         run: uv run ruff check --ignore-noqa --output-format=github packages/qp-strategies
       - name: mypy --strict
         run: uv run mypy
-      - name: import-linter (R1-R9)
+      - name: import-linter (package boundaries)
         run: uv run lint-imports
-      - name: ci_gates (meta, policy, closure, strategies-ast, lock, secrets, drift)
+      - name: ci_gates (static policy & drift checks)
         run: uv run python tools/ci_gates.py --all
       - name: verify uv.lock unmodified
         run: git diff --exit-code -- uv.lock
 
-  g2-tests:
-    name: G2 tests (${{ matrix.os }}, py${{ matrix.python }})
+  tests:
+    name: Unit & Contract Tests (${{ matrix.os }}, py${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -69,15 +69,15 @@ jobs:
       - uses: ./.github/actions/qp-setup
         with:
           python-version: "${{ matrix.python }}"
-      - name: pytest (unit / property / contract)
+      - name: pytest (unit, property, contract)
         run: uv run pytest
 
-  # Single required status check for branch protection. Future jobs (G3/G4)
-  # are added to `needs` only; protection rules never change.
+  # Single required status check for branch protection. Future integration and
+  # simulation jobs are added to `needs` only; protection rules never change.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [g1-static, g2-tests]
+    needs: [static-checks, tests]
     runs-on: ubuntu-latest
     steps:
       - name: all required jobs succeeded
