@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main, feat/arch-v2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONFAULTHANDLER: "1"
+  UV_NO_SYNC: "1"          # after the explicit locked sync, `uv run` must never re-resolve/re-sync
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  g1-static:
+    name: G1 static (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/qp-setup
+        with:
+          python-version: "${{ matrix.python }}"
+      - name: ruff (global + package configs)
+        run: uv run ruff check --output-format=github .
+      - name: ruff strategy sandbox (noqa cannot bypass)
+        run: uv run ruff check --ignore-noqa --output-format=github packages/qp-strategies
+      - name: mypy --strict
+        run: uv run mypy
+      - name: import-linter (R1-R9)
+        run: uv run lint-imports
+      - name: ci_gates (meta, policy, closure, strategies-ast, lock, secrets, drift)
+        run: uv run python tools/ci_gates.py --all
+      - name: verify uv.lock unmodified
+        run: git diff --exit-code -- uv.lock
+
+  g2-tests:
+    name: G2 tests (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/qp-setup
+        with:
+          python-version: "${{ matrix.python }}"
+      - name: pytest (unit / property / contract)
+        run: uv run pytest
+
+  # Single required status check for branch protection. Future jobs (G3/G4)
+  # are added to `needs` only; protection rules never change.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [g1-static, g2-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: all required jobs succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          [ -n "$RESULTS" ] || { echo "no required job results"; exit 1; }
+          for r in $RESULTS; do [ "$r" = "success" ] || { echo "required job result: $r"; exit 1; }; done
