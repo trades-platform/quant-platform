@@ -48,6 +48,7 @@ from qp_contracts.ids import (
 from qp_contracts.model.base import QpStruct
 from qp_contracts.model.common import ExecDomain
 from qp_contracts.model.facts import ReadinessFact, SessionFact
+from qp_contracts.model.trigger import TriggerCounters, TriggerPlanSummary
 
 
 class ObsStatus(QpStruct, frozen=True, kw_only=True):
@@ -487,6 +488,10 @@ class StrategySessionView(QpStruct, frozen=True, kw_only=True):
     host_state: HostState | None = None
     blocked: tuple[BlockedReason, ...] = ()
     link: LinkBackpressureView | None = None
+    api_version: PosI64 | None = None
+    plan_hash: Sha256Hex | None = None
+    plan_summary: TriggerPlanSummary | None = None
+    triggers: TriggerCounters | None = None
 
 
 class StrategySessionsView(QpStruct, frozen=True, kw_only=True):

@@ -61,7 +61,7 @@ L2 内单一写入队列按单调 `status_ver` 原子替换 `l2.status.json`（�
 |---|---|---|
 | `/` 总览 | 四列泳道（策略 → L2 → 会话 → 账户）+ 异常优先表（未闭屏障、`UNKNOWN`、阻塞目标、`STALE` 数据源、崩溃子进程、未核销异常、失败/中断长动作） | 启动平台、停机、跳转详情 |
 | `/strategies` 列表 | 顶部“上次运行清单”（仅 `last_run.boot_seq == 当前 boot_seq - 1`）；每策略分列展示 `desired_state`、`proc_state`、`cleared`、代次、心跳、blocked 与进行中长动作 | 新建策略、启/停/重启、按清单逐个确认恢复 |
-| `/strategies/<id>` 详情 | ① 代次分页与任意两代参数/book 配置差异；② PID、`run_id`、租约、`link` 背压与清理进度；③ 当前目标逐腿路由结果与母单算法进度；④ 子账本与活动单；⑤ 策略及 `BOOK` 范围审计 | 启动、停止、重启、切代、撤回、暂停、解除 `MANUAL` 暂停、登记新代次 |
+| `/strategies/<id>` 详情 | ① 代次分页与任意两代参数/book 配置差异；② PID、`run_id`、租约、`link` 背压、只读触发计划与当日定点状态/触发计数、清理进度；③ 当前目标逐腿路由结果与母单算法进度；④ 子账本与活动单；⑤ 策略及 `BOOK` 范围审计 | 启动（确认框提示“此刻之前定点触发不补”）、停止、重启、切代、撤回、暂停、解除 `MANUAL` 暂停、登记新代次 |
 | `/strategies/new`、`/strategies/<id>/deploy` | 8 步创建与新代次向导（§5.1） | 备环境、校验、登记、激活、启动（独立确认） |
 | `/accounts`、`/accounts/<id>` | 交易门、屏障（含 4 项 `trusted_origin` 诊断）、物理资产 vs 子账本与 `UNALLOCATED`、预占、互锁、标的冻结、策略分配额与上限 | 冻结账户/标的；关屏障与解冻生成带参数的 CLI 命令 |
 | `/orders` | 活动单（含完整归属）、P0–P3 队列与令牌桶、最近成交与目标（游标分页） | 无（撤单走停止/撤回/暂停） |
@@ -121,7 +121,7 @@ sequenceDiagram
 ### 5.1 静态 wheelhouse 与创建向导
 
 - **代码静态、配置动态**：`packages/qp-strategies` 在发布阶段打成静态 wheel 及完整带哈希依赖清单 `<wheel>.lock.txt`，一并放进 `<qp_home>/wheelhouse/`。生产机不保留策略源码；Web 不编辑代码、不打 wheel、不生成锁文件。策略包内部结构推迟设计，本平台仅依赖统一接口契约（02 §5）。
-- **8 步向导**：① 选 wheel 与 `entry_point`（只读 zipfile 元数据不执行策略代码）并填 `strategy_id` → ② 备环境（已封存复用，否则调用 `qp deploy build-env`）→ ③ 按 `(env_id, wheel_sha256, entry_point)` 三元组读取 `describe.json` 生成参数表单，由该环境执行 `check-params` 做权威校验 → ④ 按 `BookConfig` Schema 填路由/资本/算法/配额 → ⑤ `strat_validate`（无副作用）→ ⑥ 登记 `strat_deploy` → ⑦ 激活 `strat_switch` → ⑧ 启动 `strat_start`（⑥⑦⑧ 为三次独立确认）。
+- **8 步向导**：① 选 wheel 与 `entry_point`（只读 zipfile 元数据不执行策略代码）并填 `strategy_id` → ② 备环境（已封存复用，否则调用 `qp deploy build-env`）→ ③ 按 `(env_id, wheel_sha256, entry_point)` 三元组读取 `describe.json`（含 `api_version`、是否提供 `trigger_plan`、已实现能力及默认参数下的只读计划）生成参数表单，由该封存环境执行 `check-params` 做参数校验、触发计划规范化与能力核对（返回规范化计划、`plan_hash`、错误与警告；页面旁侧**只读展示触发计划**，无编辑触发入口与新增写动作）→ ④ 按 `BookConfig` Schema 填路由/资本/算法/配额 → ⑤ `strat_validate`（无副作用）→ ⑥ 登记 `strat_deploy` → ⑦ 激活 `strat_switch` → ⑧ 启动 `strat_start`（⑥⑦⑧ 为三次独立确认；启动确认框提示今日已过定点触发不补）。
 
 ### 5.2 不可变环境 `envs/<env_id>/` 6 阶段构建顺序（Rev3 定稿）
 

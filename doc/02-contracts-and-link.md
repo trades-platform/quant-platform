@@ -12,9 +12,9 @@ packages/qp-contracts/src/qp_contracts/
   money.py             # 定点数运算（与 Gateway domain/money.py 逐位对拍）
   enums.py             # 平台自有 StrEnum 与 Literal 类型
   canonical.py         # 规范 JSON（order="sorted"）、payload_sha256、profile_id、spec_hash
-  rules.py             # 纯函数规则表（RULE_VER="rules/1"）：品种、申报单位、价格矩阵、BizGroup、费用上界、参考事实
+  rules.py             # 纯函数规则表（RULE_VER="rules/1"）：品种、申报单位、价格矩阵、BizGroup、费用上界、参考事实、UTC+8 时段与窗口边界、触发计划规范化
   algo.py              # ExecAlgo 插件协议（AlgoAction / SliceEvent / AlgoContext / ExecAlgo）
-  strategy_api.py      # 统一策略接口契约（Strategy / StrategyContext / Rng / BoundedKV / ReadOnlyFiles）
+  strategy_api.py      # 统一策略接口契约（STRATEGY_API_VERSION=1, Strategy / ScheduleAware / BarCloseAware / StrategyBase / StrategyContext / TriggerState / 能力核对）
   lifecycle.py         # 无票据停机排空谓词、轮次隔离与冷启动计划纯函数
   model/               # __init__.py 仅 docstring；全部领域 DTO 与视图在此定义（ports 只做再导出）
     base.py            # QpStruct, validate()
@@ -25,6 +25,7 @@ packages/qp-contracts/src/qp_contracts/
     caps.py            # BrokerCaps, DataCaps, Visibility
     account.py         # AssetView, PositionView, DebtView, AccountView, PageReq, *Page, OrderLookup
     market.py          # Quote, Bar, SourceSegment, BarBatch, TickBatch, InstrumentMeta, DataStatusEvent, TradingCalendar...
+    trigger.py         # TriggerPlan, ScheduleSpec, WindowSpec, ScheduleEvent, BarCloseEvent, PeriodSlice, Missing, WindowClose, FeedStatus, TriggerCounters
     ctl_views.py       # qp-ctl/1 单套全量视图 DTO、ObsStatus、LongOperationView 等
   ports/               # __init__.py 严格零字节（b""），禁止聚合再导出
     broker.py          # BrokerPort, BrokerEventSink
@@ -32,7 +33,7 @@ packages/qp-contracts/src/qp_contracts/
     control.py         # ExecControlPort（仅 freeze）
     ledger.py          # LedgerReadPort, CtlReadPort
     data_source.py     # MarketDataSource, Subscription
-    datafeed.py        # DataFeed, Clock
+    datafeed.py        # Clock, SessionCalendar, DataFeed（只拉取）, WindowSubscription, WindowFeed
   wire/                # link 与 ctl 共享的严格线格式（中立模块，满足 R8）
     errors.py          # WireCode, WireError
     prescan.py         # msgpack 严格预扫描（嵌套≤32、拒重复键/float/bin/ext/控制字符/uint64 溢出）
@@ -177,14 +178,24 @@ class ExecProfile(QpStruct, kw_only=True):
 
 `GenerationSpec` = `{wheel_sha256: Sha256Hex, entry_point: ShortStr, env_id: Sha256Hex, params_hash: Sha256Hex, book_cfg_hash: Sha256Hex}`，其规范化哈希为 `spec_hash`。`entry_point` 只存在于代次记录中。
 
-## 5. 统一策略接口契约（`strategy_api.py`）
+## 5. 统一策略接口契约与声明式触发（`strategy_api.py` / `model/trigger.py`）
 
-> `packages/qp-strategies` 内部的模块划分、具体策略实现与信号因子结构**推迟设计**。本文仅冻结平台与策略之间的唯一边界；接口验证使用合成最小 wheel。
+> `packages/qp-strategies` 内部的模块划分、具体策略实现与信号因子结构**推迟设计**。本文仅冻结平台与策略之间的唯一边界；接口验证使用合成最小 wheel。`STRATEGY_API_VERSION = 1`。
 
-1. **静态发布与入口点**：策略代码随本仓库发布打包为静态 wheel + `<wheel>.lock.txt`，在 `quant_platform.strategies` entry_point 组下声明入口点；目录扫描只读 wheel `METADATA` 与 `entry_points.txt`，不执行策略代码。
-2. **参数 Schema 单一真相**：入口点对象暴露 msgspec `Struct` 类型 `Params`，同时驱动 Web 表单 Schema（`describe.json`）与宿主启动校验（`ctx.params`）。
-3. **运行时契约**：入口点构造符合 `Strategy` 协议的对象，仅通过 `StrategyContext` 与外部交互：
-   - `ctx.params`（校验后的 `Params`）、`ctx.clock`（虚拟/实盘时钟）、`ctx.rng`（确定性种子 RNG，`ctx.rng.numpy()`）、`ctx.data`（只读 `DataFeed`）、`ctx.state`（有界键值快照 `BoundedKV`）、`ctx.files`（声明的只读数据目录）、`ctx.book_view()`（最新 `BookView`）、`ctx.submit(target) -> TargetAck`、`ctx.withdraw(reason)`、`ctx.logger`。
+1. **静态发布与入口点**：策略代码随本仓库发布打包为静态 wheel + `<wheel>.lock.txt`，在 `quant_platform.strategies` entry_point 组下声明入口点（`StrategyEntryPoint`：`Params` + `create()`）；目录扫描只读 wheel `METADATA` 与 `entry_points.txt`，不执行策略代码。
+2. **参数 Schema 与纯函数触发计划**：
+   - 入口点暴露 msgspec `Struct` 类型 `Params`，同时驱动 Web 表单 Schema（`describe.json`）与宿主启动校验（`ctx.params`）；
+   - 入口点可选实现纯函数 `trigger_plan(params: P) -> TriggerPlan`（`PlannedEntryPoint`，不做 I/O、不读时钟、不取随机数），作为策略触发集合的唯一来源（Web、book 配置、`on_start` 均不另写日程）；`plan_hash = sha256(规范化 TriggerPlan)` 不进入 `spec_hash`；
+   - `TriggerPlan{schedules: tuple[ScheduleSpec, ...], windows: tuple[WindowSpec, ...]}`：
+     - **定点触发** `ScheduleSpec{id, at: HH:MM:SS, max_delay_ms = 5000}`：按固定 UTC+8 交易所本地时间（`rules.at_us`，与 OS 时区无关）每日至多一次；宿主按业务槽 `(strategy_id, book, trading_day, trigger_id, scheduled_us)` 与持久化单调已消费栅栏 `fence_us` 去重，晚启动跳过不补（`MISSED_START`），已就绪在 `max_delay_ms` 内派发、超阈记 `MISSED_LATE`，非首次启动栅栏不可用则停调记 `HALTED`；
+     - **多周期 Bar 闭合触发** `WindowSpec{id, symbols, periods: tuple[Literal["5m","60m"], ...]}`：按 A 股交易时段起点锚定（`rules.bar_windows`，`5m` 每日 48 窗、`60m` 结束于 10:30/11:30/14:00/15:00，普通窗 `[start, end)`、11:30/15:00 尾窗 `[start, end]`）；同组同刻到期的周期合并成一次 `BarCloseEvent`（切片由短到长，不跨午休）；`rules.normalize_trigger_plan` 按分钟数排序周期（`"5m"` 先于 `"60m"`）、校验唯一 `id`/时刻/关注集与容量上限。
+3. **核心协议与可选能力（`resolve_trigger_plan` / `check_strategy_capabilities`）**：
+   - **核心 `Strategy`**：`on_start`、`on_target_status`、`on_data_status`、`on_stop`（不保留 `on_timer` / `on_bar` / `on_quote`；`qp_contracts.algo.ExecAlgo.on_timer` 保持不变）；另提供空实现基类 `StrategyBase`；
+   - **可选能力**：`ScheduleAware.on_schedule(ctx, ev: ScheduleEvent)`、`BarCloseAware.on_bar_close(ctx, ev: BarCloseEvent)`；声明了定点或窗口却未实现对应回调、或 `required_api_version > STRATEGY_API_VERSION` → 启动/校验直接报错（`E_TRIGGER_CAPABILITY` / `E_API_VERSION`），绝不静默降级。
+4. **运行时上下文与安全边界**：
+   - `StrategyContext`：`ctx.strategy_id`、`ctx.params`、`ctx.clock`（只读 `now_us()`，不加 `sleep_until`）、`ctx.calendar`（只读 `SessionCalendar`）、`ctx.triggers`（只读 `TriggerState`：`plan`, `slot(schedule_id)`, `last_released_end_us(window_id)`）、`ctx.rng`、`ctx.data`（受冻结快照约束的拉取式 `DataFeed`）、`ctx.state`（`BoundedKV`）、`ctx.files`（`ReadOnlyFiles`）、`ctx.book_view()`、`ctx.submit(target) -> TargetAck`、`ctx.withdraw(reason)`、`ctx.logger`；
+   - **不完整窗口 FULL 拦截**：在 `ev.complete == False` 的 `on_bar_close` 回调里提交 `FULL` 目标时，必须为每个缺失或不完整标的显式写出 leg（`check_incomplete_window_target`，**不依赖本地 `book_view`**），否则 `ctx.submit` 立即抛 `IncompleteWindowError` 不发给 L2；
+   - **冻结回调快照**：每个回调派发前按连续交付水位冻结 `(feed_instance, visible_seq)`，回调内 `ctx.data.bars` 与 `ctx.data.history` 均只能读该快照，且 `target.asof_us <= visible_until_us`；定点触发按钟独立从不等 bar（14:50:00 回调看不到尚未封窗的 14:45–14:50 5m bar）。
 
 ## 6. 核心端口协议（`qp_contracts.ports.*`）
 
@@ -216,7 +227,7 @@ class ExecProfile(QpStruct, kw_only=True):
 - `MonitorEventPort`（`ports.monitor`）：`visibility()`, `subscribe(sink, accounts, start)`, `scan_orders(...)`, `scan_trades(...)`, `account_view(...)`, `close()`——类型层面无 `place`/`cancel`。
 - `ExecControlPort`（`ports.control`）：**唯一方法 `freeze(scope: FreezeScope, reason: FreezeReason, evidence: Evidence) -> FreezeAck`**（`FreezeReason`: `EXTERNAL_DIFF | FORCED_LIQUIDATION | SELLABLE_ENCROACHED | UNEXPLAINED_DEBT | WATCHDOG | OPERATOR`）。
 - `MarketDataSource`（`ports.data_source`）：`caps() -> DataCaps`、`history(...)`、`subscribe_quotes(...)`、`dividend_factors(...)`，以及 `REFERENCE` 专属 `calendar(...)`、`instrument(...)`、`snapshot(...)`（携带外层 `age_ms`/`stale` 与 `ref_gen`）。
-- `DataFeed`（`ports.datafeed`）：策略进程消费 `bars(..., require_single_source=...)`、`history(...)`、`subscribe(...)`、`on_status(...)`；L2 侧交易参考改由 `qp_exec.ref.RefCache` 直接经 `qpx` 的 `MarketDataSource` 订阅（03 §5）。
+- `DataFeed`（`ports.datafeed`）：策略进程消费的**只拉取**行情端口（仅 `bars(..., require_single_source=...)`、`history(...)`，受每次回调冻结快照 `(feed_instance, visible_seq)` 约束，不含 `subscribe`/`on_status`）；同模块提供策略只读日历 `SessionCalendar` 及**宿主专用**窗口订阅端口 `WindowFeed`（`subscribe_windows(...) -> WindowSubscription{ack: WindowSubscribeAck, close()}`、`calendar()`、`sessions(day)`，传递 `WindowClose` 与 `FeedStatus`，绝不暴露给策略）。L2 侧交易参考仍由 `qp_exec.ref.RefCache` 直接经 `qpx` 的 `MarketDataSource` 订阅（03 §5）。
 
 ## 7. 共享 `qp_contracts.wire` 严格帧格式
 
@@ -258,7 +269,7 @@ sequenceDiagram
 - **传输**：M1 实盘使用 L2 派生子进程时**继承的二进制 stdio 管道**（无管道名可误连，Windows 与 POSIX 同构）；离线回测与单元测试使用内存回环 `loopback.shuttle`。宿主在挂载环境前必须先复制私有协议流并隔离普通 stdin/stdout（01 §4.2）。
 - **握手顺序（L2 主动发起）**：
   1. L2 发送 `init{strategy_id, book, generation, run_id, entry_point, params_canonical, params_hash, spec_hash, feed{addr, instance}}`；
-  2. 宿主校验 `sha256(params_canonical) == params_hash`、入口点存在于当前封存环境且通过 `Params` 解码，随后回复 `hello{strategy_id, book, run_id, generation, spec_hash, host_ver, codecs}`；
+  2. 宿主校验 `sha256(params_canonical) == params_hash`、入口点存在于当前封存环境、通过 `Params` 解码并完成触发计划规范化与能力核对，随后回复 `hello{strategy_id, book, run_id, generation, spec_hash, host_ver, codecs, api_version?, plan_hash?, plan_summary?}`（后三项为可缺省观测字段）；
   3. L2 逐项比对 `run_id`、`strategy_id`、`book`、`generation`、`spec_hash` 并获取按 `strategy_id` 索引的内存租约 `conn_gen = "<l2_boot_id>:<n>"`，随后发送 `welcome{session_id, conn_gen, active_generation, book{book, last_target_id, book_ver}, hb_interval_ms, hb_timeout_ms, limits, l2_state}`。
   4. `init` 后限时无 `hello`、重复 `init`/`hello`、`welcome` 前收到业务帧 → 立即关闭会话并回收子进程。
 
@@ -269,7 +280,7 @@ sequenceDiagram
 | `init` / `hello` / `welcome` / `reject` | 双向握手 | HI | 建链与拒绝 |
 | `target` / `withdraw` | H→S | HI | 必须带单调递增信封 `id`；`target` 载荷解码失败保持连接并回 `reject{E_INVALID_TARGET, ref_id}` |
 | `target_ack` / `control` / `feed_changed` / `bye` | S→H（`bye` 双向） | HI | `feed_changed{addr, instance}` 通知 L3 `qp-data` 重启后的新地址（重置累计量并向策略发 `GAP`）；`bye` 必为最后一帧 |
-| `hb`（双向各异载荷）/ `target_status` / `book_view` | 双向 | LO | 按键合并（`"hb"`、`("ts", target_id)`、`"book_view"`），只保留最新值 |
+| `hb`（双向各异载荷）/ `target_status` / `book_view` | 双向 | LO | 按键合并（`"hb"`、`("ts", target_id)`、`"book_view"`），只保留最新值；`HostHeartbeat` 可选携带 `triggers: TriggerCounters` 观测计数 |
 
 - 出站队列先 HI（FIFO，满则 `E_BACKPRESSURE` 断连）后 LO；任何入站帧刷新 `last_rx_us`，超时 `hb_timeout_ms` 断连并触发 P1 清理该策略挂单；OPEN 态遇到未知 `t` 忽略（前向兼容）。M1 禁用 `link_outbox`。
 
@@ -334,7 +345,7 @@ flowchart TB
 | `runtime_info` | 固定分段（`env`, `db_id`, `config`, `lifecycle`, `loop`, `journal`, `sessions[]`, `ref`, `recon`, `alert`, `ctl`, `gateway`, `data`）+ 有界数组（`actors[]≤64`, `children[]≤策略上限+2`, `data.sources[]≤16`）；每分段带 `obs{state: DISABLED\|UNOBSERVED\|OK\|STALE, sampled_us}`；编码 ≤ 128 KiB |
 | `account_gates` / `book_ledger` / `open_intents` | `LedgerReadPort` 交易门、子账本、活动单 |
 | `barriers` / `baselines` / `ledger_detail` / `risk_and_queues` | 屏障与 4 项 `trusted_origin` 诊断、基线与未核销异常、全量现金/持仓/预占/互锁、四级暂停与 P0–P3 队列 |
-| `strategy_sessions` / `strategy_catalog` / `strategy_generations` | 进程/租约/`link` 背压、三独立状态与 `last_run`、代次分页（`limit≤50`） |
+| `strategy_sessions` / `strategy_catalog` / `strategy_generations` | 进程/租约/`link` 背压与可选触发计划摘要/计数（`api_version`, `plan_hash`, `plan_summary`, `triggers`）、三独立状态与 `last_run`、代次分页（`limit≤50`） |
 | `config_blob` / `platform_config` / `target_detail` | 参数或 book 配置规范原文（≤64 KiB）、静态平台配置（无凭据）、目标逐腿路由与算法进度 |
 | `activity` / `audit_tail` / `data_subscribers` / `operation(s)` / `env_refs` | 游标分页历史（`limit≤200`）、含 `BOOK` 范围的审计尾部、`qp-data` 订阅者分页、长动作查询、环境引用展示 |
 
