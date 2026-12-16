@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, cast
 
 from qp_contracts.algo import AlgoAction, AlgoContext, ExecAlgo, SliceEvent
 from qp_contracts.canonical import params_canonical
@@ -15,6 +15,7 @@ from qp_contracts.enums import (
     BlockedReason,
     CancelState,
     OrderBiz,
+    OrderState,
     PriceType,
     Readiness,
     Side,
@@ -30,7 +31,17 @@ from qp_contracts.model.facts import (
     SessionFact,
     TradeFact,
 )
-from qp_contracts.model.order import CancelAck, CancelRequest, NotSent, OrderRequest, Placed, PlaceOutcome, Unknown
+from qp_contracts.model.market import Quote
+from qp_contracts.model.order import (
+    CancelAck,
+    CancelOutcome,
+    CancelRequest,
+    NotSent,
+    OrderRequest,
+    Placed,
+    PlaceOutcome,
+    Unknown,
+)
 from qp_contracts.model.target import ExecProfile, LimitWithChaseParams
 from qp_contracts.ports.broker import BrokerPort
 from qp_contracts.rules import (
@@ -44,12 +55,13 @@ from qp_contracts.rules import (
     round_buy_qty,
 )
 from qp_exec.algo import create_algo, worst_buy_reserve_price_e4
-from qp_exec.journal import Journal, orders, streams
+from qp_exec.journal import Journal, barriers, orders, streams
 from qp_exec.journal.db import UnitOfWork
 from qp_exec.journal.errors import ProjectionConflictError
 from qp_exec.journal.rows import as_int, as_opt_str, as_str, fetch_all, fetch_one
 from qp_exec.ledger import (
     CancelFenceContext,
+    CancelPriority,
     CancelScheduler,
     CancelTask,
     FillInput,
@@ -236,7 +248,10 @@ class _ActiveParent:
     algo: ExecAlgo
     start_us: int
     abs_deadline_us: int
+    allocation_e4: int
+    phys_sellable_qty: int | None = None
     slice_seq: int = 0
+    next_wakeup_us: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,6 +268,7 @@ class _SliceCommitOpts:
     dispatch_state: str
     accept_target_now: bool
     phys_sellable_qty: int | None
+    create_parent_now: bool = True
 
 
 class AccountActor:
@@ -297,6 +313,11 @@ class AccountActor:
     @property
     def fee_overflow_account_frozen(self) -> bool:
         return self._fee_overflow_account_frozen
+
+    @property
+    def scheduled_wakeups(self) -> dict[str, int]:
+        """Pending per-parent algorithm wakeups (`parent_id -> wakeup_at_us`)."""
+        return {pid: p.next_wakeup_us for pid, p in self._parents.items() if p.next_wakeup_us is not None}
 
     def update_cash_snapshot(self, snap: AccountCashSnapshot) -> None:
         self._cash_snap = snap
@@ -418,7 +439,7 @@ class AccountActor:
         batch: AccountTargetBatch,
         plan: PhaseAPlan,
         now_us: int,
-    ) -> tuple[_ActiveParent, AlgoAction] | None:
+    ) -> tuple[_ActiveParent, AlgoAction, list[AlgoAction]] | None:
         parent_id = f"{self._cfg.account_id}:{batch.strategy_id}:{batch.book_id}:{batch.target_id}:{plan.symbol}"
         algo = create_algo(batch.profile.params)
         parent = _ActiveParent(
@@ -438,16 +459,19 @@ class AccountActor:
             algo=algo,
             start_us=now_us,
             abs_deadline_us=batch.abs_deadline_us,
+            allocation_e4=batch.allocation_e4,
+            phys_sellable_qty=plan.phys_sellable_qty,
         )
         ctx = self._build_algo_context(parent, now_us, self._cfg.max_open_orders)
         if ctx is None:
             return None
         quote, _ = self._ref.get_quote(plan.symbol)
-        actions = algo.on_quote(ctx, quote) if quote is not None else algo.on_start(ctx)
+        actions = list(algo.on_quote(ctx, quote) if quote is not None else algo.on_start(ctx))
         emits = [a for a in actions if a.kind == "EMIT_SLICE" and a.qty is not None and a.price_e4 is not None]
         if len(emits) != 1:
             return None
-        return parent, emits[0]
+        rest = [a for a in actions if a is not emits[0]]
+        return parent, emits[0], rest
 
     def _build_pre_dispatch_input(
         self,
@@ -494,7 +518,7 @@ class AccountActor:
         self,
         uow: UnitOfWork,
         parent: _ActiveParent,
-        batch: AccountTargetBatch,
+        batch: AccountTargetBatch | None,
         action: AlgoAction,
         opts: _SliceCommitOpts,
     ) -> tuple[orders.PreparedSlice | None, BlockedReason | None, str]:
@@ -525,7 +549,7 @@ class AccountActor:
                 qty=qty,
                 price_e4=px,
                 fee_schedule=self._cfg.fee_schedule,
-                allocation_e4=batch.allocation_e4,
+                allocation_e4=parent.allocation_e4,
                 t0=bool(meta.t0) if meta is not None else False,
                 worst_price_e4=worst_px,
                 phys_sellable_qty=opts.phys_sellable_qty,
@@ -535,7 +559,7 @@ class AccountActor:
         if not res_out.ok:
             return None, res_out.blocked or BlockedReason.QUOTA, res_out.detail
 
-        if opts.accept_target_now:
+        if opts.accept_target_now and batch is not None:
             orders.accept_target(
                 uow,
                 orders.TargetSpec(
@@ -558,25 +582,26 @@ class AccountActor:
                 (uow.now_us, batch.strategy_id, batch.book_id, batch.generation, batch.target_id),
             )
 
-        pcanon = params_canonical(parent.profile.params)
-        orders.create_parent(
-            uow,
-            orders.ParentOrderSpec(
-                parent_id=parent.parent_id,
-                account_id=self._cfg.account_id,
-                strategy_id=parent.strategy_id,
-                book_id=parent.book_id,
-                trading_day=self._cfg.trading_day,
-                symbol=parent.symbol,
-                biz=parent.biz.value,
-                profile_id=parent.profile.profile_id or parent.profile.name,
-                merge_key=parent.parent_id,
-                resolved_exec=parent.profile.name,
-                abs_deadline_us=parent.abs_deadline_us,
-                total_qty=parent.parent_qty,
-                params_canonical=pcanon,
-            ),
-        )
+        if opts.create_parent_now:
+            pcanon = params_canonical(parent.profile.params)
+            orders.create_parent(
+                uow,
+                orders.ParentOrderSpec(
+                    parent_id=parent.parent_id,
+                    account_id=self._cfg.account_id,
+                    strategy_id=parent.strategy_id,
+                    book_id=parent.book_id,
+                    trading_day=self._cfg.trading_day,
+                    symbol=parent.symbol,
+                    biz=parent.biz.value,
+                    profile_id=parent.profile.profile_id or parent.profile.name,
+                    merge_key=parent.parent_id,
+                    resolved_exec=parent.profile.name,
+                    abs_deadline_us=parent.abs_deadline_us,
+                    total_qty=parent.parent_qty,
+                    params_canonical=pcanon,
+                ),
+            )
         parent.slice_seq += 1
         prep = orders.prepare_slice(
             uow,
@@ -657,8 +682,26 @@ class AccountActor:
             price_type=PriceType.LIMIT,
             price_e4=price_e4,
         )
-        outcome: PlaceOutcome = await self._broker.place(req, session=live_sess)
+        try:
+            outcome: PlaceOutcome = await self._broker.place(req, session=live_sess)
+        except BaseException as exc:
+            # In-doubt send: fail closed immediately (UNKNOWN + MANUAL_HOLD barrier + FROZEN; doc/03 §3.2)
+            with self._journal.transaction() as uow:
+                orders.mark_unknown(uow, prep.local_order_id)
+            self._commit_counter += 1
+            self._state = "FROZEN"
+            if isinstance(exc, Exception):
+                return DispatchResult(
+                    status="UNKNOWN",
+                    local_order_ids=(prep.local_order_id,),
+                    cids=(prep.cid,),
+                    blocked=(BlockedReason.ACCOUNT_GATE_CLOSED,),
+                    detail=f"place_exception:{type(exc).__name__}",
+                    commit_count=self._commit_counter,
+                )
+            raise
         if isinstance(outcome, Placed):
+            followups: list[AlgoAction] = []
             with self._journal.transaction() as uow:
                 orders.apply_order_fact(
                     uow,
@@ -675,7 +718,10 @@ class AccountActor:
                 )
                 if outcome.order.state.is_terminal and outcome.order.state_source.value == "BROKER":
                     sync_reservation_after_terminal(uow, prep.local_order_id)
+                followups.extend(self._notify_parent_slice(uow, prep.local_order_id, prep.cid, outcome.order.state))
             self._commit_counter += 1
+            if followups:
+                await self._execute_algo_actions(parent, followups)
             return DispatchResult(
                 status="FAST_PATH_SENT",
                 local_order_ids=(prep.local_order_id,),
@@ -707,11 +753,107 @@ class AccountActor:
             commit_count=self._commit_counter,
         )
 
+    def _enqueue_algo_cancel(self, parent: _ActiveParent, action: AlgoAction) -> None:
+        if action.slice_cid is None:
+            return
+        row = fetch_one(
+            self._journal.conn,
+            "SELECT local_order_id, gateway_order_uid FROM outbound_orders"
+            " WHERE broker_id = ? AND gateway_id = ? AND exec_identity = ? AND cid = ? AND is_closed = 0",
+            (*self._journal.domain.as_tuple(), action.slice_cid),
+        )
+        if row is None:
+            return
+        _, day, actor_no, seq = parse_client_key(action.slice_cid)
+        prio = cast(CancelPriority, action.cancel_priority)
+        self._cancel_sched.enqueue(
+            CancelTask(
+                local_order_id=as_int(row[0]),
+                account_id=self._cfg.account_id,
+                strategy_id=parent.strategy_id,
+                book_id=parent.book_id,
+                cid=action.slice_cid,
+                cancel_key=format_cancel_key(day, actor_no, seq),
+                attempt_no=1,
+                priority=prio,
+                gateway_order_uid=as_opt_str(row[1]),
+            )
+        )
+
+    async def _emit_followon_slice(self, parent: _ActiveParent, action: AlgoAction) -> DispatchResult:
+        live_sess = self._broker.current_session(require_live=True)
+        committed_ci = live_sess.conn_instance if live_sess is not None else ""
+        opts = _SliceCommitOpts("DISPATCHING", False, parent.phys_sellable_qty, create_parent_now=False)
+        with self._journal.transaction() as uow:
+            prep, blk, detail = self._commit_slice_in_uow(uow, parent, None, action, opts)
+        if prep is None:
+            return DispatchResult(status="BLOCKED", blocked=(blk or BlockedReason.ACCOUNT_GATE_CLOSED,), detail=detail)
+        self._commit_counter += 1
+        self._cid_to_parent[prep.cid] = parent.parent_id
+        return await self._send_dispatched_order(parent, prep, action.qty or 0, action.price_e4 or 0, committed_ci)
+
+    async def _execute_algo_actions(
+        self,
+        parent: _ActiveParent,
+        actions: Sequence[AlgoAction],
+    ) -> list[DispatchResult]:
+        results: list[DispatchResult] = []
+        for action in actions:
+            if action.kind == "SCHEDULE_WAKEUP" and action.wakeup_at_us is not None:
+                parent.next_wakeup_us = action.wakeup_at_us
+            elif action.kind == "CANCEL_SLICE":
+                self._enqueue_algo_cancel(parent, action)
+            elif action.kind == "EMIT_SLICE" and action.qty is not None and action.price_e4 is not None:
+                results.append(await self._emit_followon_slice(parent, action))
+            elif action.kind == "FINISH":
+                parent.next_wakeup_us = None
+                with self._journal.transaction() as uow:
+                    uow.conn.execute(
+                        "UPDATE parent_orders SET state = 'DONE', updated_us = ? WHERE parent_id = ?",
+                        (uow.now_us, parent.parent_id),
+                    )
+                self._parents.pop(parent.parent_id, None)
+        return results
+
+    async def on_quote(self, quote: Quote) -> list[DispatchResult]:
+        """Deliver a REFERENCE quote to RefCache and drive all active parents for `quote.symbol`."""
+        await self._ref.on_quote(quote)
+        now_us = self._clock()
+        results: list[DispatchResult] = []
+        for pid in sorted(self._parents):
+            parent = self._parents.get(pid)
+            if parent is None or parent.symbol != quote.symbol:
+                continue
+            ctx = self._build_algo_context(parent, now_us, self._cfg.max_open_orders)
+            if ctx is None:
+                continue
+            actions = parent.algo.on_quote(ctx, quote)
+            if actions:
+                results.extend(await self._execute_algo_actions(parent, actions))
+        return results
+
+    async def on_timer(self, now_us: int) -> list[DispatchResult]:
+        """Advance active multi-slice ExecAlgo timers at `now_us` (slot wakeups, TTL, chase intervals)."""
+        results: list[DispatchResult] = []
+        for pid in sorted(self._parents):
+            parent = self._parents.get(pid)
+            if parent is None:
+                continue
+            if parent.next_wakeup_us is not None and now_us >= parent.next_wakeup_us:
+                parent.next_wakeup_us = None
+            ctx = self._build_algo_context(parent, now_us, self._cfg.max_open_orders)
+            if ctx is None:
+                continue
+            actions = parent.algo.on_timer(ctx, now_us)
+            if actions:
+                results.extend(await self._execute_algo_actions(parent, actions))
+        return results
+
     async def _run_fast_path(self, batch: AccountTargetBatch, plan: PhaseAPlan, now_us: int) -> DispatchResult:
         planned = self._plan_single_slice(batch, plan, now_us)
         if planned is None:
             return DispatchResult(status="BLOCKED", blocked=(BlockedReason.REF_UNAVAILABLE,), detail="no_slice")
-        parent, action = planned
+        parent, action, rest_actions = planned
         live_sess = self._broker.current_session(require_live=True)
         committed_ci = live_sess.conn_instance if live_sess is not None else ""
         opts = _SliceCommitOpts("DISPATCHING", True, plan.phys_sellable_qty)
@@ -722,6 +864,9 @@ class AccountActor:
         self._commit_counter += 1
         self._parents[parent.parent_id] = parent
         self._cid_to_parent[prep.cid] = parent.parent_id
+        for extra in rest_actions:
+            if extra.kind == "SCHEDULE_WAKEUP" and extra.wakeup_at_us is not None:
+                parent.next_wakeup_us = extra.wakeup_at_us
         return await self._send_dispatched_order(parent, prep, action.qty or 0, action.price_e4 or 0, committed_ci)
 
     def _run_queued_path(self, batch: AccountTargetBatch, plans: list[PhaseAPlan]) -> DispatchResult:
@@ -748,7 +893,7 @@ class AccountActor:
                 planned = self._plan_single_slice(batch, plan, uow.now_us)
                 if planned is None:
                     continue
-                parent, action = planned
+                parent, action, rest_actions = planned
                 opts = _SliceCommitOpts("PREPARED", False, plan.phys_sellable_qty)
                 prep, _, _ = self._commit_slice_in_uow(uow, parent, batch, action, opts)
                 if prep is not None:
@@ -756,6 +901,9 @@ class AccountActor:
                     cids.append(prep.cid)
                     self._parents[parent.parent_id] = parent
                     self._cid_to_parent[prep.cid] = parent.parent_id
+                    for extra in rest_actions:
+                        if extra.kind == "SCHEDULE_WAKEUP" and extra.wakeup_at_us is not None:
+                            parent.next_wakeup_us = extra.wakeup_at_us
         self._commit_counter += 1
         if not oids:
             return DispatchResult(status="BLOCKED", blocked=(BlockedReason.QUOTA,), detail="all_slices_blocked")
@@ -840,6 +988,18 @@ class AccountActor:
         prep = orders.PreparedSlice(local_order_id=local_order_id, cid=cid, reservation_id=res_id)
         return await self._send_dispatched_order(parent, prep, qty, px, committed_ci)
 
+    def _classify_cancel_outcome(self, outcome: CancelOutcome, task: CancelTask, now_us: int) -> str:
+        if isinstance(outcome, CancelAck):
+            return f"ACK:{outcome.cancel_state.value}"
+        if isinstance(outcome, NotSent) and outcome.code == "E_RISK_CANCEL_RATE":
+            self._cancel_sched.requeue_rate_limited(
+                task, retry_after_us=now_us + self._cfg.rate_limit_backoff_ms * 1000
+            )
+            return "RETRY_RATE_LIMITED"
+        if isinstance(outcome, Unknown):
+            return "CANCEL_UNKNOWN"
+        return f"NOT_SENT:{outcome.code}"
+
     async def process_next_cancel(self) -> str | None:
         """Pop one cancel from CancelScheduler, enforce C1/C2 fence, and call BrokerPort.cancel."""
         now_us = self._clock()
@@ -853,8 +1013,7 @@ class AccountActor:
             return None
         row = orders.get_outbound(self._journal.conn, task.local_order_id)
         is_closed = row is None or row.is_closed == 1
-        req_live = task.priority in (2, 3)
-        sess = self._broker.current_session(require_live=req_live)
+        sess = self._broker.current_session(require_live=task.priority in (2, 3))
         fence_err = check_cancel_fence(
             task.priority,
             CancelFenceContext(
@@ -868,32 +1027,71 @@ class AccountActor:
         if fence_err is not None or sess is None:
             return f"FENCED:{fence_err}"
 
-        outcome = await self._broker.cancel(
-            CancelRequest(
-                cancel_key=task.cancel_key,
-                account_id=task.account_id,
-                cid=task.cid,
-                gateway_order_uid=task.gateway_order_uid,
-            ),
-            session=sess,
-        )
-        if isinstance(outcome, CancelAck):
-            return f"ACK:{outcome.cancel_state.value}"
-        if isinstance(outcome, NotSent) and outcome.code == "E_RISK_CANCEL_RATE":
-            # Stable cancel_key discipline: reuse exact cancel_key & attempt_no!
-            self._cancel_sched.requeue_rate_limited(
-                task, retry_after_us=now_us + self._cfg.rate_limit_backoff_ms * 1000
+        try:
+            outcome = await self._broker.cancel(
+                CancelRequest(
+                    cancel_key=task.cancel_key,
+                    account_id=task.account_id,
+                    cid=task.cid,
+                    gateway_order_uid=task.gateway_order_uid,
+                ),
+                session=sess,
             )
-            return "RETRY_RATE_LIMITED"
-        if isinstance(outcome, Unknown):
-            return "CANCEL_UNKNOWN"
-        return f"NOT_SENT:{outcome.code}"
+        except BaseException as exc:
+            with self._journal.transaction() as uow:
+                barriers.open_barrier(
+                    uow,
+                    barriers.BarrierSpec(
+                        account_id=self._cfg.account_id,
+                        reason="unknown_order",
+                        state="MANUAL_HOLD",
+                        evidence={"cancel_key": task.cancel_key, "cid": task.cid, "error": type(exc).__name__},
+                    ),
+                )
+            self._state = "FROZEN"
+            if isinstance(exc, Exception):
+                return f"CANCEL_UNKNOWN:{type(exc).__name__}"
+            raise
+        return self._classify_cancel_outcome(outcome, task, now_us)
 
     # ------------------------------------------------------------------ BrokerEventSink.on_fact
 
-    def _handle_order_fact(self, uow: UnitOfWork, fact: OrderFact) -> None:
+    def _notify_parent_slice(
+        self,
+        uow: UnitOfWork,
+        local_order_id: int,
+        cid: str,
+        order_state: OrderState,
+    ) -> list[AlgoAction]:
+        pid = self._cid_to_parent.get(cid)
+        if pid is None or pid not in self._parents:
+            return []
+        parent = self._parents[pid]
+        ctx = self._build_algo_context(parent, uow.now_us, self._cfg.max_open_orders)
+        if ctx is None:
+            return []
+        res_row = fetch_one(
+            uow.conn,
+            "SELECT r.state, o.qty, o.filled_qty FROM outbound_orders o"
+            " JOIN reservations r ON r.reservation_id = o.reservation_id WHERE o.local_order_id = ?",
+            (local_order_id,),
+        )
+        rel = res_row is not None and as_str(res_row[0]) == "RELEASED"
+        oqty = as_int(res_row[1]) if res_row and res_row[1] is not None else 0
+        filled = as_int(res_row[2]) if res_row else 0
+        ev = SliceEvent(
+            slice_cid=cid,
+            state=order_state,
+            filled_qty=filled,
+            open_qty=max(0, oqty - filled),
+            reservation_released=rel,
+            ts_us=uow.now_us,
+        )
+        return list(parent.algo.on_slice_update(ctx, ev))
+
+    def _handle_order_fact(self, uow: UnitOfWork, fact: OrderFact) -> tuple[_ActiveParent, list[AlgoAction]] | None:
         if fact.cid is None:
-            return
+            return None
         row = fetch_one(
             uow.conn,
             "SELECT local_order_id, qty FROM outbound_orders"
@@ -901,7 +1099,7 @@ class AccountActor:
             (*uow.domain.as_tuple(), fact.cid),
         )
         if row is None:
-            return
+            return None
         oid = as_int(row[0])
         orders.apply_order_fact(
             uow,
@@ -918,32 +1116,15 @@ class AccountActor:
         )
         if fact.state.is_terminal and fact.state_source.value == "BROKER":
             sync_reservation_after_terminal(uow, oid)
+        actions = self._notify_parent_slice(uow, oid, fact.cid, fact.state)
         pid = self._cid_to_parent.get(fact.cid)
-        if pid is not None and pid in self._parents:
-            parent = self._parents[pid]
-            ctx = self._build_algo_context(parent, uow.now_us, self._cfg.max_open_orders)
-            if ctx is not None:
-                res_row = fetch_one(
-                    uow.conn,
-                    "SELECT r.state, o.qty, o.filled_qty FROM outbound_orders o"
-                    " JOIN reservations r ON r.reservation_id = o.reservation_id WHERE o.local_order_id = ?",
-                    (oid,),
-                )
-                rel = res_row is not None and as_str(res_row[0]) == "RELEASED"
-                oqty = as_int(res_row[1]) if res_row and res_row[1] is not None else 0
-                ev = SliceEvent(
-                    slice_cid=fact.cid,
-                    state=fact.state,
-                    filled_qty=fact.filled_qty,
-                    open_qty=max(0, oqty - fact.filled_qty),
-                    reservation_released=rel,
-                    ts_us=uow.now_us,
-                )
-                parent.algo.on_slice_update(ctx, ev)
+        if actions and pid is not None and pid in self._parents:
+            return self._parents[pid], actions
+        return None
 
-    def _handle_trade_fact(self, uow: UnitOfWork, fact: TradeFact) -> None:
+    def _handle_trade_fact(self, uow: UnitOfWork, fact: TradeFact) -> tuple[_ActiveParent, list[AlgoAction]] | None:
         if fact.cid is None:
-            return
+            return None
         row = fetch_one(
             uow.conn,
             "SELECT local_order_id, strategy_id, book_id, biz FROM outbound_orders"
@@ -951,7 +1132,7 @@ class AccountActor:
             (*uow.domain.as_tuple(), fact.cid),
         )
         if row is None:
-            return
+            return None
         oid, sid, bid, biz_s = as_int(row[0]), as_str(row[1]), as_str(row[2]), as_str(row[3])
         side = biz_side(OrderBiz(biz_s))
         meta = self._ref.get_meta(fact.symbol)
@@ -992,11 +1173,24 @@ class AccountActor:
         )
         if out.over_alloc:
             self._state = "FROZEN"
-            return
+            return None
         if out.fee_overflow_tier in ("A", "AB"):
             self._fee_overflow_account_frozen = True
         if out.fee_overflow_tier in ("B", "AB"):
             self._fee_overflow_frozen_books.add((sid, bid))
+
+        # If this fill completed settlement for an already-closed terminal slice, notify the algo now!
+        orow = fetch_one(
+            uow.conn,
+            "SELECT is_closed, gateway_state FROM outbound_orders WHERE local_order_id = ?",
+            (oid,),
+        )
+        if orow is not None and as_int(orow[0]) == 1 and orow[1] is not None:
+            actions = self._notify_parent_slice(uow, oid, fact.cid, OrderState(as_str(orow[1])))
+            pid = self._cid_to_parent.get(fact.cid)
+            if actions and pid is not None and pid in self._parents:
+                return self._parents[pid], actions
+        return None
 
     def _handle_cancel_result_fact(self, uow: UnitOfWork, fact: CancelResultFact) -> None:
         if fact.cancel_state is CancelState.FAILED and fact.cid is not None:
@@ -1023,6 +1217,32 @@ class AccountActor:
                         gateway_order_uid=as_opt_str(row[3]),
                     )
                 )
+
+    def _dispatch_inbox_fact(
+        self,
+        uow: UnitOfWork,
+        fact: OrderFact | TradeFact | CancelResultFact | ResyncFact,
+    ) -> tuple[_ActiveParent, list[AlgoAction]] | None:
+        if isinstance(fact, ResyncFact):
+            streams.on_resync(
+                uow,
+                streams.ResyncSpec(
+                    account_id=fact.coord.account_id,
+                    reason=fact.reason,
+                    next_seq=fact.next_seq,
+                    epoch=fact.coord.epoch,
+                    continuity_provable=False,
+                    observe_all=self._auth_observe_all if fact.reason == "VISIBILITY_CHANGED" else None,
+                ),
+            )
+            self._state = "RECONCILING"
+            return None
+        if isinstance(fact, OrderFact):
+            return self._handle_order_fact(uow, fact)
+        if isinstance(fact, TradeFact):
+            return self._handle_trade_fact(uow, fact)
+        self._handle_cancel_result_fact(uow, fact)
+        return None
 
     async def on_fact(self, fact: BrokerFact) -> None:
         """Process one BrokerFact in a single synchronous Journal transaction (doc/04 §3.4)."""
@@ -1062,6 +1282,7 @@ class AccountActor:
             return
 
         fact_type = type(fact).__name__
+        followup: tuple[_ActiveParent, list[AlgoAction]] | None = None
         try:
             with self._journal.transaction() as uow:
                 inserted = streams.record_fact(
@@ -1080,26 +1301,10 @@ class AccountActor:
                 )
                 if not inserted:
                     return
-                if isinstance(fact, ResyncFact):
-                    streams.on_resync(
-                        uow,
-                        streams.ResyncSpec(
-                            account_id=fact.coord.account_id,
-                            reason=fact.reason,
-                            next_seq=fact.next_seq,
-                            epoch=fact.coord.epoch,
-                            continuity_provable=False,
-                            observe_all=self._auth_observe_all if fact.reason == "VISIBILITY_CHANGED" else None,
-                        ),
-                    )
-                    self._state = "RECONCILING"
-                elif isinstance(fact, OrderFact):
-                    self._handle_order_fact(uow, fact)
-                elif isinstance(fact, TradeFact):
-                    self._handle_trade_fact(uow, fact)
-                elif isinstance(fact, CancelResultFact):
-                    self._handle_cancel_result_fact(uow, fact)
+                followup = self._dispatch_inbox_fact(uow, fact)
         except (OverAllocError, ProjectionConflictError):
             self._state = "FROZEN"
             raise
         self._refresh_actor_state()
+        if followup is not None:
+            await self._execute_algo_actions(followup[0], followup[1])
