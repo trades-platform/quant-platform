@@ -1,0 +1,24 @@
+{
+  "cases": [
+    {
+      "err": null,
+      "name": "none"
+    },
+    {
+      "err": null,
+      "name": "ok"
+    },
+    {
+      "err": {
+        "code": "INVALID_TAGS",
+        "detail": "tags byte budget exceeds 1024",
+        "field": "tags"
+      },
+      "name": "oversize"
+    },
+    {
+      "err": null,
+      "name": "bad_ctrl"
+    }
+  ]
+}

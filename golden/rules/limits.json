@@ -1,0 +1,100 @@
+{
+  "cases": [
+    {
+      "down_e4": 90000,
+      "err": null,
+      "limits_valid": true,
+      "px_e4": 100000,
+      "tick_e4": 100,
+      "up_e4": 110000
+    },
+    {
+      "down_e4": 90000,
+      "err": null,
+      "limits_valid": true,
+      "px_e4": 90000,
+      "tick_e4": 100,
+      "up_e4": 110000
+    },
+    {
+      "down_e4": 90000,
+      "err": null,
+      "limits_valid": true,
+      "px_e4": 110000,
+      "tick_e4": 100,
+      "up_e4": 110000
+    },
+    {
+      "down_e4": 90000,
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "price outside valid limit cage",
+        "field": "price_e4"
+      },
+      "limits_valid": true,
+      "px_e4": 110100,
+      "tick_e4": 100,
+      "up_e4": 110000
+    },
+    {
+      "down_e4": 90000,
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "price must be positive and tick-aligned",
+        "field": "price_e4"
+      },
+      "limits_valid": true,
+      "px_e4": 100050,
+      "tick_e4": 100,
+      "up_e4": 110000
+    },
+    {
+      "down_e4": 90000,
+      "err": {
+        "code": "REF_UNAVAILABLE",
+        "detail": "missing or invalid tick_e4",
+        "field": "tick_e4"
+      },
+      "limits_valid": true,
+      "px_e4": 100000,
+      "tick_e4": null,
+      "up_e4": 110000
+    },
+    {
+      "down_e4": 0,
+      "err": {
+        "code": "REF_UNAVAILABLE",
+        "detail": "missing or invalid price limits",
+        "field": "limits"
+      },
+      "limits_valid": false,
+      "px_e4": 100000,
+      "tick_e4": 100,
+      "up_e4": 110000
+    },
+    {
+      "down_e4": 110000,
+      "err": {
+        "code": "REF_UNAVAILABLE",
+        "detail": "missing or invalid price limits",
+        "field": "limits"
+      },
+      "limits_valid": false,
+      "px_e4": 100000,
+      "tick_e4": 100,
+      "up_e4": 90000
+    },
+    {
+      "down_e4": 90000,
+      "err": {
+        "code": "REF_UNAVAILABLE",
+        "detail": "missing or invalid price limits",
+        "field": "limits"
+      },
+      "limits_valid": false,
+      "px_e4": 100000,
+      "tick_e4": 100,
+      "up_e4": 10000000000
+    }
+  ]
+}

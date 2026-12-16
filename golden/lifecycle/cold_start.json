@@ -1,0 +1,649 @@
+{
+  "cases": [
+    {
+      "active_global_kinds": [],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": null
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": null
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": null
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": null
+    },
+    {
+      "active_global_kinds": [],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": null
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": null
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": null
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": null
+    },
+    {
+      "active_global_kinds": [],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": null
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": null
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": null
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": null
+    },
+    {
+      "active_global_kinds": [],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "RUNNING"
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "RUNNING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "RUNNING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "RUNNING"
+    },
+    {
+      "active_global_kinds": [],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "RUNNING"
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "RUNNING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "RUNNING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "RUNNING"
+    },
+    {
+      "active_global_kinds": [],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": "RUNNING"
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": "RUNNING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": "RUNNING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": "RUNNING"
+    },
+    {
+      "active_global_kinds": [],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "DRAINING"
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "DRAINING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "DRAINING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "DRAINING"
+    },
+    {
+      "active_global_kinds": [],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "DRAINING"
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "DRAINING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "DRAINING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "DRAINING"
+    },
+    {
+      "active_global_kinds": [],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": "DRAINING"
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": "DRAINING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": "DRAINING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": "DRAINING"
+    },
+    {
+      "active_global_kinds": [],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "STOPPING"
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "STOPPING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "STOPPING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "STOPPING"
+    },
+    {
+      "active_global_kinds": [],
+      "case": "INTERRUPTED",
+      "insert_global_pause": "SHUTDOWN",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "STOPPING"
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "INTERRUPTED",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "STOPPING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "INTERRUPTED",
+      "insert_global_pause": "SHUTDOWN",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "STOPPING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "INTERRUPTED",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "STOPPING"
+    },
+    {
+      "active_global_kinds": [],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": "STOPPING"
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": "STOPPING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": "STOPPING"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "1",
+      "prev_state": "STOPPING"
+    },
+    {
+      "active_global_kinds": [],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "STOPPED_CLEAN"
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "STOPPED_CLEAN"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "STOPPED_CLEAN"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": null,
+      "prev_state": "STOPPED_CLEAN"
+    },
+    {
+      "active_global_kinds": [],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "STOPPED_CLEAN"
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": "EMERGENCY",
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "STOPPED_CLEAN"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "STOPPED_CLEAN"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "UNCLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "UNCLEAN",
+      "manual_hold_all_accounts": true,
+      "prev_clean": "0",
+      "prev_state": "STOPPED_CLEAN"
+    },
+    {
+      "active_global_kinds": [],
+      "case": "CLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "CLEAN",
+      "manual_hold_all_accounts": false,
+      "prev_clean": "1",
+      "prev_state": "STOPPED_CLEAN"
+    },
+    {
+      "active_global_kinds": [
+        "SHUTDOWN"
+      ],
+      "case": "CLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "CLEAN",
+      "manual_hold_all_accounts": false,
+      "prev_clean": "1",
+      "prev_state": "STOPPED_CLEAN"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY"
+      ],
+      "case": "CLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "CLEAN",
+      "manual_hold_all_accounts": false,
+      "prev_clean": "1",
+      "prev_state": "STOPPED_CLEAN"
+    },
+    {
+      "active_global_kinds": [
+        "EMERGENCY",
+        "SHUTDOWN"
+      ],
+      "case": "CLEAN",
+      "insert_global_pause": null,
+      "last_run_prev_exit": "CLEAN",
+      "manual_hold_all_accounts": false,
+      "prev_clean": "1",
+      "prev_state": "STOPPED_CLEAN"
+    }
+  ]
+}

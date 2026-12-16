@@ -1,0 +1,59 @@
+{
+  "cases": [
+    {
+      "hex": "00000000",
+      "name": "zero_len",
+      "wire_code": "E_BAD_FRAME"
+    },
+    {
+      "hex": "00400001",
+      "name": "oversize_hdr",
+      "wire_code": "E_FRAME_TOO_LARGE"
+    },
+    {
+      "hex": "0000001384a17602a174a26862a574735f757301a17080",
+      "name": "bad_version",
+      "wire_code": "E_PROTOCOL"
+    },
+    {
+      "hex": "0000000782a16101a16102",
+      "name": "dup_key",
+      "wire_code": "E_BAD_FRAME"
+    },
+    {
+      "hex": "0000001e84a17601a174a26862a574735f757301a17081a178cb3ff8000000000000",
+      "name": "float64",
+      "wire_code": "E_BAD_FRAME"
+    },
+    {
+      "hex": "0000001a84a17601a174a26862a574735f757301a17081a162c403616263",
+      "name": "bin_type",
+      "wire_code": "E_BAD_FRAME"
+    },
+    {
+      "hex": "00000009cf8000000000000000",
+      "name": "uint64_overflow",
+      "wire_code": "E_BAD_FRAME"
+    },
+    {
+      "hex": "0000002291919191919191919191919191919191919191919191919191919191919191919100",
+      "name": "deep_nesting",
+      "wire_code": "E_BAD_FRAME"
+    },
+    {
+      "hex": "0000001484a17601a174a3686200a574735f757301a17080",
+      "name": "ctrl_char",
+      "wire_code": "E_BAD_FRAME"
+    },
+    {
+      "hex": "00000001c1",
+      "name": "never_used_0xc1",
+      "wire_code": "E_BAD_FRAME"
+    },
+    {
+      "hex": "0000001484a17601a174a26862a574735f757301a1708000",
+      "name": "trailing_bytes",
+      "wire_code": "E_BAD_FRAME"
+    }
+  ]
+}

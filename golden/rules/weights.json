@@ -1,0 +1,45 @@
+{
+  "notional_cases": [
+    {
+      "notional_e4": 1000000000,
+      "out": 3030,
+      "ref_px_e4": 330000
+    },
+    {
+      "notional_e4": -1000000000,
+      "out": -3030,
+      "ref_px_e4": 330000
+    },
+    {
+      "notional_e4": 0,
+      "out": 0,
+      "ref_px_e4": 1000000
+    }
+  ],
+  "weight_cases": [
+    {
+      "capital_e4": 10000000000,
+      "out": 5000,
+      "ref_px_e4": 1000000,
+      "weight_e8": 50000000
+    },
+    {
+      "capital_e4": 10000000000,
+      "out": 3741,
+      "ref_px_e4": 330000,
+      "weight_e8": 12345678
+    },
+    {
+      "capital_e4": 10000000000,
+      "out": -2500,
+      "ref_px_e4": 1000000,
+      "weight_e8": -25000000
+    },
+    {
+      "capital_e4": 10000000000,
+      "out": 0,
+      "ref_px_e4": 1000000,
+      "weight_e8": 0
+    }
+  ]
+}

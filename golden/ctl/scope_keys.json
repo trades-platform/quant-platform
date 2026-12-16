@@ -1,0 +1,75 @@
+{
+  "cases": [
+    {
+      "ok": {
+        "account_id": null,
+        "book": null,
+        "formatted": "GLOBAL",
+        "kind": "GLOBAL",
+        "strategy_id": null,
+        "symbol": null
+      },
+      "raw": "GLOBAL"
+    },
+    {
+      "ok": {
+        "account_id": "acct_1",
+        "book": null,
+        "formatted": "ACCOUNT:acct_1",
+        "kind": "ACCOUNT",
+        "strategy_id": null,
+        "symbol": null
+      },
+      "raw": "ACCOUNT:acct_1"
+    },
+    {
+      "ok": {
+        "account_id": "acct_1",
+        "book": null,
+        "formatted": "SYMBOL:acct_1:600519.SH",
+        "kind": "SYMBOL",
+        "strategy_id": null,
+        "symbol": "600519.SH"
+      },
+      "raw": "SYMBOL:acct_1:600519.SH"
+    },
+    {
+      "ok": {
+        "account_id": null,
+        "book": null,
+        "formatted": "STRATEGY:alpha_1",
+        "kind": "STRATEGY",
+        "strategy_id": "alpha_1",
+        "symbol": null
+      },
+      "raw": "STRATEGY:alpha_1"
+    },
+    {
+      "ok": {
+        "account_id": null,
+        "book": "main",
+        "formatted": "BOOK:alpha_1:main",
+        "kind": "BOOK",
+        "strategy_id": "alpha_1",
+        "symbol": null
+      },
+      "raw": "BOOK:alpha_1:main"
+    },
+    {
+      "error": "invalid scope_key: ''",
+      "raw": ""
+    },
+    {
+      "error": "invalid scope_key: 'UNKNOWN:foo'",
+      "raw": "UNKNOWN:foo"
+    },
+    {
+      "error": "invalid scope_key: 'ACCOUNT:bad:id'",
+      "raw": "ACCOUNT:bad:id"
+    },
+    {
+      "error": "invalid scope_key: 'BOOK:only_one'",
+      "raw": "BOOK:only_one"
+    }
+  ]
+}

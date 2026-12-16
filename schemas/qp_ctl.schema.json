@@ -1,0 +1,5582 @@
+{
+  "$defs": {
+    "AcceptedOpResult": {
+      "properties": {
+        "audit_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "operation_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "status": {
+          "default": "ACCEPTED",
+          "enum": [
+            "ACCEPTED"
+          ]
+        }
+      },
+      "required": [
+        "operation_id",
+        "audit_id"
+      ],
+      "title": "AcceptedOpResult",
+      "type": "object"
+    },
+    "AccountCapsView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "biz": {
+          "items": {
+            "$ref": "#/$defs/OrderBiz"
+          },
+          "type": "array"
+        },
+        "cancels_per_min": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "instrument_classes": {
+          "items": {
+            "$ref": "#/$defs/InstrumentClass"
+          },
+          "type": "array"
+        },
+        "markets": {
+          "items": {
+            "enum": [
+              "SH",
+              "SZ"
+            ]
+          },
+          "type": "array"
+        },
+        "orders_per_min": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "price_types": {
+          "items": {
+            "$ref": "#/$defs/PriceType"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "account_id",
+        "biz",
+        "price_types",
+        "markets",
+        "instrument_classes",
+        "orders_per_min",
+        "cancels_per_min"
+      ],
+      "title": "AccountCapsView",
+      "type": "object"
+    },
+    "AccountGateView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "account_type": {
+          "$ref": "#/$defs/AccountType"
+        },
+        "gate_open": {
+          "type": "boolean"
+        },
+        "open_barriers": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "readiness": {
+          "$ref": "#/$defs/Readiness"
+        },
+        "reasons": {
+          "default": [],
+          "items": {
+            "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unknown_cnt": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "account_type",
+        "gate_open",
+        "readiness",
+        "open_barriers",
+        "unknown_cnt"
+      ],
+      "title": "AccountGateView",
+      "type": "object"
+    },
+    "AccountGatesResult": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/AccountGateView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "title": "AccountGatesResult",
+      "type": "object"
+    },
+    "AccountOptParams": {
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9_]{1,32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [],
+      "title": "AccountOptParams",
+      "type": "object"
+    },
+    "AccountReqParams": {
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id"
+      ],
+      "title": "AccountReqParams",
+      "type": "object"
+    },
+    "AccountStaticView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "account_type": {
+          "$ref": "#/$defs/AccountType"
+        },
+        "capital_cap_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "enabled_biz": {
+          "items": {
+            "$ref": "#/$defs/OrderBiz"
+          },
+          "type": "array"
+        },
+        "entity_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "account_type",
+        "entity_id",
+        "enabled_biz",
+        "capital_cap_e4"
+      ],
+      "title": "AccountStaticView",
+      "type": "object"
+    },
+    "AccountType": {
+      "enum": [
+        "CREDIT",
+        "STOCK"
+      ],
+      "title": "AccountType"
+    },
+    "ActivityPage": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ActivityRecordView"
+          },
+          "type": "array"
+        },
+        "next_before": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "title": "ActivityPage",
+      "type": "object"
+    },
+    "ActivityParams": {
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9_]{1,32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "before": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "enum": [
+            "orders",
+            "targets",
+            "trades"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "strategy_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "ActivityParams",
+      "type": "object"
+    },
+    "ActivityRecordView": {
+      "properties": {
+        "account_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9_]{1,32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "book": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "kind": {
+          "enum": [
+            "orders",
+            "targets",
+            "trades"
+          ]
+        },
+        "record_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        },
+        "summary": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "symbol": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "target_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ts_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "record_id",
+        "ts_us",
+        "strategy_id",
+        "book",
+        "generation",
+        "target_id",
+        "summary"
+      ],
+      "title": "ActivityRecordView",
+      "type": "object"
+    },
+    "ActorRuntimeView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "active_intents": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cancel_p0_p3": {
+          "items": false,
+          "maxItems": 4,
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            }
+          ],
+          "type": "array"
+        },
+        "gate_open": {
+          "type": "boolean"
+        },
+        "last_commit_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "mailbox_depth": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "readiness": {
+          "$ref": "#/$defs/Readiness"
+        },
+        "unknown_cnt": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unknown_oldest_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "account_id",
+        "gate_open",
+        "readiness",
+        "mailbox_depth",
+        "active_intents",
+        "unknown_cnt",
+        "cancel_p0_p3"
+      ],
+      "title": "ActorRuntimeView",
+      "type": "object"
+    },
+    "AnomalyRowView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "anomaly_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "detected_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "kind": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "resolved": {
+          "type": "boolean"
+        },
+        "symbol": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "anomaly_id",
+        "account_id",
+        "kind",
+        "resolved",
+        "detected_us"
+      ],
+      "title": "AnomalyRowView",
+      "type": "object"
+    },
+    "AuditEntryView": {
+      "properties": {
+        "action": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "audit_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "operation_id": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "os_user": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "peer_pid": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_key": {
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+          "type": "string"
+        },
+        "result_code": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "scope_key": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "target_ref": {
+          "default": "",
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "ts_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "audit_id",
+        "request_key",
+        "action",
+        "scope_key",
+        "os_user",
+        "peer_pid",
+        "result_code",
+        "ts_us"
+      ],
+      "title": "AuditEntryView",
+      "type": "object"
+    },
+    "AuditTailPage": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/AuditEntryView"
+          },
+          "type": "array"
+        },
+        "next_before": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "title": "AuditTailPage",
+      "type": "object"
+    },
+    "AuditTailParams": {
+      "additionalProperties": false,
+      "properties": {
+        "before": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "limit": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [],
+      "title": "AuditTailParams",
+      "type": "object"
+    },
+    "BarrierCloseParams": {
+      "additionalProperties": false,
+      "properties": {
+        "barrier_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "barrier_state_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "evidence": {
+          "$ref": "#/$defs/EvidenceBlob"
+        },
+        "reason": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "barrier_id",
+        "barrier_state_ver",
+        "evidence",
+        "reason"
+      ],
+      "title": "BarrierCloseParams",
+      "type": "object"
+    },
+    "BarrierCloseResult": {
+      "properties": {
+        "audit_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "barrier_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "barrier_state_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "baseline_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "barrier_id",
+        "barrier_state_ver",
+        "baseline_id",
+        "audit_id"
+      ],
+      "title": "BarrierCloseResult",
+      "type": "object"
+    },
+    "BarrierRowView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "barrier_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "baseline_id": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "created_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "reason": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "scope_level": {
+          "enum": [
+            "ACCOUNT",
+            "SYMBOL"
+          ]
+        },
+        "state": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "state_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "symbol": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "updated_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "barrier_id",
+        "account_id",
+        "scope_level",
+        "reason",
+        "state",
+        "state_ver",
+        "created_us",
+        "updated_us"
+      ],
+      "title": "BarrierRowView",
+      "type": "object"
+    },
+    "BarriersView": {
+      "properties": {
+        "barriers": {
+          "items": {
+            "$ref": "#/$defs/BarrierRowView"
+          },
+          "type": "array"
+        },
+        "replay_marks": {
+          "items": {
+            "$ref": "#/$defs/ReplayMarkRowView"
+          },
+          "type": "array"
+        },
+        "watermarks": {
+          "items": {
+            "$ref": "#/$defs/WatermarkRowView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "barriers",
+        "watermarks",
+        "replay_marks"
+      ],
+      "title": "BarriersView",
+      "type": "object"
+    },
+    "BaselinesView": {
+      "properties": {
+        "manual_baselines": {
+          "items": {
+            "$ref": "#/$defs/ManualBaselineView"
+          },
+          "type": "array"
+        },
+        "open_anomalies": {
+          "items": {
+            "$ref": "#/$defs/AnomalyRowView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "manual_baselines",
+        "open_anomalies"
+      ],
+      "title": "BaselinesView",
+      "type": "object"
+    },
+    "BlockedReason": {
+      "enum": [
+        "ACCOUNT_GATE_CLOSED",
+        "INTERLOCK",
+        "LIMIT_UP_DOWN",
+        "QUOTA",
+        "QUOTE_STALE",
+        "REF_UNAVAILABLE",
+        "SUSPENDED",
+        "T1_UNSELLABLE",
+        "UNSUPPORTED"
+      ],
+      "title": "BlockedReason"
+    },
+    "BookCashRowView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "book": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "budget_cap_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "commission_obs_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "commission_obs_missing_cnt": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fee_adj_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "fee_est_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "fee_settled_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "pending_fill_cash_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "realized_pnl_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "reserved_cash_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "settled_cash_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "strategy_id",
+        "book",
+        "budget_cap_e4",
+        "settled_cash_e4",
+        "reserved_cash_e4",
+        "pending_fill_cash_e4",
+        "fee_est_e4",
+        "commission_obs_e4",
+        "commission_obs_missing_cnt",
+        "fee_settled_e4",
+        "fee_adj_e4",
+        "realized_pnl_e4"
+      ],
+      "title": "BookCashRowView",
+      "type": "object"
+    },
+    "BookConfig": {
+      "properties": {
+        "book": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "capital_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "enabled_biz": {
+          "items": {
+            "$ref": "#/$defs/OrderBiz"
+          },
+          "type": "array"
+        },
+        "exec_allowed": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ProfileBounds"
+          },
+          "propertyNames": {
+            "pattern": "^[a-z0-9_]{1,32}$"
+          },
+          "type": "object"
+        },
+        "exec_default": {
+          "$ref": "#/$defs/ExecProfile"
+        },
+        "max_cancels_per_min": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_daily_buy_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_gross_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_name_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_open_orders": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_orders_per_min": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_signal_age_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_ttl_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/RouteEntry"
+          },
+          "type": "array"
+        },
+        "universe": {
+          "$ref": "#/$defs/UniverseConfig"
+        }
+      },
+      "required": [
+        "book",
+        "capital_e4",
+        "routes",
+        "universe",
+        "enabled_biz",
+        "exec_default",
+        "exec_allowed",
+        "max_gross_e4",
+        "max_name_e4",
+        "max_daily_buy_e4",
+        "max_orders_per_min",
+        "max_open_orders",
+        "max_cancels_per_min",
+        "max_signal_age_ms",
+        "max_ttl_ms"
+      ],
+      "title": "BookConfig",
+      "type": "object"
+    },
+    "BookLedgerView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "cash_rows": {
+          "items": {
+            "$ref": "#/$defs/BookCashRowView"
+          },
+          "type": "array"
+        },
+        "position_rows": {
+          "items": {
+            "$ref": "#/$defs/BookPositionRowView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "account_id",
+        "cash_rows",
+        "position_rows"
+      ],
+      "title": "BookLedgerView",
+      "type": "object"
+    },
+    "BookPositionRowView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "avg_cost_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "book": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "pending_fill_signed_qty": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "reserved_sell_qty": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        },
+        "symbol": {
+          "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+          "type": "string"
+        },
+        "today_bought_qty": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "total_qty": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "yesterday_sellable_qty": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "strategy_id",
+        "book",
+        "symbol",
+        "total_qty",
+        "yesterday_sellable_qty",
+        "today_bought_qty",
+        "reserved_sell_qty",
+        "pending_fill_signed_qty",
+        "avg_cost_e4"
+      ],
+      "title": "BookPositionRowView",
+      "type": "object"
+    },
+    "CancelState": {
+      "enum": [
+        "ACCEPTED",
+        "DEFERRED",
+        "DONE",
+        "FAILED",
+        "NONE",
+        "SENT"
+      ],
+      "title": "CancelState"
+    },
+    "ChildProcRuntimeView": {
+      "properties": {
+        "kind": {
+          "enum": [
+            "data",
+            "strategy"
+          ]
+        },
+        "last_exit_reason": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "pid": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "proc_state": {
+          "enum": [
+            "ABSENT",
+            "CRASHED",
+            "EXITED",
+            "LIVE",
+            "STARTING",
+            "STOPPING",
+            "SWITCHING"
+          ]
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]{0,17}:[1-9][0-9]{0,17}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "started_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "proc_state"
+      ],
+      "title": "ChildProcRuntimeView",
+      "type": "object"
+    },
+    "ConfigBlobParams": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "BOOK_CONFIG",
+            "PARAMS"
+          ]
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "sha256"
+      ],
+      "title": "ConfigBlobParams",
+      "type": "object"
+    },
+    "ConfigBlobView": {
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "created_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "kind": {
+          "enum": [
+            "BOOK_CONFIG",
+            "PARAMS"
+          ]
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "sha256",
+        "body",
+        "created_us"
+      ],
+      "title": "ConfigBlobView",
+      "type": "object"
+    },
+    "CtlBye": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/CtlCode"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "CtlBye",
+      "type": "object"
+    },
+    "CtlCode": {
+      "enum": [
+        "E_BACKPRESSURE",
+        "E_BAD_FRAME",
+        "E_BUSY",
+        "E_CONFLICT",
+        "E_FRAME_TOO_LARGE",
+        "E_INTERNAL",
+        "E_INVALID_PARAMS",
+        "E_MISMATCH",
+        "E_NORMAL",
+        "E_NOT_FOUND",
+        "E_PROTOCOL",
+        "E_RATE",
+        "E_SCOPE",
+        "E_STALE",
+        "E_STALE_CONTEXT",
+        "E_STOPPING",
+        "E_UNSUPPORTED"
+      ],
+      "title": "CtlCode"
+    },
+    "CtlEvent": {
+      "properties": {
+        "boot_seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "full_topic": {
+          "default": false,
+          "type": "boolean"
+        },
+        "keys": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sub_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "topic": {
+          "enum": [
+            "anomaly_logged",
+            "audit_appended",
+            "barrier_updated",
+            "gate_changed",
+            "ledger_changed",
+            "lifecycle_changed",
+            "module_changed",
+            "operation_changed",
+            "pause_changed",
+            "strategy_changed",
+            "unknown_detected"
+          ]
+        },
+        "topic_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ts_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sub_id",
+        "topic",
+        "boot_seq",
+        "topic_ver",
+        "ts_us"
+      ],
+      "title": "CtlEvent",
+      "type": "object"
+    },
+    "CtlHello": {
+      "properties": {
+        "client": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "expected_db_id": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "expected_env": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "expected_execution_group": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "proto_minor": {
+          "default": 1,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "client",
+        "expected_env",
+        "expected_execution_group"
+      ],
+      "title": "CtlHello",
+      "type": "object"
+    },
+    "CtlLimits": {
+      "properties": {
+        "max_frame_bytes": {
+          "default": 4194304,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_inflight": {
+          "default": 16,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "req_per_s": {
+          "default": 50,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "title": "CtlLimits",
+      "type": "object"
+    },
+    "CtlReject": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/CtlCode"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "CtlReject",
+      "type": "object"
+    },
+    "CtlReq": {
+      "properties": {
+        "action": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "ctx": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InstanceCtx"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "params": {},
+        "req_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "request_key": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "scope_key": {
+          "default": "GLOBAL",
+          "type": "string"
+        }
+      },
+      "required": [
+        "req_id",
+        "action",
+        "params"
+      ],
+      "title": "CtlReq",
+      "type": "object"
+    },
+    "CtlResp": {
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CtlCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "req_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "result": {},
+        "status": {
+          "enum": [
+            "ERR",
+            "OK"
+          ]
+        }
+      },
+      "required": [
+        "req_id",
+        "status"
+      ],
+      "title": "CtlResp",
+      "type": "object"
+    },
+    "CtlWelcome": {
+      "properties": {
+        "boot_seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "db_id": {
+          "pattern": "^[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "env": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "execution_group": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "l2_boot_id": {
+          "pattern": "^[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "lifecycle_state": {
+          "$ref": "#/$defs/L2LifecycleState"
+        },
+        "limits": {
+          "$ref": "#/$defs/CtlLimits"
+        },
+        "proto_minor": {
+          "default": 1,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "server_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "env",
+        "execution_group",
+        "db_id",
+        "boot_seq",
+        "l2_boot_id",
+        "lifecycle_state",
+        "limits",
+        "server_us"
+      ],
+      "title": "CtlWelcome",
+      "type": "object"
+    },
+    "DataRestartParams": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "run_id": {
+          "pattern": "^[1-9][0-9]{0,17}:[1-9][0-9]{0,17}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "reason"
+      ],
+      "title": "DataRestartParams",
+      "type": "object"
+    },
+    "DataSourceHealthView": {
+      "properties": {
+        "lag_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "last_recv_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "reconnects": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "role": {
+          "enum": [
+            "REFERENCE",
+            "SIGNAL"
+          ]
+        },
+        "source_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "src_gen": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "DOWN",
+            "GAP",
+            "OK",
+            "STALE"
+          ]
+        },
+        "subscribed_symbols": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source_id",
+        "role",
+        "status",
+        "src_gen"
+      ],
+      "title": "DataSourceHealthView",
+      "type": "object"
+    },
+    "DataSubscriberView": {
+      "properties": {
+        "dropped_cnt": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_delivered_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "queue_depth": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "queue_depth",
+        "dropped_cnt"
+      ],
+      "title": "DataSubscriberView",
+      "type": "object"
+    },
+    "DataSubscribersPage": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/DataSubscriberView"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "title": "DataSubscribersPage",
+      "type": "object"
+    },
+    "DataSubscribersParams": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "limit": {
+          "default": 100,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "title": "DataSubscribersParams",
+      "type": "object"
+    },
+    "DirectLimitParams": {
+      "properties": {
+        "algo": {
+          "enum": [
+            "DirectLimit"
+          ]
+        },
+        "max_slice_qty": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "offset_ticks": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "price_anchor": {
+          "default": "OWN_BEST",
+          "enum": [
+            "COUNTER_BEST",
+            "LIMIT",
+            "OWN_BEST"
+          ]
+        }
+      },
+      "required": [
+        "algo"
+      ],
+      "title": "DirectLimitParams",
+      "type": "object"
+    },
+    "DirectionLockView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "entity_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "local_order_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "side": {
+          "enum": [
+            "BUY",
+            "SELL"
+          ]
+        },
+        "symbol": {
+          "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entity_id",
+        "symbol",
+        "side",
+        "account_id",
+        "local_order_id"
+      ],
+      "title": "DirectionLockView",
+      "type": "object"
+    },
+    "DispatchState": {
+      "enum": [
+        "ABORTED_BEFORE_SEND",
+        "ACKED",
+        "DISPATCHING",
+        "PREPARED",
+        "TERMINAL",
+        "UNKNOWN"
+      ],
+      "title": "DispatchState"
+    },
+    "EmptyParams": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "title": "EmptyParams",
+      "type": "object"
+    },
+    "EnvRefItem": {
+      "properties": {
+        "env_id": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "refs": {
+          "items": {
+            "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "env_id",
+        "refs"
+      ],
+      "title": "EnvRefItem",
+      "type": "object"
+    },
+    "EnvRefsParams": {
+      "additionalProperties": false,
+      "properties": {
+        "env_id": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [],
+      "title": "EnvRefsParams",
+      "type": "object"
+    },
+    "EnvRefsView": {
+      "properties": {
+        "catalog_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/EnvRefItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "catalog_ver",
+        "items"
+      ],
+      "title": "EnvRefsView",
+      "type": "object"
+    },
+    "Envelope": {
+      "description": "Wire envelope shared by qp-link/1 and qp-ctl/1 (exact field order: v, t, id, ts_us, p).",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "p": {},
+        "t": {
+          "type": "string"
+        },
+        "ts_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "v": {
+          "enum": [
+            1
+          ]
+        }
+      },
+      "required": [
+        "v",
+        "t",
+        "ts_us",
+        "p"
+      ],
+      "title": "Envelope",
+      "type": "object"
+    },
+    "EvidenceBlob": {
+      "properties": {
+        "captured_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "content": {
+          "type": "string"
+        },
+        "media_type": {
+          "enum": [
+            "application/json",
+            "text/csv"
+          ]
+        },
+        "source_ref": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "media_type",
+        "content",
+        "captured_us",
+        "source_ref"
+      ],
+      "title": "EvidenceBlob",
+      "type": "object"
+    },
+    "ExecDomain": {
+      "properties": {
+        "broker_id": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "gateway_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "identity": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "broker_id",
+        "gateway_id",
+        "identity"
+      ],
+      "title": "ExecDomain",
+      "type": "object"
+    },
+    "ExecProfile": {
+      "properties": {
+        "max_quote_age_ms": {
+          "default": 3000,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectLimitParams"
+            },
+            {
+              "$ref": "#/$defs/TwapFixedParams"
+            },
+            {
+              "$ref": "#/$defs/LimitWithChaseParams"
+            }
+          ],
+          "discriminator": {
+            "mapping": {
+              "DirectLimit": "#/$defs/DirectLimitParams",
+              "LimitWithChase": "#/$defs/LimitWithChaseParams",
+              "TwapFixed": "#/$defs/TwapFixedParams"
+            },
+            "propertyName": "algo"
+          }
+        },
+        "params_canonical": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "price_guard_mode": {
+          "default": "CLAMP",
+          "enum": [
+            "CLAMP",
+            "WAIT"
+          ]
+        },
+        "profile_id": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "urgency": {
+          "default": "NORMAL",
+          "enum": [
+            "HIGH",
+            "LOW",
+            "NORMAL"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "params"
+      ],
+      "title": "ExecProfile",
+      "type": "object"
+    },
+    "FreezeAck": {
+      "properties": {
+        "audit_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "barrier_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "barrier_state_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "barrier_id",
+        "barrier_state_ver",
+        "audit_id"
+      ],
+      "title": "FreezeAck",
+      "type": "object"
+    },
+    "FreezeParams": {
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceBlob"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "reason": {
+          "$ref": "#/$defs/FreezeReason"
+        },
+        "symbol": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "account_id",
+        "reason"
+      ],
+      "title": "FreezeParams",
+      "type": "object"
+    },
+    "FreezeReason": {
+      "enum": [
+        "EXTERNAL_DIFF",
+        "FORCED_LIQUIDATION",
+        "OPERATOR",
+        "SELLABLE_ENCROACHED",
+        "UNEXPLAINED_DEBT",
+        "WATCHDOG"
+      ],
+      "title": "FreezeReason"
+    },
+    "GenerationSpec": {
+      "properties": {
+        "book_cfg_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "entry_point": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "env_id": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "params_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "wheel_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "wheel_sha256",
+        "entry_point",
+        "env_id",
+        "params_hash",
+        "book_cfg_hash"
+      ],
+      "title": "GenerationSpec",
+      "type": "object"
+    },
+    "GenerationSummaryView": {
+      "properties": {
+        "book_cfg_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "entry_point": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "env_id": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "params_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "promoted_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "registered_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "spec_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "ACTIVE",
+            "REGISTERED",
+            "RETIRED"
+          ]
+        },
+        "wheel_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "generation",
+        "state",
+        "entry_point",
+        "wheel_sha256",
+        "env_id",
+        "params_hash",
+        "book_cfg_hash",
+        "spec_hash",
+        "registered_us"
+      ],
+      "title": "GenerationSummaryView",
+      "type": "object"
+    },
+    "HostState": {
+      "enum": [
+        "DEGRADED",
+        "READY",
+        "WARMING"
+      ],
+      "title": "HostState"
+    },
+    "InstanceCtx": {
+      "additionalProperties": false,
+      "description": "Observed L2 instance context sent by caller on every write request (doc/02 §9.1).",
+      "properties": {
+        "boot_seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "db_id": {
+          "pattern": "^[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "env": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "execution_group": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "env",
+        "execution_group",
+        "db_id",
+        "boot_seq"
+      ],
+      "title": "InstanceCtx",
+      "type": "object"
+    },
+    "InstrumentClass": {
+      "enum": [
+        "CB",
+        "ETF",
+        "GEM",
+        "MAIN",
+        "STAR"
+      ],
+      "title": "InstrumentClass"
+    },
+    "L2LifecycleState": {
+      "enum": [
+        "DRAINING",
+        "RUNNING",
+        "STOPPED_CLEAN",
+        "STOPPING"
+      ],
+      "title": "L2LifecycleState"
+    },
+    "L2State": {
+      "enum": [
+        "PAUSED",
+        "READY",
+        "RECOVERING"
+      ],
+      "title": "L2State"
+    },
+    "LastRunRef": {
+      "properties": {
+        "boot_seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "prev_exit": {
+          "enum": [
+            "CLEAN",
+            "UNCLEAN"
+          ]
+        }
+      },
+      "required": [
+        "boot_seq",
+        "generation",
+        "prev_exit"
+      ],
+      "title": "LastRunRef",
+      "type": "object"
+    },
+    "LedgerDetailView": {
+      "properties": {
+        "cash_rows": {
+          "items": {
+            "$ref": "#/$defs/BookCashRowView"
+          },
+          "type": "array"
+        },
+        "direction_locks": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DirectionLockView"
+          },
+          "type": "array"
+        },
+        "position_rows": {
+          "items": {
+            "$ref": "#/$defs/BookPositionRowView"
+          },
+          "type": "array"
+        },
+        "unallocated": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/UnallocatedView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "cash_rows",
+        "position_rows"
+      ],
+      "title": "LedgerDetailView",
+      "type": "object"
+    },
+    "LimitWithChaseParams": {
+      "properties": {
+        "algo": {
+          "enum": [
+            "LimitWithChase"
+          ]
+        },
+        "chase_step_ticks": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "init_offset_ticks": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "max_chase_times": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_slippage_bp": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reprice_interval_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": 3000,
+          "type": "integer"
+        },
+        "trigger_ticks": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "algo",
+        "reprice_interval_ms",
+        "trigger_ticks",
+        "chase_step_ticks",
+        "max_chase_times",
+        "max_slippage_bp"
+      ],
+      "title": "LimitWithChaseParams",
+      "type": "object"
+    },
+    "LinkBackpressureView": {
+      "properties": {
+        "hi_queue": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lo_coalesced": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hi_queue",
+        "lo_coalesced"
+      ],
+      "title": "LinkBackpressureView",
+      "type": "object"
+    },
+    "LongOperationView": {
+      "properties": {
+        "action": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "boot_seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "created_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "finished_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "operation_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "phase": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "request_key": {
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+          "type": "string"
+        },
+        "scope_key": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "ACCEPTED",
+            "FAILED",
+            "INTERRUPTED",
+            "RUNNING",
+            "SUCCEEDED",
+            "TIMED_OUT"
+          ]
+        },
+        "strategy_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "updated_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "operation_id",
+        "request_key",
+        "action",
+        "scope_key",
+        "boot_seq",
+        "phase",
+        "state",
+        "created_us",
+        "updated_us"
+      ],
+      "title": "LongOperationView",
+      "type": "object"
+    },
+    "LongOperationsView": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/LongOperationView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "title": "LongOperationsView",
+      "type": "object"
+    },
+    "ManualBaselineView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "approved_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "barrier_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "baseline_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "covered_seq": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "evidence_ref": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "evidence_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "operator": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "scope_level": {
+          "enum": [
+            "ACCOUNT",
+            "SYMBOL"
+          ]
+        },
+        "symbol": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "baseline_id",
+        "barrier_id",
+        "account_id",
+        "scope_level",
+        "evidence_sha256",
+        "evidence_ref",
+        "operator",
+        "approved_us"
+      ],
+      "title": "ManualBaselineView",
+      "type": "object"
+    },
+    "ObsStatus": {
+      "properties": {
+        "sampled_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "state": {
+          "enum": [
+            "DISABLED",
+            "OK",
+            "STALE",
+            "UNOBSERVED"
+          ]
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "ObsStatus",
+      "type": "object"
+    },
+    "OkResult": {
+      "properties": {
+        "ok": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "title": "OkResult",
+      "type": "object"
+    },
+    "OpenIntentView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "biz": {
+          "$ref": "#/$defs/OrderBiz"
+        },
+        "book": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "cancel_state": {
+          "$ref": "#/$defs/CancelState",
+          "default": "NONE"
+        },
+        "cid": {
+          "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+          "type": "string"
+        },
+        "created_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "dispatch_state": {
+          "$ref": "#/$defs/DispatchState"
+        },
+        "filled_qty": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gateway_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OrderState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "price_e4": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "qty": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "side": {
+          "$ref": "#/$defs/Side"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        },
+        "symbol": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "target_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cid",
+        "account_id",
+        "strategy_id",
+        "book",
+        "generation",
+        "target_id",
+        "biz",
+        "side",
+        "dispatch_state",
+        "created_us"
+      ],
+      "title": "OpenIntentView",
+      "type": "object"
+    },
+    "OpenIntentsResult": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/OpenIntentView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "title": "OpenIntentsResult",
+      "type": "object"
+    },
+    "OperationQueryParams": {
+      "additionalProperties": false,
+      "properties": {
+        "operation_id": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "request_key": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [],
+      "title": "OperationQueryParams",
+      "type": "object"
+    },
+    "OperationsParams": {
+      "additionalProperties": false,
+      "properties": {
+        "active_only": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "title": "OperationsParams",
+      "type": "object"
+    },
+    "OrderBiz": {
+      "enum": [
+        "BUY",
+        "BUY_TO_RETURN",
+        "COLLATERAL_BUY",
+        "COLLATERAL_SELL",
+        "DIRECT_REPAY",
+        "MARGIN_BUY",
+        "RETURN_STOCK",
+        "SELL",
+        "SELL_TO_REPAY",
+        "SHORT_SELL"
+      ],
+      "title": "OrderBiz"
+    },
+    "OrderState": {
+      "enum": [
+        "ACCEPTED",
+        "CANCELLED",
+        "CANCEL_PENDING",
+        "EXPIRED",
+        "FILLED",
+        "PARTIALLY_FILLED",
+        "REJECTED",
+        "SUBMITTED",
+        "SUBMITTING",
+        "UNKNOWN"
+      ],
+      "title": "OrderState"
+    },
+    "ParentProgressView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "active_cid": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "algo_name": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "emitted_slices": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "filled_qty": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parent_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "state": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "symbol": {
+          "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+          "type": "string"
+        },
+        "total_qty": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "parent_id",
+        "account_id",
+        "symbol",
+        "algo_name",
+        "total_qty",
+        "emitted_slices",
+        "filled_qty",
+        "state"
+      ],
+      "title": "ParentProgressView",
+      "type": "object"
+    },
+    "PauseKind": {
+      "enum": [
+        "EMERGENCY",
+        "MANUAL",
+        "SHUTDOWN"
+      ],
+      "title": "PauseKind"
+    },
+    "PauseParams": {
+      "additionalProperties": false,
+      "properties": {
+        "cancel_open": {
+          "default": false,
+          "type": "boolean"
+        },
+        "reason": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "PauseParams",
+      "type": "object"
+    },
+    "PauseResult": {
+      "properties": {
+        "audit_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pause_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "pause_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pause_id",
+        "pause_ver",
+        "audit_id"
+      ],
+      "title": "PauseResult",
+      "type": "object"
+    },
+    "PauseRowView": {
+      "properties": {
+        "created_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/PauseKind"
+        },
+        "pause_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "pause_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "reason": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "released_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "scope_key": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "scope_type": {
+          "enum": [
+            "ACCOUNT",
+            "BOOK",
+            "GLOBAL",
+            "STRATEGY"
+          ]
+        },
+        "state": {
+          "enum": [
+            "ACTIVE",
+            "RELEASED"
+          ]
+        },
+        "verify_audit_id": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "pause_id",
+        "scope_type",
+        "scope_key",
+        "kind",
+        "pause_ver",
+        "state",
+        "reason",
+        "created_us"
+      ],
+      "title": "PauseRowView",
+      "type": "object"
+    },
+    "PingResult": {
+      "properties": {
+        "boot_seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "server_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "server_us",
+        "boot_seq"
+      ],
+      "title": "PingResult",
+      "type": "object"
+    },
+    "PlatformConfigView": {
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/AccountStaticView"
+          },
+          "type": "array"
+        },
+        "config_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "enabled_algos": {
+          "items": {
+            "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "max_legs": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_strategies": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "config_sha256",
+        "accounts",
+        "enabled_algos",
+        "max_legs",
+        "max_strategies"
+      ],
+      "title": "PlatformConfigView",
+      "type": "object"
+    },
+    "PriceType": {
+      "enum": [
+        "COUNTER_BEST",
+        "LATEST",
+        "LIMIT",
+        "OWN_BEST",
+        "SH_BEST5_IOC",
+        "SH_BEST5_TO_LIMIT",
+        "SZ_BEST5_IOC",
+        "SZ_FOK",
+        "SZ_IOC"
+      ],
+      "title": "PriceType"
+    },
+    "ProfileBounds": {
+      "properties": {
+        "algo": {
+          "enum": [
+            "DirectLimit",
+            "LimitWithChase",
+            "TwapFixed"
+          ]
+        },
+        "max_catch_up_cap_bp": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_chase_times_cap": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_duration_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_num_slices": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_offset_ticks": {
+          "default": 10,
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "max_quote_age_ms_cap": {
+          "default": 3000,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_slice_qty_cap": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_slippage_bp_cap": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "min_duration_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "min_offset_ticks": {
+          "default": -10,
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "min_reprice_interval_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "algo"
+      ],
+      "title": "ProfileBounds",
+      "type": "object"
+    },
+    "QueueDepthView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "p0": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p1": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p2": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p3": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokens_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "p0",
+        "p1",
+        "p2",
+        "p3",
+        "tokens_e4"
+      ],
+      "title": "QueueDepthView",
+      "type": "object"
+    },
+    "Readiness": {
+      "enum": [
+        "DEGRADED",
+        "OFFLINE",
+        "READY",
+        "RECONCILING"
+      ],
+      "title": "Readiness"
+    },
+    "ReadinessFact": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "domain": {
+          "$ref": "#/$defs/ExecDomain"
+        },
+        "fact": {
+          "enum": [
+            "readiness"
+          ]
+        },
+        "readiness": {
+          "$ref": "#/$defs/Readiness"
+        },
+        "state_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "fact",
+        "domain",
+        "account_id",
+        "readiness",
+        "state_ver"
+      ],
+      "title": "ReadinessFact",
+      "type": "object"
+    },
+    "ReplayMarkRowView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "broker_session_gen": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "cursor_seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "recorded_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "segment": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start_cursor_seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trusted_origin": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "account_id",
+        "segment",
+        "broker_session_gen",
+        "start_cursor_seq",
+        "cursor_seq",
+        "trusted_origin",
+        "recorded_us"
+      ],
+      "title": "ReplayMarkRowView",
+      "type": "object"
+    },
+    "ResumeParams": {
+      "additionalProperties": false,
+      "properties": {
+        "pause_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "pause_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "reason": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "require_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PauseKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "verify_audit_id": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "pause_id",
+        "pause_ver",
+        "reason"
+      ],
+      "title": "ResumeParams",
+      "type": "object"
+    },
+    "RiskQueuesView": {
+      "properties": {
+        "fee_overflow_accounts": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9_]{1,32}$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pauses": {
+          "items": {
+            "$ref": "#/$defs/PauseRowView"
+          },
+          "type": "array"
+        },
+        "queues": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/QueueDepthView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "pauses"
+      ],
+      "title": "RiskQueuesView",
+      "type": "object"
+    },
+    "RouteEntry": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "allocation_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "share_e8": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "share_e8",
+        "allocation_e4"
+      ],
+      "title": "RouteEntry",
+      "type": "object"
+    },
+    "RuntimeAlertView": {
+      "properties": {
+        "degraded_reason": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "last_heartbeat_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "last_webhook_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "obs": {
+          "$ref": "#/$defs/ObsStatus"
+        },
+        "queue_depth": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "obs"
+      ],
+      "title": "RuntimeAlertView",
+      "type": "object"
+    },
+    "RuntimeConfigView": {
+      "properties": {
+        "loaded_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha256",
+        "loaded_us"
+      ],
+      "title": "RuntimeConfigView",
+      "type": "object"
+    },
+    "RuntimeCtlView": {
+      "properties": {
+        "conn_count": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "obs": {
+          "$ref": "#/$defs/ObsStatus"
+        },
+        "read_p99_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "reads_60s": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "slow_disconnects": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "obs"
+      ],
+      "title": "RuntimeCtlView",
+      "type": "object"
+    },
+    "RuntimeDataView": {
+      "properties": {
+        "feed_addr": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "obs": {
+          "$ref": "#/$defs/ObsStatus"
+        },
+        "proc_state": {
+          "enum": [
+            "ABSENT",
+            "CRASHED",
+            "EXITED",
+            "LIVE",
+            "STARTING",
+            "STOPPING",
+            "SWITCHING"
+          ]
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]{0,17}:[1-9][0-9]{0,17}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sources": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DataSourceHealthView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "obs",
+        "proc_state"
+      ],
+      "title": "RuntimeDataView",
+      "type": "object"
+    },
+    "RuntimeGatewayView": {
+      "properties": {
+        "known_paused": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "obs": {
+          "$ref": "#/$defs/ObsStatus"
+        }
+      },
+      "required": [
+        "obs"
+      ],
+      "title": "RuntimeGatewayView",
+      "type": "object"
+    },
+    "RuntimeInfoView": {
+      "properties": {
+        "actors": {
+          "items": {
+            "$ref": "#/$defs/ActorRuntimeView"
+          },
+          "type": "array"
+        },
+        "alert": {
+          "$ref": "#/$defs/RuntimeAlertView"
+        },
+        "boot_seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "caps": {
+          "items": {
+            "$ref": "#/$defs/AccountCapsView"
+          },
+          "type": "array"
+        },
+        "children": {
+          "items": {
+            "$ref": "#/$defs/ChildProcRuntimeView"
+          },
+          "type": "array"
+        },
+        "config": {
+          "$ref": "#/$defs/RuntimeConfigView"
+        },
+        "ctl": {
+          "$ref": "#/$defs/RuntimeCtlView"
+        },
+        "data": {
+          "$ref": "#/$defs/RuntimeDataView"
+        },
+        "db_id": {
+          "pattern": "^[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "env": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "exec_domains": {
+          "items": {
+            "$ref": "#/$defs/ExecDomain"
+          },
+          "type": "array"
+        },
+        "execution_group": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "gateway": {
+          "$ref": "#/$defs/RuntimeGatewayView"
+        },
+        "journal": {
+          "$ref": "#/$defs/RuntimeJournalView"
+        },
+        "l2_boot_id": {
+          "pattern": "^[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "l2_state": {
+          "$ref": "#/$defs/L2State"
+        },
+        "lifecycle": {
+          "$ref": "#/$defs/RuntimeLifecycleView"
+        },
+        "loop": {
+          "$ref": "#/$defs/RuntimeLoopView"
+        },
+        "readiness": {
+          "items": {
+            "$ref": "#/$defs/ReadinessFact"
+          },
+          "type": "array"
+        },
+        "recon": {
+          "$ref": "#/$defs/RuntimeReconView"
+        },
+        "ref": {
+          "$ref": "#/$defs/RuntimeRefView"
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/SessionFact"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "env",
+        "execution_group",
+        "db_id",
+        "boot_seq",
+        "l2_boot_id",
+        "l2_state",
+        "exec_domains",
+        "config",
+        "lifecycle",
+        "loop",
+        "journal",
+        "sessions",
+        "readiness",
+        "caps",
+        "ref",
+        "recon",
+        "alert",
+        "ctl",
+        "gateway",
+        "data",
+        "actors",
+        "children"
+      ],
+      "title": "RuntimeInfoView",
+      "type": "object"
+    },
+    "RuntimeJournalView": {
+      "properties": {
+        "commit_max_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "commit_p50_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "commit_p99_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "commits_60s": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "db_bytes": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "inbox_backlog": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_checkpoint_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "obs": {
+          "$ref": "#/$defs/ObsStatus"
+        },
+        "synchronous": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "wal_bytes": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "write_errors": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "obs"
+      ],
+      "title": "RuntimeJournalView",
+      "type": "object"
+    },
+    "RuntimeLifecycleView": {
+      "properties": {
+        "open_orders_left": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "phase": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "shutdown_attempt": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/L2LifecycleState"
+        }
+      },
+      "required": [
+        "state",
+        "shutdown_attempt"
+      ],
+      "title": "RuntimeLifecycleView",
+      "type": "object"
+    },
+    "RuntimeLoopView": {
+      "properties": {
+        "lag_max_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "lag_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "lag_p99_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "obs": {
+          "$ref": "#/$defs/ObsStatus"
+        }
+      },
+      "required": [
+        "obs"
+      ],
+      "title": "RuntimeLoopView",
+      "type": "object"
+    },
+    "RuntimeReconView": {
+      "properties": {
+        "last_verify_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "obs": {
+          "$ref": "#/$defs/ObsStatus"
+        },
+        "open_anomalies": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "obs"
+      ],
+      "title": "RuntimeReconView",
+      "type": "object"
+    },
+    "RuntimeRefView": {
+      "properties": {
+        "obs": {
+          "$ref": "#/$defs/ObsStatus"
+        },
+        "oldest_age_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ref_gen": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stale_cnt": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subscribe_cap": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subscribed_cnt": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "obs"
+      ],
+      "title": "RuntimeRefView",
+      "type": "object"
+    },
+    "SessionFact": {
+      "properties": {
+        "domain": {
+          "$ref": "#/$defs/ExecDomain"
+        },
+        "fact": {
+          "enum": [
+            "session"
+          ]
+        },
+        "session_gen": {
+          "pattern": "^[1-9][0-9]{0,17}:[1-9][0-9]{0,17}$",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "AUTHENTICATED",
+            "CLOSED",
+            "CONNECTING",
+            "LIVE"
+          ]
+        }
+      },
+      "required": [
+        "fact",
+        "domain",
+        "session_gen",
+        "state"
+      ],
+      "title": "SessionFact",
+      "type": "object"
+    },
+    "ShutdownAbortParams": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "shutdown_attempt": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "shutdown_attempt",
+        "reason"
+      ],
+      "title": "ShutdownAbortParams",
+      "type": "object"
+    },
+    "ShutdownParams": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "ShutdownParams",
+      "type": "object"
+    },
+    "ShutdownVerifyParams": {
+      "additionalProperties": false,
+      "properties": {
+        "pause_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "pause_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "reason": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pause_id",
+        "pause_ver",
+        "reason"
+      ],
+      "title": "ShutdownVerifyParams",
+      "type": "object"
+    },
+    "Side": {
+      "enum": [
+        "BUY",
+        "NONE",
+        "SELL"
+      ],
+      "title": "Side"
+    },
+    "StratDeployParams": {
+      "additionalProperties": false,
+      "properties": {
+        "book_config": {
+          "$ref": "#/$defs/BookConfig"
+        },
+        "expected_latest_generation": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "note": {
+          "default": "",
+          "type": "string"
+        },
+        "params_canonical": {
+          "type": "string"
+        },
+        "spec": {
+          "$ref": "#/$defs/GenerationSpec"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "spec",
+        "params_canonical",
+        "book_config"
+      ],
+      "title": "StratDeployParams",
+      "type": "object"
+    },
+    "StratDeployResult": {
+      "properties": {
+        "audit_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "spec_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "generation",
+        "spec_hash",
+        "audit_id"
+      ],
+      "title": "StratDeployResult",
+      "type": "object"
+    },
+    "StratStartParams": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_desired_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "generation",
+        "expected_desired_ver"
+      ],
+      "title": "StratStartParams",
+      "type": "object"
+    },
+    "StratStopParams": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_desired_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "run_id": {
+          "pattern": "^[1-9][0-9]{0,17}:[1-9][0-9]{0,17}$",
+          "type": "string"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "generation",
+        "expected_desired_ver",
+        "run_id"
+      ],
+      "title": "StratStopParams",
+      "type": "object"
+    },
+    "StratSwitchParams": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_active_generation": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "expected_book_ver": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        },
+        "target_generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "target_generation"
+      ],
+      "title": "StratSwitchParams",
+      "type": "object"
+    },
+    "StratValidateParams": {
+      "additionalProperties": false,
+      "properties": {
+        "book_config": {
+          "$ref": "#/$defs/BookConfig"
+        },
+        "params_canonical": {
+          "type": "string"
+        },
+        "spec": {
+          "$ref": "#/$defs/GenerationSpec"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "spec",
+        "params_canonical",
+        "book_config"
+      ],
+      "title": "StratValidateParams",
+      "type": "object"
+    },
+    "StratValidateResult": {
+      "properties": {
+        "config_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "errors": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "valid",
+        "config_sha256"
+      ],
+      "title": "StratValidateResult",
+      "type": "object"
+    },
+    "StrategyCatalogItem": {
+      "properties": {
+        "active_generation": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "cleared": {
+          "type": "boolean"
+        },
+        "desired_state": {
+          "enum": [
+            "RUNNING",
+            "STOPPED"
+          ]
+        },
+        "desired_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "last_run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LastRunRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "latest_generation": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "note": {
+          "default": "",
+          "type": "string"
+        },
+        "recent_generations": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/GenerationSummaryView"
+          },
+          "type": "array"
+        },
+        "stop_reason": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "desired_state",
+        "desired_ver",
+        "cleared"
+      ],
+      "title": "StrategyCatalogItem",
+      "type": "object"
+    },
+    "StrategyCatalogView": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/StrategyCatalogItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "title": "StrategyCatalogView",
+      "type": "object"
+    },
+    "StrategyGenerationsPage": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/GenerationSummaryView"
+          },
+          "type": "array"
+        },
+        "next_before": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "items"
+      ],
+      "title": "StrategyGenerationsPage",
+      "type": "object"
+    },
+    "StrategyGenerationsParams": {
+      "additionalProperties": false,
+      "properties": {
+        "before": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "limit": {
+          "default": 50,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "strategy_id"
+      ],
+      "title": "StrategyGenerationsParams",
+      "type": "object"
+    },
+    "StrategyOptParams": {
+      "additionalProperties": false,
+      "properties": {
+        "strategy_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [],
+      "title": "StrategyOptParams",
+      "type": "object"
+    },
+    "StrategyProcessView": {
+      "properties": {
+        "exit_code": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "pid": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "proc_state": {
+          "enum": [
+            "ABSENT",
+            "CRASHED",
+            "EXITED",
+            "LIVE",
+            "STARTING",
+            "STOPPING",
+            "SWITCHING"
+          ]
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]{0,17}:[1-9][0-9]{0,17}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "proc_state"
+      ],
+      "title": "StrategyProcessView",
+      "type": "object"
+    },
+    "StrategySessionView": {
+      "properties": {
+        "active_generation": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "blocked": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BlockedReason"
+          },
+          "type": "array"
+        },
+        "host_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "last_hb_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "lease_conn_gen": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "link": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkBackpressureView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "process": {
+          "$ref": "#/$defs/StrategyProcessView"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "process"
+      ],
+      "title": "StrategySessionView",
+      "type": "object"
+    },
+    "StrategySessionsView": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/StrategySessionView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "title": "StrategySessionsView",
+      "type": "object"
+    },
+    "TargetDetailParams": {
+      "additionalProperties": false,
+      "properties": {
+        "book": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        },
+        "target_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "book",
+        "generation",
+        "target_id"
+      ],
+      "title": "TargetDetailParams",
+      "type": "object"
+    },
+    "TargetDetailView": {
+      "properties": {
+        "abs_deadline_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "blocked": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BlockedReason"
+          },
+          "type": "array"
+        },
+        "book": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "parents": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ParentProgressView"
+          },
+          "type": "array"
+        },
+        "routes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TargetLegRouteView"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/TargetState"
+        },
+        "state_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        },
+        "target_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "book",
+        "generation",
+        "target_id",
+        "state",
+        "state_ver"
+      ],
+      "title": "TargetDetailView",
+      "type": "object"
+    },
+    "TargetLegRouteView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "blocked": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BlockedReason"
+          },
+          "type": "array"
+        },
+        "desired": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "held": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "in_flight": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "symbol": {
+          "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "symbol",
+        "desired",
+        "held",
+        "in_flight"
+      ],
+      "title": "TargetLegRouteView",
+      "type": "object"
+    },
+    "TargetState": {
+      "enum": [
+        "ABORTED",
+        "ACCEPTED",
+        "DONE",
+        "EXPIRED",
+        "REJECTED",
+        "SUPERSEDED",
+        "WITHDRAWN",
+        "WORKING"
+      ],
+      "title": "TargetState"
+    },
+    "TwapFixedParams": {
+      "properties": {
+        "algo": {
+          "enum": [
+            "TwapFixed"
+          ]
+        },
+        "cancel_unfilled_prev": {
+          "default": true,
+          "type": "boolean"
+        },
+        "catch_up_cap_bp": {
+          "default": 15000,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "duration_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "num_slices": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset_ticks": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "price_anchor": {
+          "default": "OWN_BEST",
+          "enum": [
+            "COUNTER_BEST",
+            "LIMIT",
+            "OWN_BEST"
+          ]
+        }
+      },
+      "required": [
+        "algo",
+        "duration_ms",
+        "num_slices"
+      ],
+      "title": "TwapFixedParams",
+      "type": "object"
+    },
+    "UnallocatedView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "cash_delta_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "positions": {
+          "default": [],
+          "items": {
+            "items": false,
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+                "type": "string"
+              },
+              {
+                "maximum": 9223372036854775807,
+                "minimum": -9223372036854775808,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "account_id",
+        "cash_delta_e4"
+      ],
+      "title": "UnallocatedView",
+      "type": "object"
+    },
+    "UniverseConfig": {
+      "properties": {
+        "allow": {
+          "default": [],
+          "items": {
+            "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deny": {
+          "default": [],
+          "items": {
+            "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kinds": {
+          "default": [
+            "MAIN",
+            "STAR",
+            "GEM",
+            "ETF",
+            "CB"
+          ],
+          "items": {
+            "$ref": "#/$defs/InstrumentClass"
+          },
+          "type": "array"
+        },
+        "markets": {
+          "default": [
+            "SH",
+            "SZ"
+          ],
+          "items": {
+            "enum": [
+              "SH",
+              "SZ"
+            ]
+          },
+          "type": "array"
+        }
+      },
+      "required": [],
+      "title": "UniverseConfig",
+      "type": "object"
+    },
+    "UnwatchParams": {
+      "additionalProperties": false,
+      "properties": {
+        "sub_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sub_id"
+      ],
+      "title": "UnwatchParams",
+      "type": "object"
+    },
+    "WatchParams": {
+      "additionalProperties": false,
+      "properties": {
+        "topics": {
+          "items": {
+            "enum": [
+              "anomaly_logged",
+              "audit_appended",
+              "barrier_updated",
+              "gate_changed",
+              "ledger_changed",
+              "lifecycle_changed",
+              "module_changed",
+              "operation_changed",
+              "pause_changed",
+              "strategy_changed",
+              "unknown_detected"
+            ]
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "topics"
+      ],
+      "title": "WatchParams",
+      "type": "object"
+    },
+    "WatchResult": {
+      "properties": {
+        "sub_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "topic_vers": {
+          "additionalProperties": {
+            "maximum": 9223372036854775807,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "propertyNames": {
+            "enum": [
+              "anomaly_logged",
+              "audit_appended",
+              "barrier_updated",
+              "gate_changed",
+              "ledger_changed",
+              "lifecycle_changed",
+              "module_changed",
+              "operation_changed",
+              "pause_changed",
+              "strategy_changed",
+              "unknown_detected"
+            ]
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "sub_id",
+        "topic_vers"
+      ],
+      "title": "WatchResult",
+      "type": "object"
+    },
+    "WatermarkRowView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "baseline_id": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "last_applied_seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "replay_head_seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resync_next_seq": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "segment": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verified_by": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "verified_seq": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "segment",
+        "last_applied_seq",
+        "replay_head_seq",
+        "verified_seq",
+        "verified_by"
+      ],
+      "title": "WatermarkRowView",
+      "type": "object"
+    },
+    "WithdrawParams": {
+      "additionalProperties": false,
+      "properties": {
+        "book": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "reason": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        },
+        "target_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "book",
+        "generation",
+        "target_id",
+        "reason"
+      ],
+      "title": "WithdrawParams",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "contracts_version": "0.1.0.dev0",
+  "title": "qp-ctl/1",
+  "types": {
+    "AcceptedOpResult": {
+      "$ref": "#/$defs/AcceptedOpResult"
+    },
+    "AccountGatesResult": {
+      "$ref": "#/$defs/AccountGatesResult"
+    },
+    "AccountOptParams": {
+      "$ref": "#/$defs/AccountOptParams"
+    },
+    "AccountReqParams": {
+      "$ref": "#/$defs/AccountReqParams"
+    },
+    "ActivityPage": {
+      "$ref": "#/$defs/ActivityPage"
+    },
+    "ActivityParams": {
+      "$ref": "#/$defs/ActivityParams"
+    },
+    "AuditTailPage": {
+      "$ref": "#/$defs/AuditTailPage"
+    },
+    "AuditTailParams": {
+      "$ref": "#/$defs/AuditTailParams"
+    },
+    "BarrierCloseParams": {
+      "$ref": "#/$defs/BarrierCloseParams"
+    },
+    "BarrierCloseResult": {
+      "$ref": "#/$defs/BarrierCloseResult"
+    },
+    "BarriersView": {
+      "$ref": "#/$defs/BarriersView"
+    },
+    "BaselinesView": {
+      "$ref": "#/$defs/BaselinesView"
+    },
+    "BookLedgerView": {
+      "$ref": "#/$defs/BookLedgerView"
+    },
+    "ConfigBlobParams": {
+      "$ref": "#/$defs/ConfigBlobParams"
+    },
+    "ConfigBlobView": {
+      "$ref": "#/$defs/ConfigBlobView"
+    },
+    "CtlBye": {
+      "$ref": "#/$defs/CtlBye"
+    },
+    "CtlEvent": {
+      "$ref": "#/$defs/CtlEvent"
+    },
+    "CtlHello": {
+      "$ref": "#/$defs/CtlHello"
+    },
+    "CtlReject": {
+      "$ref": "#/$defs/CtlReject"
+    },
+    "CtlReq": {
+      "$ref": "#/$defs/CtlReq"
+    },
+    "CtlResp": {
+      "$ref": "#/$defs/CtlResp"
+    },
+    "CtlWelcome": {
+      "$ref": "#/$defs/CtlWelcome"
+    },
+    "DataRestartParams": {
+      "$ref": "#/$defs/DataRestartParams"
+    },
+    "DataSubscribersPage": {
+      "$ref": "#/$defs/DataSubscribersPage"
+    },
+    "DataSubscribersParams": {
+      "$ref": "#/$defs/DataSubscribersParams"
+    },
+    "EmptyParams": {
+      "$ref": "#/$defs/EmptyParams"
+    },
+    "EnvRefsParams": {
+      "$ref": "#/$defs/EnvRefsParams"
+    },
+    "EnvRefsView": {
+      "$ref": "#/$defs/EnvRefsView"
+    },
+    "Envelope": {
+      "$ref": "#/$defs/Envelope"
+    },
+    "FreezeAck": {
+      "$ref": "#/$defs/FreezeAck"
+    },
+    "FreezeParams": {
+      "$ref": "#/$defs/FreezeParams"
+    },
+    "LedgerDetailView": {
+      "$ref": "#/$defs/LedgerDetailView"
+    },
+    "LongOperationView": {
+      "$ref": "#/$defs/LongOperationView"
+    },
+    "LongOperationsView": {
+      "$ref": "#/$defs/LongOperationsView"
+    },
+    "OkResult": {
+      "$ref": "#/$defs/OkResult"
+    },
+    "OpenIntentsResult": {
+      "$ref": "#/$defs/OpenIntentsResult"
+    },
+    "OperationQueryParams": {
+      "$ref": "#/$defs/OperationQueryParams"
+    },
+    "OperationsParams": {
+      "$ref": "#/$defs/OperationsParams"
+    },
+    "PauseParams": {
+      "$ref": "#/$defs/PauseParams"
+    },
+    "PauseResult": {
+      "$ref": "#/$defs/PauseResult"
+    },
+    "PingResult": {
+      "$ref": "#/$defs/PingResult"
+    },
+    "PlatformConfigView": {
+      "$ref": "#/$defs/PlatformConfigView"
+    },
+    "ResumeParams": {
+      "$ref": "#/$defs/ResumeParams"
+    },
+    "RiskQueuesView": {
+      "$ref": "#/$defs/RiskQueuesView"
+    },
+    "RuntimeInfoView": {
+      "$ref": "#/$defs/RuntimeInfoView"
+    },
+    "ShutdownAbortParams": {
+      "$ref": "#/$defs/ShutdownAbortParams"
+    },
+    "ShutdownParams": {
+      "$ref": "#/$defs/ShutdownParams"
+    },
+    "ShutdownVerifyParams": {
+      "$ref": "#/$defs/ShutdownVerifyParams"
+    },
+    "StratDeployParams": {
+      "$ref": "#/$defs/StratDeployParams"
+    },
+    "StratDeployResult": {
+      "$ref": "#/$defs/StratDeployResult"
+    },
+    "StratStartParams": {
+      "$ref": "#/$defs/StratStartParams"
+    },
+    "StratStopParams": {
+      "$ref": "#/$defs/StratStopParams"
+    },
+    "StratSwitchParams": {
+      "$ref": "#/$defs/StratSwitchParams"
+    },
+    "StratValidateParams": {
+      "$ref": "#/$defs/StratValidateParams"
+    },
+    "StratValidateResult": {
+      "$ref": "#/$defs/StratValidateResult"
+    },
+    "StrategyCatalogView": {
+      "$ref": "#/$defs/StrategyCatalogView"
+    },
+    "StrategyGenerationsPage": {
+      "$ref": "#/$defs/StrategyGenerationsPage"
+    },
+    "StrategyGenerationsParams": {
+      "$ref": "#/$defs/StrategyGenerationsParams"
+    },
+    "StrategyOptParams": {
+      "$ref": "#/$defs/StrategyOptParams"
+    },
+    "StrategySessionsView": {
+      "$ref": "#/$defs/StrategySessionsView"
+    },
+    "TargetDetailParams": {
+      "$ref": "#/$defs/TargetDetailParams"
+    },
+    "TargetDetailView": {
+      "$ref": "#/$defs/TargetDetailView"
+    },
+    "UnwatchParams": {
+      "$ref": "#/$defs/UnwatchParams"
+    },
+    "WatchParams": {
+      "$ref": "#/$defs/WatchParams"
+    },
+    "WatchResult": {
+      "$ref": "#/$defs/WatchResult"
+    },
+    "WithdrawParams": {
+      "$ref": "#/$defs/WithdrawParams"
+    }
+  }
+}

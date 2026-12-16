@@ -1,0 +1,701 @@
+{
+  "$defs": {
+    "AccountStaticView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "account_type": {
+          "$ref": "#/$defs/AccountType"
+        },
+        "capital_cap_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "enabled_biz": {
+          "items": {
+            "$ref": "#/$defs/OrderBiz"
+          },
+          "type": "array"
+        },
+        "entity_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "account_type",
+        "entity_id",
+        "enabled_biz",
+        "capital_cap_e4"
+      ],
+      "title": "AccountStaticView",
+      "type": "object"
+    },
+    "AccountType": {
+      "enum": [
+        "CREDIT",
+        "STOCK"
+      ],
+      "title": "AccountType"
+    },
+    "BookConfig": {
+      "properties": {
+        "book": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "capital_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "enabled_biz": {
+          "items": {
+            "$ref": "#/$defs/OrderBiz"
+          },
+          "type": "array"
+        },
+        "exec_allowed": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ProfileBounds"
+          },
+          "propertyNames": {
+            "pattern": "^[a-z0-9_]{1,32}$"
+          },
+          "type": "object"
+        },
+        "exec_default": {
+          "$ref": "#/$defs/ExecProfile"
+        },
+        "max_cancels_per_min": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_daily_buy_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_gross_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_name_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_open_orders": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_orders_per_min": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_signal_age_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_ttl_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/RouteEntry"
+          },
+          "type": "array"
+        },
+        "universe": {
+          "$ref": "#/$defs/UniverseConfig"
+        }
+      },
+      "required": [
+        "book",
+        "capital_e4",
+        "routes",
+        "universe",
+        "enabled_biz",
+        "exec_default",
+        "exec_allowed",
+        "max_gross_e4",
+        "max_name_e4",
+        "max_daily_buy_e4",
+        "max_orders_per_min",
+        "max_open_orders",
+        "max_cancels_per_min",
+        "max_signal_age_ms",
+        "max_ttl_ms"
+      ],
+      "title": "BookConfig",
+      "type": "object"
+    },
+    "DirectLimitParams": {
+      "properties": {
+        "algo": {
+          "enum": [
+            "DirectLimit"
+          ]
+        },
+        "max_slice_qty": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "offset_ticks": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "price_anchor": {
+          "default": "OWN_BEST",
+          "enum": [
+            "COUNTER_BEST",
+            "LIMIT",
+            "OWN_BEST"
+          ]
+        }
+      },
+      "required": [
+        "algo"
+      ],
+      "title": "DirectLimitParams",
+      "type": "object"
+    },
+    "ExecProfile": {
+      "properties": {
+        "max_quote_age_ms": {
+          "default": 3000,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectLimitParams"
+            },
+            {
+              "$ref": "#/$defs/TwapFixedParams"
+            },
+            {
+              "$ref": "#/$defs/LimitWithChaseParams"
+            }
+          ],
+          "discriminator": {
+            "mapping": {
+              "DirectLimit": "#/$defs/DirectLimitParams",
+              "LimitWithChase": "#/$defs/LimitWithChaseParams",
+              "TwapFixed": "#/$defs/TwapFixedParams"
+            },
+            "propertyName": "algo"
+          }
+        },
+        "params_canonical": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "price_guard_mode": {
+          "default": "CLAMP",
+          "enum": [
+            "CLAMP",
+            "WAIT"
+          ]
+        },
+        "profile_id": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "urgency": {
+          "default": "NORMAL",
+          "enum": [
+            "HIGH",
+            "LOW",
+            "NORMAL"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "params"
+      ],
+      "title": "ExecProfile",
+      "type": "object"
+    },
+    "GenerationSpec": {
+      "properties": {
+        "book_cfg_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "entry_point": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "env_id": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "params_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "wheel_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "wheel_sha256",
+        "entry_point",
+        "env_id",
+        "params_hash",
+        "book_cfg_hash"
+      ],
+      "title": "GenerationSpec",
+      "type": "object"
+    },
+    "InstrumentClass": {
+      "enum": [
+        "CB",
+        "ETF",
+        "GEM",
+        "MAIN",
+        "STAR"
+      ],
+      "title": "InstrumentClass"
+    },
+    "LimitWithChaseParams": {
+      "properties": {
+        "algo": {
+          "enum": [
+            "LimitWithChase"
+          ]
+        },
+        "chase_step_ticks": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "init_offset_ticks": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "max_chase_times": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_slippage_bp": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reprice_interval_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": 3000,
+          "type": "integer"
+        },
+        "trigger_ticks": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "algo",
+        "reprice_interval_ms",
+        "trigger_ticks",
+        "chase_step_ticks",
+        "max_chase_times",
+        "max_slippage_bp"
+      ],
+      "title": "LimitWithChaseParams",
+      "type": "object"
+    },
+    "OrderBiz": {
+      "enum": [
+        "BUY",
+        "BUY_TO_RETURN",
+        "COLLATERAL_BUY",
+        "COLLATERAL_SELL",
+        "DIRECT_REPAY",
+        "MARGIN_BUY",
+        "RETURN_STOCK",
+        "SELL",
+        "SELL_TO_REPAY",
+        "SHORT_SELL"
+      ],
+      "title": "OrderBiz"
+    },
+    "PlatformConfigView": {
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/AccountStaticView"
+          },
+          "type": "array"
+        },
+        "config_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "enabled_algos": {
+          "items": {
+            "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "max_legs": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_strategies": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "config_sha256",
+        "accounts",
+        "enabled_algos",
+        "max_legs",
+        "max_strategies"
+      ],
+      "title": "PlatformConfigView",
+      "type": "object"
+    },
+    "ProfileBounds": {
+      "properties": {
+        "algo": {
+          "enum": [
+            "DirectLimit",
+            "LimitWithChase",
+            "TwapFixed"
+          ]
+        },
+        "max_catch_up_cap_bp": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_chase_times_cap": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_duration_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_num_slices": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_offset_ticks": {
+          "default": 10,
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "max_quote_age_ms_cap": {
+          "default": 3000,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_slice_qty_cap": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_slippage_bp_cap": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "min_duration_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "min_offset_ticks": {
+          "default": -10,
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "min_reprice_interval_ms": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "algo"
+      ],
+      "title": "ProfileBounds",
+      "type": "object"
+    },
+    "RouteEntry": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "allocation_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "share_e8": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "share_e8",
+        "allocation_e4"
+      ],
+      "title": "RouteEntry",
+      "type": "object"
+    },
+    "TwapFixedParams": {
+      "properties": {
+        "algo": {
+          "enum": [
+            "TwapFixed"
+          ]
+        },
+        "cancel_unfilled_prev": {
+          "default": true,
+          "type": "boolean"
+        },
+        "catch_up_cap_bp": {
+          "default": 15000,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "duration_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "num_slices": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset_ticks": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "price_anchor": {
+          "default": "OWN_BEST",
+          "enum": [
+            "COUNTER_BEST",
+            "LIMIT",
+            "OWN_BEST"
+          ]
+        }
+      },
+      "required": [
+        "algo",
+        "duration_ms",
+        "num_slices"
+      ],
+      "title": "TwapFixedParams",
+      "type": "object"
+    },
+    "UniverseConfig": {
+      "properties": {
+        "allow": {
+          "default": [],
+          "items": {
+            "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deny": {
+          "default": [],
+          "items": {
+            "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kinds": {
+          "default": [
+            "MAIN",
+            "STAR",
+            "GEM",
+            "ETF",
+            "CB"
+          ],
+          "items": {
+            "$ref": "#/$defs/InstrumentClass"
+          },
+          "type": "array"
+        },
+        "markets": {
+          "default": [
+            "SH",
+            "SZ"
+          ],
+          "items": {
+            "enum": [
+              "SH",
+              "SZ"
+            ]
+          },
+          "type": "array"
+        }
+      },
+      "required": [],
+      "title": "UniverseConfig",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "contracts_version": "0.1.0.dev0",
+  "title": "book_config",
+  "types": {
+    "BookConfig": {
+      "$ref": "#/$defs/BookConfig"
+    },
+    "ExecProfile": {
+      "$ref": "#/$defs/ExecProfile"
+    },
+    "GenerationSpec": {
+      "$ref": "#/$defs/GenerationSpec"
+    },
+    "PlatformConfigView": {
+      "$ref": "#/$defs/PlatformConfigView"
+    },
+    "ProfileBounds": {
+      "$ref": "#/$defs/ProfileBounds"
+    },
+    "RouteEntry": {
+      "$ref": "#/$defs/RouteEntry"
+    },
+    "UniverseConfig": {
+      "$ref": "#/$defs/UniverseConfig"
+    }
+  }
+}
