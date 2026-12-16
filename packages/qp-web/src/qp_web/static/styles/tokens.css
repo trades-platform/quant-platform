@@ -1,0 +1,56 @@
+/* qp-web locked semantic layer + geometry.
+ * No theme preset may override anything in this file. Values are WCAG-checked
+ * by tests/unit/web/test_web_tokens.py:
+ *   --warn #92400e (was #b45309: 4.315:1 on --warn-bg)
+ *   --down #047857 (was #059669: 3.768:1 on white)
+ *   --up   #dc2626 (unchanged; as text colour only on --panel #ffffff)
+ */
+:root {
+  /* trading direction (A-share: red up/buy, green down/sell) */
+  --up: #dc2626;
+  --down: #047857;
+
+  /* risk semantics */
+  --ok: #15803d;      --ok-bg: #dcfce7;
+  --warn: #92400e;    --warn-bg: #fef08a;
+  --danger: #b91c1c;  --danger-bg: #fee2e2;  --danger-ink: #ffffff;
+  --unknown: #7c3aed; --unknown-bg: #ede9fe; --unknown-ink: #ffffff;
+  --hold-fg: #991b1b; --hold-bd: #b91c1c;
+  --hold-bg-a: #fff5f5; --hold-bg-b: #fee2e2;
+  --hold-bg: repeating-linear-gradient(-45deg, var(--hold-bg-a) 0 6px, var(--hold-bg-b) 6px 12px);
+
+  /* observation-neutral states (never green, never violet) */
+  --stale-fg: #52525b;      --stale-bg: #e7e5e4;
+  --stale-hatch: repeating-linear-gradient(135deg, var(--stale-bg) 0 4px, transparent 4px 8px);
+  --disabled-fg: #52525b;   --disabled-bg: #f3f4f6;
+  --unobserved-fg: #374151; --unobserved-bg: #f3f4f6;
+
+  /* interaction (not a status colour) */
+  --focus: #1d4ed8;
+  --focus-ring: rgba(29, 78, 216, 0.25);
+
+  /* type */
+  --font-ui: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, "JetBrains Mono", ui-monospace, monospace;
+  --text-xs: 12px; --text-sm: 13px; --text-md: 14px; --text-lg: 16px; --text-title: 20px;
+
+  /* geometry */
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px;
+  --radius: 4px; --radius-control: 3px;
+  --topbar-h: 44px; --strip-h: 3px;
+  --nav-w: 208px; --rail-w: 56px;
+  --content-max: 1680px;
+
+  /* density: standard */
+  --row-h: 32px; --control-h: 32px; --cell-pad-y: 6px; --cell-pad-x: 10px;
+
+  color-scheme: light;
+}
+
+html[data-density="compact"] {
+  --row-h: 28px; --control-h: 28px; --cell-pad-y: 4px; --cell-pad-x: 8px;
+}
+
+html[data-density="comfortable"] {
+  --row-h: 40px; --control-h: 36px; --cell-pad-y: 10px; --cell-pad-x: 12px;
+}

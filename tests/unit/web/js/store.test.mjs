@@ -1,0 +1,96 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+const lib = (p) => new URL(`../../../../packages/qp-web/src/qp_web/static/js/lib/${p}`, import.meta.url).href;
+const s = await import(lib('store.js'));
+
+const hello = (over = {}) => ({ web_instance: 'w1', web_ver: '0.1.0', build_id: 'b1', client_id: 'c1', cache_epoch: '1', boot_seq: '7', ...over });
+const env = (ver, stale = false, over = {}) => ({ meta: { web_instance: 'w1', cache_epoch: '1', ver, stale, ...over }, data: { ver } });
+
+test('first load is NOT_LOADED, never an empty value', () => {
+  const st = new s.ViewStore();
+  assert.deepEqual(st.view('k'), { state: 'NOT_LOADED', data: undefined, meta: null });
+});
+
+test('monotonic acceptance by BigInt ver', () => {
+  const st = new s.ViewStore();
+  st.onHello(hello());
+  const t1 = st.beginFetch('k');
+  const t2 = st.beginFetch('k');
+  assert.equal(st.accept(t2, env('9007199254740993')), s.ACCEPTED);
+  assert.equal(st.accept(t1, env('9007199254740992')), s.DROP_VER);
+  assert.equal(st.view('k').data.ver, '9007199254740993');
+  assert.equal(st.view('k').state, 'LIVE');
+});
+
+test('wrong instance or epoch is dropped', () => {
+  const st = new s.ViewStore();
+  st.onHello(hello());
+  const t = st.beginFetch('k');
+  assert.equal(st.accept(t, env('1', false, { web_instance: 'w0' })), s.DROP_INSTANCE);
+  assert.equal(st.accept(t, env('1', false, { cache_epoch: '0' })), s.DROP_INSTANCE);
+  assert.equal(st.accept(t, { meta: { ver: 1, stale: false } }), s.DROP_MALFORMED);
+  assert.equal(st.accept(t, { meta: { web_instance: 'w1', cache_epoch: '1', ver: '1' } }), s.DROP_MALFORMED);
+});
+
+test('fence: a GET issued before a stale event cannot repaint the key fresh', () => {
+  const st = new s.ViewStore();
+  st.onHello(hello());
+  const old = st.beginFetch('k');
+  st.onStale({ keys: ['k'] });
+  assert.equal(st.view('k').state, 'NOT_LOADED');
+  assert.equal(st.accept(old, env('5')), s.DROP_FENCE);
+  const fresh = st.beginFetch('k');
+  assert.equal(st.accept(fresh, env('5')), s.ACCEPTED);
+  st.onStale({ all: true });
+  assert.equal(st.view('k').state, 'STALE');
+});
+
+test('same ver with stale false clears STALE (server revalidated the key)', () => {
+  const st = new s.ViewStore();
+  st.onHello(hello());
+  st.accept(st.beginFetch('k'), env('5', true));
+  assert.equal(st.view('k').state, 'STALE');
+  assert.equal(st.accept(st.beginFetch('k'), env('5', false)), s.ACCEPTED);
+  assert.equal(st.view('k').state, 'LIVE');
+});
+
+test('epoch change marks everything stale; new build locks writes', () => {
+  const st = new s.ViewStore();
+  st.onHello(hello());
+  st.accept(st.beginFetch('k'), env('5'));
+  assert.equal(st.onHello(hello({ cache_epoch: '2' })).epochChanged, true);
+  assert.equal(st.view('k').state, 'STALE');
+  assert.equal(st.writesLocked, false);
+  assert.equal(st.onHello(hello({ cache_epoch: '2', build_id: 'b2' })).writesLocked, true);
+  const st2 = new s.ViewStore();
+  st2.onHello(hello());
+  assert.equal(st2.onHello(hello({ web_instance: 'w9' })).writesLocked, true);
+});
+
+test('upd only triggers a fetch for subscribed keys with a newer ver in the current epoch', () => {
+  const st = new s.ViewStore();
+  st.onHello(hello());
+  assert.equal(st.onUpd({ key: 'k', ver: '1', cache_epoch: '1' }), false);
+  st.addSub('k');
+  assert.equal(st.onUpd({ key: 'k', ver: '1', cache_epoch: '1' }), true);
+  st.accept(st.beginFetch('k'), env('3'));
+  assert.equal(st.onUpd({ key: 'k', ver: '2', cache_epoch: '1' }), false);
+  assert.equal(st.onUpd({ key: 'k', ver: '4', cache_epoch: '1' }), true);
+  assert.equal(st.onUpd({ key: 'k', ver: '9', cache_epoch: '0' }), false);
+  assert.equal(st.onUpd({ key: 'k', ver: 9, cache_epoch: '1' }), false);
+  st.addSub('a');
+  assert.deepEqual(st.subscribedKeys(), ['a', 'k']);
+  st.removeSub('k');
+  st.removeSub('k');
+  assert.deepEqual(st.subscribedKeys(), ['a']);
+});
+
+test('304 keeps content and takes the stale bit', () => {
+  const st = new s.ViewStore();
+  st.onHello(hello());
+  st.accept(st.beginFetch('k'), env('3'), '"e"');
+  assert.equal(st.acceptNotModified(st.beginFetch('k'), true), s.ACCEPTED);
+  assert.equal(st.view('k').state, 'STALE');
+  assert.equal(st.acceptNotModified(st.beginFetch('never'), false), s.DROP_FENCE);
+});
