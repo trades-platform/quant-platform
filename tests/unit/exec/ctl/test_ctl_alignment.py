@@ -15,9 +15,11 @@ import pytest
 from qp_contracts.ctl.actions import (
     AccountReqParams,
     AuditReceiptParams,
+    AuditTailParams,
     BarrierCloseParams,
     EmptyParams,
     FreezeParams,
+    OperationsParams,
     PauseParams,
     ResumeParams,
     ResumePreviewParams,
@@ -37,7 +39,7 @@ from qp_contracts.model.target import (
     UniverseConfig,
 )
 from qp_contracts.money import E4, E8
-from qp_exec.ctl import StrategyLive, book_config_body
+from qp_exec.ctl import StrategyLive, book_config_body, views
 from qp_exec.journal import audit, barriers, orders, strategies
 from qp_exec.journal.audit import AuditOutcome, WriteBody, WriteRequest
 from qp_exec.journal.errors import NotFoundError
@@ -344,3 +346,47 @@ def test_views_carry_domain_segment_book_ver_and_bounded_intents(ctl_env: Callab
             await c.close()
 
     _run(ctl_env, body)
+
+
+LONG_BOOK = "BOOK:" + "a" * 64 + ":main"  # 74 chars: needs long_scope on the reading side
+
+
+def test_long_scope_results_need_the_long_scope_capability(ctl_env: Callable[[], Any]) -> None:
+    async def body(env: Any) -> None:
+        writer = await env.connect(caps=("long_scope",))
+        pause = env.result(
+            await writer.call("pause", PauseParams(reason="ops"), scope=LONG_BOOK, key="rk-long"), "pause"
+        )
+        env.journal.accept_long_op(WriteRequest("rk-long-op", "strat_start", "STRATEGY:" + "a" * 64), None, "ACCEPTED")
+        reads: list[tuple[str, msgspec.Struct]] = [
+            ("audit_tail", AuditTailParams()),
+            ("risk_and_queues", EmptyParams()),
+            ("operations", OperationsParams()),
+            ("resume_preview", ResumePreviewParams(pause_id=pause.pause_id, pause_ver=pause.pause_ver)),
+            ("audit_receipt", AuditReceiptParams(request_key="rk-long")),
+        ]
+        legacy = await env.connect(caps=("err_detail",))
+        for action, params in reads:
+            resp = await legacy.call(action, params)
+            assert (resp.code, resp.detail.reason) == (CtlCode.E_UNSUPPORTED, "NEEDS_LONG_SCOPE"), action
+            assert (await writer.call(action, params)).status == "OK", action
+        for c in (writer, legacy):
+            await c.close()
+
+    _run(ctl_env, body)
+
+
+def test_audit_tail_scope_filter_is_exact_and_case_sensitive(ctl_env: Callable[[], Any]) -> None:
+    env = ctl_env()
+    scopes = ["STRATEGY:s_1", "BOOK:s_1:main", "BOOK:sx1:main", "BOOK:S_1:main", "STRATEGY:s_10", "BOOK:s_10:main"]
+    with env.journal.transaction() as uow:
+        for i, scope in enumerate(scopes):
+            audit.append(uow.conn, WriteRequest(f"rk-{i}", "pause", scope), AuditOutcome("OK"), uow.now_us)
+
+    def tail(scope: str) -> set[str]:
+        return {e.scope_key for e in views.audit_tail(env.journal.conn, AuditTailParams(scope=scope)).items}
+
+    assert tail("STRATEGY:s_1") == {"STRATEGY:s_1", "BOOK:s_1:main"}
+    assert tail("BOOK:s_1:main") == {"BOOK:s_1:main"}
+    assert tail("BOOK:s_1") == {"BOOK:s_1:main"}
+    assert tail("STRATEGY:S_1") == {"BOOK:S_1:main"}

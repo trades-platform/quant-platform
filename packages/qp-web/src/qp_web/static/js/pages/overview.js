@@ -10,39 +10,60 @@ import { ConfirmDialog } from '../ui/dialog.js';
 import { useSnapshot, useView } from '../ui/context.js';
 import { pageCtx, submitWrite } from '../ui/writes.js';
 import { accountHref, strategyHref } from '../lib/router.js';
+import { gatingLifecycle } from '../lib/liveness.js';
 import { ActionButton, GateBadge, ObsBadge, Page, ProcBadge, isOpenBarrier, writeBlock } from './common.js';
 
-function Platform({ ri }) {
-  const snap = useSnapshot();
-  const [dlg, setDlg] = useState(null);
-  const [note, setNote] = useState(null);
+/** Views the overview subscribes to; the first three are the safety views a GLOBAL write needs LIVE. */
+export const OVERVIEW_VIEWS = Object.freeze([
+  'runtime_info', 'risk_and_queues', 'operations', 'strategy_sessions', 'account_gates', 'barriers', 'baselines',
+]);
+
+/**
+ * GLOBAL shutdown from `/` is gated exactly like /control: lifecycle from runtime_info only (never the welcome
+ * frame) and runtime_info, risk_and_queues and operations all LIVE.
+ */
+export function platformGate(snap, views) {
+  return { life: gatingLifecycle(views.runtime_info), block: writeBlock(snap, views.runtime_info, { views }) };
+}
+
+/** Hook-free platform card body (state and callbacks come from `Platform`). */
+export function PlatformView({ snap, views, dlg, setDlg, note, start, shutdown }) {
+  const ri = views.runtime_info;
   const l2 = snap.meta?.l2;
-  const life = ri.data?.lifecycle?.state ?? l2?.connected?.lifecycle_state;
-  const start = async () => {
-    const r = await postJson('/api/platform/start', { launch_key: newRequestKey(), observed_boot_seq: l2.observed_boot_seq });
-    setNote(r.status === 202 ? '已请求启动；L2 自行裁定能否启动（exec.db.lock）。' : errorText(r.body?.code) + (r.body?.reason ? ` · ${r.body.reason}` : ''));
-    setDlg(null);
-  };
-  const shutdown = async (reason) => {
-    await submitWrite(snap, pageCtx(snap, ri), 'shutdown', 'GLOBAL', { reason }, '停机');
-    setDlg(null);
-  };
+  const { life, block } = platformGate(snap, views);
   return html`<${Panel} title="平台" testid="card-platform">
     <p>状态 <code>${l2?.state ?? '—'}</code> · 生命周期 <code>${life ?? '—'}</code> · L2 <code>${ri.data?.l2_state ?? '—'}</code>
       · 最近已知 boot <code>${l2?.observed_boot_seq ?? '—'}</code></p>
     ${l2?.start?.allowed
       ? html`<button type="button" onClick=${() => setDlg('start')} data-testid="btn-start-platform">启动平台…</button>`
       : html`<small class="qp-why">启动不可用：${l2?.start?.reason ?? '未知'}</small>`}
-    ${life === 'RUNNING' ? html` <${ActionButton} label="停机…" block=${writeBlock(snap, ri)} onClick=${() => setDlg('shutdown')} />` : null}
+    ${life === 'RUNNING' ? html` <${ActionButton} label="停机…" block=${block} onClick=${() => setDlg('shutdown')} />` : null}
     ${note ? html`<p role="status">${note}</p>` : null}
     ${dlg === 'start' ? html`<${ConfirmDialog} title="启动平台" reason=${false} onClose=${() => setDlg(null)} onConfirm=${start}
         ack="启动后全部策略保持停止，需按上次运行清单手动恢复">
       <p>只请求 L2 启动；L2 用 exec.db.lock 自行裁定，不会杀进程或删锁。observed_boot_seq = <code>${l2.observed_boot_seq ?? 'null'}</code></p>
     </${ConfirmDialog}>` : null}
-    ${dlg === 'shutdown' ? html`<${ConfirmDialog} title="停机（排空后 L2 自停）" onClose=${() => setDlg(null)} onConfirm=${shutdown}
+    ${dlg === 'shutdown' ? html`<${ConfirmDialog} title="停机（排空后 L2 自停）" blockedWhy=${block} onClose=${() => setDlg(null)} onConfirm=${shutdown}
         ack="排空后 L2 停止；qp-web 保持运行；策略不会自动恢复">
       <p>范围 <code>GLOBAL</code>。</p></${ConfirmDialog}>` : null}
   </${Panel}>`;
+}
+
+function Platform({ views }) {
+  const snap = useSnapshot();
+  const [dlg, setDlg] = useState(null);
+  const [note, setNote] = useState(null);
+  const l2 = snap.meta?.l2;
+  const start = async () => {
+    const r = await postJson('/api/platform/start', { launch_key: newRequestKey(), observed_boot_seq: l2.observed_boot_seq });
+    setNote(r.status === 202 ? '已请求启动；L2 自行裁定能否启动（exec.db.lock）。' : errorText(r.body?.code) + (r.body?.reason ? ` · ${r.body.reason}` : ''));
+    setDlg(null);
+  };
+  const shutdown = async (reason) => {
+    await submitWrite(snap, pageCtx(snap, views.runtime_info), 'shutdown', 'GLOBAL', { reason }, '停机');
+    setDlg(null);
+  };
+  return html`<${PlatformView} snap=${snap} views=${views} dlg=${dlg} setDlg=${setDlg} note=${note} start=${start} shutdown=${shutdown} />`;
 }
 
 function exceptions({ ri, sessions, gates, barriers, baselines, ops }) {
@@ -77,19 +98,17 @@ function exceptions({ ri, sessions, gates, barriers, baselines, ops }) {
 }
 
 export function OverviewPage({ onNavigate }) {
-  const ri = useView('runtime_info');
-  const sessions = useView('strategy_sessions');
-  const gates = useView('account_gates');
-  const barriers = useView('barriers');
-  const baselines = useView('baselines');
-  const ops = useView('operations');
+  // fixed list, fixed order: one useView per entry on every render
+  const v = Object.fromEntries(OVERVIEW_VIEWS.map((k) => [k, useView(k)]));
+  const { runtime_info: ri, strategy_sessions: sessions, account_gates: gates, barriers, baselines, operations: ops } = v;
+  const safety = { runtime_info: ri, risk_and_queues: v.risk_and_queues, operations: ops };
   const sources = [ri, sessions, gates, barriers, baselines, ops];
   const allLive = sources.every((v) => v.state === 'LIVE');
   const anyMissing = sources.some((v) => v.state === 'NOT_LOADED' || v.state === 'ERROR');
   const rows = exceptions({ ri, sessions, gates, barriers, baselines, ops });
   const link = (r) => (r.href ? html`<a href=${r.href} onClick=${onNavigate}>${r.obj}</a>` : r.obj);
   return html`<${Page} title="总览">
-    <${Platform} ri=${ri} />
+    <${Platform} views=${safety} />
     <div class="qp-lanes">
       <${Card} title="策略" v=${sessions}>
         <${Grid} rows=${sessions.data?.items} stale=${sessions.state === 'STALE'} cols=${[

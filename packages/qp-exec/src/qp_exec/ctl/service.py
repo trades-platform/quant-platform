@@ -103,7 +103,9 @@ Caps = frozenset[str]
 CTL_SERVER_CAPABILITIES: tuple[str, ...] = tuple(sorted(CTL_CAPABILITIES))
 LONG_SCOPE_MAX = 64
 MONITOR_OS_USER = "system:qpm"
-_LONG_SCOPE_READS = frozenset({"risk_and_queues", "audit_tail", "operation", "operations", "resume_preview"})
+_LONG_SCOPE_READS = frozenset(
+    {"risk_and_queues", "audit_tail", "operation", "operations", "resume_preview", "audit_receipt"}
+)
 
 STRATEGY_LONG_ACTIONS = frozenset({"strat_start", "strat_stop", "strat_restart", "strat_switch"})
 _WRITE_TOPICS: Mapping[str, tuple[CtlTopic, ...]] = {
@@ -864,7 +866,7 @@ def _has_long_scope(view: msgspec.Struct) -> bool:
                     return True
                 if walk(v):
                     return True
-        elif isinstance(obj, list):
+        elif isinstance(obj, list | tuple):  # msgspec.to_builtins keeps struct tuples as tuples
             return any(walk(v) for v in obj)
         return False
 

@@ -71,3 +71,47 @@ test('strategy sub-ledger renders every *_e4 field through <Num kind="e4">', () 
     assert.equal(col.num, true);
   }
 });
+
+const overview = await import(js('pages/overview.js'));
+const { ConfirmDialog } = await import(js('ui/dialog.js'));
+
+function findAll(node, type, out = []) {
+  if (Array.isArray(node)) {
+    for (const n of node) findAll(n, type, out);
+  } else if (node && typeof node === 'object' && 'props' in node) {
+    if (node.type === type) out.push(node);
+    findAll(node.props.children, type, out);
+  }
+  return out;
+}
+
+const platform = (views, dlg = null) => overview.PlatformView({
+  snap: snap(), views, dlg, setDlg: () => {}, note: null, start: () => {}, shutdown: () => {},
+});
+
+test('overview subscribes every safety view a GLOBAL write needs', () => {
+  for (const name of lv.SAFETY_VIEWS) assert.ok(overview.OVERVIEW_VIEWS.includes(name), name);
+});
+
+test('overview GLOBAL shutdown: button and dialog are gated like /control', () => {
+  const ok = platform(views(), 'shutdown');
+  assert.equal(findAll(ok, common.ActionButton)[0].props.block, null);
+  assert.equal(findAll(ok, ConfirmDialog)[0].props.blockedWhy, null);
+  for (const name of lv.SAFETY_VIEWS.filter((n) => n !== 'runtime_info')) {
+    for (const [state, v] of Object.entries(UNREADY)) {
+      const tree = platform(views({ [name]: v }), 'shutdown');
+      const block = findAll(tree, common.ActionButton)[0].props.block;
+      assert.ok(typeof block === 'string' && block.includes(lv.SAFETY_VIEW_TEXT[name]), `${name} ${state}: ${block}`);
+      assert.equal(findAll(tree, ConfirmDialog)[0].props.blockedWhy, block, `${name} ${state}`);
+    }
+  }
+});
+
+test('overview lifecycle comes from runtime_info only: no shutdown button from the welcome frame', () => {
+  for (const v of [UNREADY.NOT_LOADED, UNREADY.ERROR]) {
+    const tree = platform(views({ runtime_info: v }));
+    assert.equal(overview.platformGate(snap(), views({ runtime_info: v })).life, null);
+    assert.deepEqual(findAll(tree, common.ActionButton), []);
+  }
+  assert.match(overview.platformGate(snap(), views({ runtime_info: UNREADY.STALE })).block, /已过期|未就绪/);
+});
