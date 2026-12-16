@@ -54,7 +54,7 @@ from qp_contracts.model.order import (
     PlaceOutcome,
     Unknown,
 )
-from qp_contracts.model.target import DirectLimitParams, ExecProfile
+from qp_contracts.model.target import DirectLimitParams, ExecProfile, LimitWithChaseParams, TwapFixedParams
 from qp_contracts.money import E4
 from qp_contracts.ports.broker import BrokerEventSink
 from qp_contracts.rules import FeeComponent, FeeSchedule
@@ -136,8 +136,8 @@ class _StubBroker:
         self.session: SessionToken | None = SessionToken(domain=domain, session_gen="1:s1", conn_instance="ci-1")
         self.placed: list[OrderRequest] = []
         self.cancelled: list[CancelRequest] = []
-        self.next_place_mode: Literal["PLACED", "NOT_SENT", "UNKNOWN"] = "PLACED"
-        self.next_cancel_mode: Literal["ACK", "RATE_LIMIT", "UNKNOWN"] = "ACK"
+        self.next_place_mode: Literal["PLACED", "NOT_SENT", "UNKNOWN", "RAISE"] = "PLACED"
+        self.next_cancel_mode: Literal["ACK", "RATE_LIMIT", "UNKNOWN", "RAISE"] = "ACK"
 
     def caps(self, account_id: AccountId) -> BrokerCaps:
         _ = account_id
@@ -175,6 +175,8 @@ class _StubBroker:
     async def place(self, req: OrderRequest, *, session: SessionToken) -> PlaceOutcome:
         _ = session
         self.placed.append(req)
+        if self.next_place_mode == "RAISE":
+            raise ConnectionResetError("socket dropped mid-place")
         if self.next_place_mode == "NOT_SENT":
             return NotSent(source="gateway", phase="pre", code="E_REJECT", retryable=False)
         if self.next_place_mode == "UNKNOWN":
@@ -201,6 +203,8 @@ class _StubBroker:
     async def cancel(self, req: CancelRequest, *, session: SessionToken) -> CancelOutcome:
         _ = session
         self.cancelled.append(req)
+        if self.next_cancel_mode == "RAISE":
+            raise ConnectionResetError("socket dropped mid-cancel")
         if self.next_cancel_mode == "RATE_LIMIT":
             return NotSent(source="gateway", phase="rate", code="E_RISK_CANCEL_RATE", retryable=True)
         if self.next_cancel_mode == "UNKNOWN":
@@ -605,6 +609,314 @@ def test_actor_b1_b2_restart_recovery_and_not_sent_release(tmp_path: Path) -> No
             assert j2.conn.execute(
                 "SELECT COUNT(*) FROM symbol_direction_locks WHERE local_order_id=?", (oid_b1,)
             ).fetchone() == (0,)
+        finally:
+            j2.close()
+
+    asyncio.run(_run())
+
+
+def test_actor_broker_place_and_cancel_exceptions_fail_closed(tmp_path: Path) -> None:
+    async def _run() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path)
+        try:
+            await ref.ensure_instruments(["600519.SH", "000001.SZ"])
+            await ref.subscribe(["600519.SH", "000001.SZ"])
+            for sym in ("600519.SH", "000001.SZ"):
+                await ref.on_quote(
+                    Quote(
+                        symbol=sym, exch_ts_ms=now[0] // 1000, recv_us=now[0], last_e4=100_000, source="qmt", src_gen=1
+                    )
+                )
+            c_dom = broker.domain
+            await actor.on_fact(SessionFact(domain=c_dom, session_gen="1:s1", state="LIVE"))
+            await actor.on_fact(ReadinessFact(domain=c_dom, account_id="a1", readiness=Readiness.READY, state_ver=1))
+            assert actor.state == "READY"
+
+            # 1) place() raises ConnectionResetError -> UNKNOWN + MANUAL_HOLD + FROZEN + blocks s2!
+            prof = ExecProfile(name="def", params=DirectLimitParams(price_anchor="LIMIT"))
+            broker.next_place_mode = "RAISE"
+            res_err = await actor.submit_target_batch(
+                AccountTargetBatch(
+                    "s1",
+                    "main",
+                    1,
+                    1,
+                    "cg:s1",
+                    now[0],
+                    30_000,
+                    now[0] + 30_000_000,
+                    500_000 * E4,
+                    prof,
+                    (AccountTargetLeg("600519.SH", 100, limit_px_e4=100_000),),
+                )
+            )
+            assert res_err.status == "UNKNOWN" and actor.state == "FROZEN"
+            assert not orders.account_gate(j.conn, "a1").open
+            row = orders.get_outbound(j.conn, res_err.local_order_ids[0])
+            assert row is not None and row.dispatch_state == "UNKNOWN"
+
+            # Another strategy on the same account MUST be blocked by the closed gate!
+            broker.next_place_mode = "PLACED"
+            res_s2 = await actor.submit_target_batch(
+                AccountTargetBatch(
+                    "s2",
+                    "main",
+                    1,
+                    1,
+                    "cg:s2",
+                    now[0],
+                    30_000,
+                    now[0] + 30_000_000,
+                    500_000 * E4,
+                    prof,
+                    (AccountTargetLeg("000001.SZ", 100, limit_px_e4=100_000),),
+                )
+            )
+            assert res_s2.status == "BLOCKED" and len(broker.placed) == 1
+        finally:
+            j.close()
+
+        # 2) cancel() raising ConnectionResetError also fails closed (MANUAL_HOLD + FROZEN)
+        j2, broker2, ref2, actor2, now2 = _build_env(tmp_path / "c2")
+        try:
+            await ref2.ensure_instruments(["600519.SH"])
+            await ref2.subscribe(["600519.SH"])
+            await ref2.on_quote(
+                Quote(
+                    symbol="600519.SH",
+                    exch_ts_ms=now2[0] // 1000,
+                    recv_us=now2[0],
+                    last_e4=100_000,
+                    source="qmt",
+                    src_gen=1,
+                )
+            )
+            c_dom2 = broker2.domain
+            await actor2.on_fact(SessionFact(domain=c_dom2, session_gen="1:s1", state="LIVE"))
+            await actor2.on_fact(ReadinessFact(domain=c_dom2, account_id="a1", readiness=Readiness.READY, state_ver=1))
+            prof = ExecProfile(name="def", params=DirectLimitParams(price_anchor="LIMIT"))
+            r1 = await actor2.submit_target_batch(
+                AccountTargetBatch(
+                    "s1",
+                    "main",
+                    1,
+                    1,
+                    "cg:s1",
+                    now2[0],
+                    30_000,
+                    now2[0] + 30_000_000,
+                    500_000 * E4,
+                    prof,
+                    (AccountTargetLeg("600519.SH", 100, limit_px_e4=100_000),),
+                )
+            )
+            assert r1.status == "FAST_PATH_SENT"
+            await actor2.submit_target_batch(
+                AccountTargetBatch(
+                    "s1",
+                    "main",
+                    1,
+                    2,
+                    "cg:s1",
+                    now2[0],
+                    30_000,
+                    now2[0] + 30_000_000,
+                    500_000 * E4,
+                    prof,
+                    (AccountTargetLeg("600519.SH", 0),),
+                )
+            )
+            broker2.next_cancel_mode = "RAISE"
+            c_res = await actor2.process_next_cancel()
+            assert c_res == "CANCEL_UNKNOWN:ConnectionResetError"
+            assert actor2.state == "FROZEN" and not orders.account_gate(j2.conn, "a1").open
+        finally:
+            j2.close()
+
+    (tmp_path / "c2").mkdir()
+    asyncio.run(_run())
+
+
+def test_actor_drives_twap_fixed_four_slices_and_limit_with_chase_reprice(tmp_path: Path) -> None:
+    async def _run() -> None:
+        # --- Part A: TwapFixed(400, 4 slices over 40s) emits all 4x100 slices via on_timer ---
+        j, broker, ref, actor, now = _build_env(tmp_path)
+        try:
+            await ref.ensure_instruments(["600519.SH"])
+            await ref.subscribe(["600519.SH"])
+            await ref.on_quote(
+                Quote(
+                    symbol="600519.SH",
+                    exch_ts_ms=now[0] // 1000,
+                    recv_us=now[0],
+                    last_e4=100_000,
+                    bid_px_e4=(100_000,),
+                    ask_px_e4=(100_100,),
+                    source="qmt",
+                    src_gen=1,
+                )
+            )
+            c_dom = broker.domain
+            await actor.on_fact(SessionFact(domain=c_dom, session_gen="1:s1", state="LIVE"))
+            await actor.on_fact(ReadinessFact(domain=c_dom, account_id="a1", readiness=Readiness.READY, state_ver=1))
+
+            twap_prof = ExecProfile(
+                name="twap",
+                params=TwapFixedParams(duration_ms=40_000, num_slices=4, cancel_unfilled_prev=False),
+            )
+            res = await actor.submit_target_batch(
+                AccountTargetBatch(
+                    "s1",
+                    "main",
+                    1,
+                    1,
+                    "cg:s1",
+                    now[0],
+                    120_000,
+                    now[0] + 120_000_000,
+                    500_000 * E4,
+                    twap_prof,
+                    (AccountTargetLeg("600519.SH", 400, limit_px_e4=105_000),),
+                )
+            )
+            assert res.status == "FAST_PATH_SENT" and [r.qty for r in broker.placed] == [100]
+            assert len(actor.scheduled_wakeups) == 1
+
+            for step in range(1, 4):
+                now[0] += 10_000_000
+                await actor.on_quote(
+                    Quote(
+                        symbol="600519.SH",
+                        exch_ts_ms=now[0] // 1000,
+                        recv_us=now[0],
+                        last_e4=100_000,
+                        bid_px_e4=(100_000,),
+                        ask_px_e4=(100_100,),
+                        source="qmt",
+                        src_gen=1,
+                    )
+                )
+                await actor.on_timer(now[0])
+                assert len(broker.placed) == step + 1
+            assert [r.qty for r in broker.placed] == [100, 100, 100, 100]
+        finally:
+            j.close()
+
+        # --- Part B: LimitWithChase on_quote -> P3 cancel -> partial-fill terminal + TradeFact -> re-place ---
+        (tmp_path / "chase").mkdir()
+        j2, broker2, ref2, actor2, now2 = _build_env(tmp_path / "chase")
+        try:
+            await ref2.ensure_instruments(["600519.SH"])
+            await ref2.subscribe(["600519.SH"])
+            await ref2.on_quote(
+                Quote(
+                    symbol="600519.SH",
+                    exch_ts_ms=now2[0] // 1000,
+                    recv_us=now2[0],
+                    last_e4=100_000,
+                    bid_px_e4=(100_000,),
+                    ask_px_e4=(100_100,),
+                    source="qmt",
+                    src_gen=1,
+                )
+            )
+            c_dom2 = broker2.domain
+            await actor2.on_fact(SessionFact(domain=c_dom2, session_gen="1:s1", state="LIVE"))
+            await actor2.on_fact(ReadinessFact(domain=c_dom2, account_id="a1", readiness=Readiness.READY, state_ver=1))
+
+            chase_prof = ExecProfile(
+                name="chase",
+                params=LimitWithChaseParams(
+                    init_offset_ticks=0,
+                    reprice_interval_ms=3000,
+                    trigger_ticks=2,
+                    chase_step_ticks=1,
+                    max_chase_times=2,
+                    max_slippage_bp=50,
+                ),
+            )
+            r0 = await actor2.submit_target_batch(
+                AccountTargetBatch(
+                    "s1",
+                    "main",
+                    1,
+                    1,
+                    "cg:s1",
+                    now2[0],
+                    60_000,
+                    now2[0] + 60_000_000,
+                    500_000 * E4,
+                    chase_prof,
+                    (AccountTargetLeg("600519.SH", 500, limit_px_e4=105_000),),
+                )
+            )
+            assert r0.status == "FAST_PATH_SENT" and len(broker2.placed) == 1
+            cid1 = r0.cids[0]
+            assert broker2.placed[0].price_e4 == 100_000 and broker2.placed[0].qty == 500
+
+            # Advance +3.5s with market bid drifting +3 ticks -> triggers P3 CANCEL_SLICE
+            now2[0] += 3_500_000
+            await actor2.on_quote(
+                Quote(
+                    symbol="600519.SH",
+                    exch_ts_ms=now2[0] // 1000,
+                    recv_us=now2[0],
+                    last_e4=100_300,
+                    bid_px_e4=(100_300,),
+                    ask_px_e4=(100_400,),
+                    source="qmt",
+                    src_gen=1,
+                )
+            )
+            assert actor2.cancel_scheduler.pending_count == 1
+            assert await actor2.process_next_cancel() == "ACK:SENT"
+
+            # BROKER CANCELLED with filled=100 (unsettled) -> MUST NOT re-place yet!
+            await actor2.on_fact(
+                OrderFact(
+                    coord=StreamCoord(
+                        domain=c_dom2, session_gen="1:s1", account_id="a1", epoch="ep1", segment=0, seq=1
+                    ),
+                    order_key=OwnOrderKey(domain=c_dom2, account_id="a1", cid=cid1),
+                    cid=cid1,
+                    owner=c_dom2.identity,
+                    version=5,
+                    state=OrderState.CANCELLED,
+                    state_source=StateSource.BROKER,
+                    filled_qty=100,
+                    filled_amount_e4=100 * 100_000,
+                    cancel_state=CancelState.DONE,
+                )
+            )
+            assert len(broker2.placed) == 1
+
+            # TradeFact settles 100 -> reservation RELEASED -> LimitWithChase re-places 400 @ 100_100!
+            await actor2.on_fact(
+                TradeFact(
+                    coord=StreamCoord(
+                        domain=c_dom2, session_gen="1:s1", account_id="a1", epoch="ep1", segment=0, seq=2
+                    ),
+                    trade_key=TradeKey(
+                        domain=c_dom2,
+                        account_id="a1",
+                        trading_day="20260401",
+                        exchange="SH",
+                        broker_trade_id="T1",
+                        broker_order_id="B1",
+                    ),
+                    order_key=OwnOrderKey(domain=c_dom2, account_id="a1", cid=cid1),
+                    cid=cid1,
+                    owner=c_dom2.identity,
+                    symbol="600519.SH",
+                    price_e4=100_000,
+                    qty=100,
+                    amount_e4=100 * 100_000,
+                    commission_obs_e4=5 * E4,
+                    trade_us=now2[0],
+                )
+            )
+            assert len(broker2.placed) == 2
+            assert broker2.placed[1].qty == 400 and broker2.placed[1].price_e4 == 100_100
         finally:
             j2.close()
 
