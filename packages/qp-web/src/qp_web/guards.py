@@ -14,10 +14,13 @@ browser from driving or framing the console (doc/06 §4):
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterable
 from typing import Final
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+_log = logging.getLogger("qp_web")
 
 CSP: Final[str] = "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
 
@@ -105,8 +108,12 @@ class GuardMiddleware:
             await self._app(scope, receive, send)
             return
 
+        started = False
+
         async def secured_send(message: Message) -> None:
+            nonlocal started
             if message["type"] == "http.response.start":
+                started = True
                 message = _with_security_headers(message)
             await send(message)
 
@@ -127,4 +134,23 @@ class GuardMiddleware:
             )
             await secured_send({"type": "http.response.body", "body": b"" if scope["method"] == "HEAD" else body})
             return
-        await self._app(scope, receive, secured_send)
+        try:
+            await self._app(scope, receive, secured_send)
+        except Exception:
+            # Starlette's own 500 page is produced outside this middleware and would lack the security headers.
+            if started:
+                raise
+            _log.exception("unhandled error in %s %s", scope.get("method"), scope.get("path"))
+            body = error_body("E_INTERNAL")
+            await secured_send(
+                {
+                    "type": "http.response.start",
+                    "status": 500,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode("ascii")),
+                        (b"cache-control", b"no-store"),
+                    ],
+                }
+            )
+            await secured_send({"type": "http.response.body", "body": b"" if scope["method"] == "HEAD" else body})

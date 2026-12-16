@@ -126,3 +126,26 @@ test('markFailed: never-loaded key is ERROR, loaded key keeps data but goes STAL
   assert.equal(st.view('b').state, 'STALE');
   assert.equal(st.view('b').data.ver, '1');
 });
+
+test('qp-web restart (new web_instance) restarts ver ordering: ver 1 after ver 50 is accepted', () => {
+  const st = new s.ViewStore();
+  st.onHello(hello());
+  assert.equal(st.accept(st.beginFetch('k'), env('50'), '"e"'), s.ACCEPTED);
+  st.onHello(hello({ web_instance: 'w2' }));
+  assert.equal(st.writesLocked, true);
+  const t = st.beginFetch('k');
+  assert.equal(t.etag, null);
+  assert.equal(st.accept(t, env('1', false, { web_instance: 'w2' })), s.ACCEPTED);
+  assert.equal(st.view('k').state, 'LIVE');
+  assert.equal(st.view('k').data.ver, '1');
+});
+
+test('cache_epoch change also restarts ver ordering; same epoch keeps it', () => {
+  const st = new s.ViewStore();
+  st.onHello(hello());
+  st.accept(st.beginFetch('k'), env('9'), null);
+  st.onHello(hello());
+  assert.equal(st.accept(st.beginFetch('k'), env('8')), s.DROP_VER);
+  st.onHello(hello({ cache_epoch: '2' }));
+  assert.equal(st.accept(st.beginFetch('k'), env('8', false, { cache_epoch: '2' })), s.ACCEPTED);
+});

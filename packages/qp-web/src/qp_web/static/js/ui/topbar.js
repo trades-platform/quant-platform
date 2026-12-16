@@ -1,6 +1,7 @@
 import { html, useEffect, useRef } from '../lib/preact.js';
 import { fmtAgeMs, fmtStopwatchMs, ageMsBetween, nowUsDec } from '../lib/time.js';
 import { LIVENESS_TEXT } from '../lib/liveness.js';
+import { CLI_STATUS } from '../lib/cli.js';
 import { envKind } from '../lib/status-kinds.js';
 import { DENSITIES, THEMES } from '../lib/theme.js';
 import { cmpDec, sumDec } from '../lib/decimal.js';
@@ -82,7 +83,7 @@ export function StatusStrips() {
   if (snap.writesLocked) strips.push(['warn', '控制台已升级或重启：请刷新页面，刷新前写操作禁用。']);
   const l2 = meta?.l2;
   const lk = l2?.last_known;
-  if (l2?.state === 'lost') strips.push(['warn', `L2 进程仍在（boot ${lk?.boot_seq ?? '—'}），控制通道不通。请用 CLI 检查：qp status`]);
+  if (l2?.state === 'lost') strips.push(['warn', `L2 进程仍在（boot ${lk?.boot_seq ?? '—'}），控制通道不通。请用 CLI 检查：${CLI_STATUS}`]);
   if (l2?.state === 'stopped_clean') strips.push(['neutral', `最近已知：boot ${lk?.boot_seq ?? '—'} 清洁停机。`]);
   if (l2?.state === 'not_running') {
     strips.push(['neutral', `最近已知：boot ${lk?.boot_seq ?? '—'}，状态 ${lk?.lifecycle_state ?? '—'}；未见清洁停机记录。`]);

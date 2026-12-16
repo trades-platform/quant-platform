@@ -16,8 +16,10 @@ from typing import Any, get_args
 
 import msgspec
 
-from qp_contracts.ctl.actions import CtlTopic, EmptyParams, WatchParams
+from qp_contracts.ctl.actions import CtlTopic, EmptyParams, WatchParams, WatchResult
+from qp_contracts.ctl.canonical import resume_preview_digest
 from qp_contracts.ctl.messages import CTL_CAPABILITIES, CtlEvent, CtlWelcome
+from qp_contracts.model.ctl_views import ResumePreviewView
 from qp_web.ctlconn import CtlAnswer, CtlConn, CtlConnectError, CtlDisconnected, now_us
 from qp_web.intcodec import to_wire
 from qp_web.meta import Expected, WebIdentity, dec
@@ -144,6 +146,8 @@ class L2Link:
         self.capabilities: frozenset[str] = frozenset()
         self._stopping = False
         self._identity_mismatch = False
+        self.topic_vers: dict[str, int] = {}
+        self._drop_task: asyncio.Task[None] | None = None
 
     @property
     def connected(self) -> bool:
@@ -212,7 +216,35 @@ class L2Link:
         self.capabilities = read.capabilities
         self.last_welcome = w_read
         self.l2_fresh_us = now_us()
-        await read.request("watch", WatchParams(topics=ALL_TOPICS), timeout_s=self.cfg.timing.read_timeout_s)
+        self.topic_vers = {}
+        try:
+            ans = await read.request("watch", WatchParams(topics=ALL_TOPICS), timeout_s=self.cfg.timing.read_timeout_s)
+            if ans.resp.status != "OK" or isinstance(ans.resp.result, msgspec.UnsetType):
+                code = ans.resp.code.value if ans.resp.code is not None else "?"
+                raise CtlConnectError(f"watch rejected: {code}")
+            watched = msgspec.msgpack.decode(ans.resp.result, type=WatchResult)
+        except (CtlConnectError, CtlDisconnected, TimeoutError, msgspec.DecodeError, msgspec.ValidationError) as exc:
+            await self._close_pair()
+            raise CtlConnectError(f"watch failed: {exc}") from exc
+        self.topic_vers = {str(t): v for t, v in watched.topic_vers.items()}
+
+    def check_event(self, event: CtlEvent) -> str:
+        """'ok', 'gap' (topic_ver not exactly last+1: new cache epoch) or 'boot' (another L2 boot: drop the link)."""
+        w = self.last_welcome
+        if w is None or event.boot_seq != w.boot_seq:
+            return "boot"
+        topic = str(event.topic)
+        last = self.topic_vers.get(topic)
+        self.topic_vers[topic] = event.topic_ver if last is None else max(last, event.topic_ver)
+        if last is not None and event.topic_ver != last + 1:
+            return "gap"
+        return "ok"
+
+    def drop(self, reason: str) -> None:
+        """Abandon the current pair from inside an event callback: not live at once, reconnect re-watches."""
+        self.l2_fresh_us = None
+        if self._drop_task is None or self._drop_task.done():
+            self._drop_task = asyncio.ensure_future(self._close_pair(reason))
 
     async def run(self) -> None:
         backoff = self.cfg.timing.reconnect_backoff_s
@@ -261,15 +293,17 @@ class L2Link:
             with contextlib.suppress(CtlDisconnected, TimeoutError):
                 await read.request("ping", EmptyParams(), timeout_s=self.cfg.timing.ping_interval_s)
 
-    async def _close_pair(self) -> None:
+    async def _close_pair(self, reason: str = "reconnect") -> None:
         for conn in (self.read, self.write):
             if conn is not None:
-                await conn.aclose("reconnect")
+                await conn.aclose(reason)
         self.read = self.write = None
         self.capabilities = frozenset()
 
     async def stop(self) -> None:
         self._stopping = True
+        if self._drop_task is not None:
+            await self._drop_task
         await self._close_pair()
 
 
@@ -277,11 +311,14 @@ class L2Link:
 
 
 class ViewError(Exception):
-    def __init__(self, status: int, code: str, *, retry_after: int | None = None) -> None:
+    def __init__(
+        self, status: int, code: str, *, retry_after: int | None = None, capability: str | None = None
+    ) -> None:
         super().__init__(code)
         self.status = status
         self.code = code
         self.retry_after = retry_after
+        self.capability = capability
 
 
 @dataclass
@@ -298,7 +335,10 @@ class Entry:
     in_flight: bool = False
     again: bool = False
     last_read: float = float("-inf")
+    last_ok: float = float("-inf")
     fails: int = 0
+    read_seq: int = 0
+    committed_seq: int = 0
     next_retry: float = 0.0
     subs: int = 0
     pinned: bool = False
@@ -395,9 +435,11 @@ class ViewCache:
             e.next_retry = 0.0
 
     def mark_all_stale(self) -> None:
+        """Link lost or unresponsive: every entry is stale and must be re-read once the link is live again."""
         for e in self.entries.values():
             e.stale = True
             e.stale_reason = "L2_LINK"
+            self._mark_dirty(e)
 
     def invalidate_topic(self, topic: str) -> None:
         for e in list(self.entries.values()):
@@ -432,22 +474,31 @@ class ViewCache:
             self._touch(e)
 
     # ---------------- reads
-    def _commit(self, e: Entry, answer: CtlAnswer, epoch: int) -> bool:
-        if epoch != self.epoch:
-            return False
+    def _begin(self, e: Entry) -> int:
+        e.read_seq += 1
+        return e.read_seq
+
+    def _commit(self, e: Entry, answer: CtlAnswer, epoch: int, seq: int) -> msgspec.Struct | None:
+        """Decode and publish one answer; an answer to an older read than the last published one is dropped."""
+        if epoch != self.epoch or seq <= e.committed_seq:
+            return None
         resp = answer.resp
         if resp.status != "OK" or isinstance(resp.result, msgspec.UnsetType):
-            self._fail(e, "READ_FAILED")
-            return False
+            self._fail(e, "READ_FAILED", seq)
+            return None
         try:
             result = msgspec.msgpack.decode(resp.result, type=e.parsed.spec.result_type)
         except (msgspec.DecodeError, msgspec.ValidationError):
-            self._fail(e, "DECODE_ERROR")
-            return False
+            self._fail(e, "DECODE_ERROR", seq)
+            return None
+        if isinstance(result, ResumePreviewView) and resume_preview_digest(result) != result.evidence_digest:
+            self._fail(e, "DIGEST_MISMATCH", seq)
+            return None
         body = json.dumps(to_wire(result), separators=(",", ":"), ensure_ascii=False, sort_keys=True).encode()
         if len(body) > VIEW_RESULT_MAX_BYTES:
-            self._fail(e, "TOO_LARGE")
-            return False
+            self._fail(e, "TOO_LARGE", seq)
+            return None
+        e.committed_seq = seq
         if body != e.data:
             self._ver += 1
             e.ver = self._ver
@@ -458,6 +509,7 @@ class ViewCache:
         else:
             e.as_of_us, e.as_of_src = answer.ts_us, "l2_frame"
         e.stale, e.stale_reason = False, None
+        e.last_ok = mono()
         e.fails = 0
         e.dirty = e.again
         e.again = False
@@ -465,9 +517,11 @@ class ViewCache:
             e.dirty_since = mono()
         assert e.ver is not None  # noqa: S101 - set above on first success
         self.rt.hub.upd(e.key, e.ver, self.epoch)
-        return True
+        return result
 
-    def _fail(self, e: Entry, reason: str) -> None:
+    def _fail(self, e: Entry, reason: str, seq: int | None = None) -> None:
+        if seq is not None and seq < e.committed_seq:
+            return
         was_stale = e.stale
         e.stale, e.stale_reason = True, reason
         e.dirty = True
@@ -483,16 +537,17 @@ class ViewCache:
         e.again = False
         e.last_read = mono()
         epoch = self.epoch
+        seq = self._begin(e)
         try:
             async with self.rt.budget.concurrency:
                 conn = link.read
                 if conn is None or not conn.is_open:
                     raise CtlDisconnected("no read connection")
                 answer = await conn.request(e.parsed.spec.name, e.parsed.params, timeout_s=self.timing.read_timeout_s)
-            self._commit(e, answer, epoch)
+            self._commit(e, answer, epoch, seq)
         except (CtlDisconnected, TimeoutError):
             if epoch == self.epoch:
-                self._fail(e, "READ_FAILED")
+                self._fail(e, "READ_FAILED", seq)
         finally:
             e.in_flight = False
             for w in e.waiters:
@@ -517,7 +572,11 @@ class ViewCache:
             return
         now = mono()
         lagging: list[str] = []
-        due = [e for e in self.entries.values() if (e.subs > 0 or e.pinned) and self._due(e, now)]
+        due = [
+            e
+            for e in self.entries.values()
+            if (e.subs > 0 or e.pinned) and self._due(e, now) and self._cap_missing(e.parsed) is None
+        ]
         order = {"P0": 0, "P1": 1, "P2": 2}
         due.sort(key=lambda x: (order[x.parsed.spec.priority], x.dirty_since))
         for e in due:
@@ -530,13 +589,23 @@ class ViewCache:
         if lagging:
             self.rt.hub.stale(lagging)
 
+    def _cap_missing(self, parsed: ParsedKey) -> str | None:
+        cap = parsed.required_capability
+        return cap if cap is not None and cap not in self.rt.link.capabilities else None
+
+    def _check_cap(self, parsed: ParsedKey) -> None:
+        cap = self._cap_missing(parsed)
+        if cap is not None:
+            raise ViewError(503, "E_CAPABILITY", capability=cap)
+
     async def read_through(self, parsed: ParsedKey) -> Entry:
         e = self.entry(parsed)
         if not self.rt.link.is_live():
             if e.data is not None:
                 return e
             raise ViewError(503, "E_L2_UNAVAILABLE")
-        if not e.dirty and e.data is not None and not e.stale:
+        self._check_cap(parsed)
+        if not e.dirty and e.data is not None and not e.stale and not self._expired(e):
             return e
         if self.read_through_waiters >= READ_THROUGH_WAITERS_MAX:
             raise ViewError(503, "E_VIEW_PENDING", retry_after=1)
@@ -559,19 +628,26 @@ class ViewCache:
                 e.waiters.remove(fut)
         if e.data is None:
             raise ViewError(503, "E_VIEW_PENDING", retry_after=1)
-        if e.dirty and not e.stale:
+        if (e.dirty or self._expired(e)) and not e.stale:
             e.stale, e.stale_reason = True, "LAGGING"
         return e
+
+    def _expired(self, e: Entry) -> bool:
+        """Timer views (no change events) are only current for timer_s after the last successful read."""
+        timer = e.parsed.spec.timer_s
+        return timer is not None and mono() - e.last_ok >= timer
 
     async def fresh_read(self, parsed: ParsedKey) -> tuple[Entry, msgspec.Struct]:
         """Bypass the cache (resume_preview confirmation): one new L2 read, not joined with in-flight reads."""
         link = self.rt.link
         if not link.is_live() or link.read is None:
             raise ViewError(503, "E_L2_UNAVAILABLE")
+        self._check_cap(parsed)
         if not self.rt.budget.take("P1"):
             raise ViewError(503, "E_VIEW_PENDING", retry_after=1)
         e = self.entry(parsed)
         epoch = self.epoch
+        seq = self._begin(e)
         try:
             answer = await link.read.request(parsed.spec.name, parsed.params, timeout_s=self.timing.read_through_wait_s)
         except (CtlDisconnected, TimeoutError) as exc:
@@ -579,8 +655,12 @@ class ViewCache:
         if answer.resp.status != "OK" or isinstance(answer.resp.result, msgspec.UnsetType):
             code = answer.resp.code.value if answer.resp.code is not None else "E_INTERNAL"
             raise ViewError(409, code)
-        result = msgspec.msgpack.decode(answer.resp.result, type=parsed.spec.result_type)
-        if not self._commit(e, answer, epoch):
+        result = self._commit(e, answer, epoch, seq)
+        if result is None:
+            if e.stale_reason == "DECODE_ERROR":
+                raise ViewError(502, "E_L2_BAD_RESULT")
+            if e.stale_reason == "DIGEST_MISMATCH":
+                raise ViewError(502, "E_DIGEST_MISMATCH")
             raise ViewError(503, "E_VIEW_PENDING", retry_after=1)
         return e, result
 
@@ -934,6 +1014,18 @@ class WebRuntime:
 
     # ---------------- event hooks
     def on_ctl_event(self, event: CtlEvent) -> None:
+        verdict = self.link.check_event(event)
+        if verdict == "boot":
+            self.link.drop("boot_seq changed")
+            self.cache.mark_all_stale()
+            self.hub.stale(None)
+            self.on_link_maybe_changed()
+            return
+        if verdict == "gap":
+            self.cache.reset()
+            self.hub.rehello()
+            self.hub.broadcast("link", self.link_payload(self.l2_state()), "link")
+            return
         self.cache.invalidate_topic(event.topic)
 
     def on_fresh(self, ts: int) -> None:

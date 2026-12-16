@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import msgspec
 import pytest
 
 pytest.importorskip("starlette")
@@ -754,3 +755,292 @@ def test_ok_result_is_decimal_strings() -> None:
     from qp_web.intcodec import to_wire
 
     assert to_wire(OkResult()) == {"ok": True}
+
+
+# ---------------------------------------------------------------- tagged unions in inbound params
+
+
+def _deploy_with_twap(duration: Any) -> dict[str, Any]:
+    params = json.loads(json.dumps(SAMPLES["strat-deploy"][1]))
+    params["book_config"]["exec_default"]["params"] = {"algo": "TwapFixed", "duration_ms": duration, "num_slices": "4"}
+    return params
+
+
+def test_tagged_union_algo_params_take_decimal_strings_and_reject_json_numbers() -> None:
+    from qp_contracts.ctl.actions import StratDeployParams
+    from qp_contracts.model.target import TwapFixedParams
+    from qp_web.intcodec import IntCodecError, from_wire
+
+    ok = from_wire(_deploy_with_twap("60000"), StratDeployParams)
+    assert ok.book_config.exec_default.params == TwapFixedParams(duration_ms=60000, num_slices=4)
+    with pytest.raises(IntCodecError) as err:
+        from_wire(_deploy_with_twap(60000), StratDeployParams)
+    assert err.value.path == "$.book_config.exec_default.params.duration_ms"
+
+    async def body() -> None:
+        fake = FakeL2()
+        await fake.start()
+        app = make_app(fake)
+        async with running(app):
+            await live(app)
+            good = await asgi(
+                app,
+                "POST",
+                "/api/actions/strat-deploy",
+                body=write_body(_deploy_with_twap("60000"), "STRATEGY:alpha_1"),
+            )
+            assert good.json().get("origin") == "l2", good.json()
+            bad = await asgi(
+                app, "POST", "/api/actions/strat-deploy", body=write_body(_deploy_with_twap(60000), "STRATEGY:alpha_1")
+            )
+            assert (bad.status, bad.json()["code"]) == (400, "E_INVALID_PARAMS")
+            spec = {
+                k: v for k, v in _deploy_with_twap("60000").items() if k not in ("note", "expected_latest_generation")
+            }
+            v_ok = await asgi(app, "POST", "/api/validate/strategy-spec", body=spec)
+            assert v_ok.json().get("origin") == "l2", v_ok.json()
+            spec_bad = {k: v for k, v in _deploy_with_twap(60000).items() if k != "note"}
+            v_bad = await asgi(app, "POST", "/api/validate/strategy-spec", body=spec_bad)
+            assert (v_bad.status, v_bad.json()["code"]) == (400, "E_INVALID_PARAMS")
+        await fake.stop()
+
+    run(body())
+
+
+# ---------------------------------------------------------------- cache / link state machine
+
+
+def _barriers(req: Any) -> Any:
+    from qp_contracts.model.ctl_views import BarriersView
+
+    return BarriersView(barriers=(), watermarks=(), replay_marks=())
+
+
+def _reads(fake: FakeL2, action: str) -> int:
+    return sum(1 for r in fake.requests if r.action == action)
+
+
+async def _subscribe(app: Any, sse: SseReader, keys: list[str]) -> None:
+    _, hello = await sse.wait_for(lambda e, d: e == "hello")
+    r = await asgi(app, "POST", "/api/subscriptions", body={"client_id": hello["client_id"], "rev": "1", "keys": keys})
+    assert r.status == 200, r.json()
+
+
+def test_subscribed_event_views_are_reread_after_unresponsive_recovers() -> None:
+    async def body() -> None:
+        fake = FakeL2(handlers={"barriers": _barriers})
+        await fake.start()
+        app = make_app(fake)
+        rt = app.state.runtime
+        async with running(app), SseReader(app) as sse:
+            await live(app)
+            await _subscribe(app, sse, ["barriers"])
+            await until(lambda: "barriers" in rt.cache.entries and rt.cache.entries["barriers"].ver is not None)
+            before = _reads(fake, "barriers")
+            fake.answer_pings = False
+            await until(lambda: rt.l2_state() == "unresponsive", timeout=3)
+            entry = rt.cache.entries["barriers"]
+            await until(lambda: entry.stale and entry.dirty)
+            fake.answer_pings = True
+            await live(app)
+            await until(lambda: not rt.cache.entries["barriers"].stale, timeout=3)
+            assert _reads(fake, "barriers") > before
+        await fake.stop()
+
+    run(body())
+
+
+def test_unsubscribed_timer_view_expires_after_timer_s() -> None:
+    from qp_contracts.ctl.actions import DataSubscribersPage
+
+    async def body() -> None:
+        fake = FakeL2(handlers={"data_subscribers": lambda req: DataSubscribersPage(items=())})
+        await fake.start()
+        app = make_app(fake)
+        rt = app.state.runtime
+        async with running(app):
+            await live(app)
+            first = await asgi(app, "GET", "/api/views/data_subscribers")
+            assert first.status == 200 and first.json()["meta"]["stale"] is False
+            assert _reads(fake, "data_subscribers") == 1
+            rt.cache.entries["data_subscribers"].last_ok -= 10.0
+            again = await asgi(app, "GET", "/api/views/data_subscribers")
+            assert again.status == 200 and again.json()["meta"]["stale"] is False
+            assert _reads(fake, "data_subscribers") == 2
+            fake.handlers["data_subscribers"] = lambda req: (CtlCode.E_INTERNAL, None)
+            rt.cache.entries["data_subscribers"].last_ok -= 10.0
+            old = await asgi(app, "GET", "/api/views/data_subscribers")
+            assert old.status == 200 and old.json()["meta"]["stale"] is True
+        await fake.stop()
+
+    run(body())
+
+
+def test_watch_error_keeps_link_down_and_retries() -> None:
+    async def body() -> None:
+        fake = FakeL2(handlers={"watch": lambda req: (CtlCode.E_INTERNAL, None)})
+        await fake.start()
+        app = make_app(fake)
+        rt = app.state.runtime
+        async with running(app):
+            await until(lambda: _reads(fake, "watch") >= 2, timeout=3)
+            assert rt.l2_state() != "live"
+            assert rt.link.read is None
+        await fake.stop()
+
+    run(body())
+
+
+def test_boot_seq_mismatch_drops_link_and_topic_gap_bumps_cache_epoch() -> None:
+    async def body() -> None:
+        fake = FakeL2(topic_vers={"gate_changed": 4})
+        await fake.start()
+        app = make_app(fake)
+        rt = app.state.runtime
+        async with running(app), SseReader(app) as sse:
+            await live(app)
+            e0 = rt.cache.epoch
+            await fake.emit("gate_changed", ("acc_a",))
+            await until(lambda: _reads(fake, "watch") == 1 and rt.cache.epoch == e0)
+            await fake.emit("gate_changed", ("acc_a",), topic_ver=9)
+            await until(lambda: rt.cache.epoch == e0 + 1)
+            await sse.wait_for(lambda e, d: e == "hello" and d["cache_epoch"] == str(e0 + 1))
+            await fake.emit("gate_changed", ("acc_a",), boot_seq=99)
+            await sse.wait_for(lambda e, d: e == "link" and d["state"] != "live")
+            await until(lambda: _reads(fake, "watch") == 2 and rt.l2_state() == "live", timeout=3)
+            assert rt.cache.epoch == e0 + 2
+        await fake.stop()
+
+    run(body())
+
+
+def test_stale_events_coalesce_in_one_queue_slot() -> None:
+    from qp_web.sse import SseClient, SseHub
+
+    hub = SseHub(hello=lambda cid: {}, ping=dict, on_disconnect=lambda cid: None, queue_max=256)
+    client = SseClient(client_id="c", queue_max=256)
+    hub.clients["c"] = client
+    for i in range(300):
+        hub.stale([f"k{i}"])
+    assert not client.overflowed and len(client.pending) == 1
+    assert len(client.pending["stale"][1]["keys"]) == 300
+    hub.stale(None)
+    assert client.drain() == [("stale", {"all": True})]
+
+
+# ---------------------------------------------------------------- read gates, bad results, ordering
+
+SECURITY = {"content-security-policy", "x-content-type-options", "referrer-policy"}
+LONG_AUDIT = "/api/views/audit_tail?scope=STRATEGY%3A" + "s" * 56
+
+
+def test_undecodable_l2_results_are_502_with_security_headers() -> None:
+    async def body() -> None:
+        fake = FakeL2(handlers={"resume_preview": lambda req: OkResult(), "audit_receipt": lambda req: OkResult()})
+        await fake.start()
+        app = make_app(fake)
+        async with running(app):
+            await live(app)
+            chk = await asgi(app, "POST", "/api/actions/resume-preview", body={"pause_id": "p-1", "pause_ver": "2"})
+            assert (chk.status, chk.json()["code"]) == (502, "E_L2_BAD_RESULT")
+            assert SECURITY <= {k for k, _ in chk.headers}
+            rec = await asgi(app, "GET", "/api/receipts/web.k1")
+            assert (rec.status, rec.json()["code"]) == (502, "E_L2_BAD_RESULT")
+        await fake.stop()
+
+    run(body())
+
+
+def test_unhandled_exception_still_carries_security_headers() -> None:
+    from qp_web.guards import GuardMiddleware
+
+    async def boom(scope: Any, receive: Any, send: Any) -> None:
+        raise RuntimeError("bug")
+
+    async def body() -> None:
+        r = await asgi(GuardMiddleware(boom, port=PORT), "GET", "/api/views/x")
+        assert r.status == 500 and r.json() == {"origin": "web", "code": "E_INTERNAL"}
+        assert SECURITY <= {k for k, _ in r.headers}
+
+    run(body())
+
+
+def test_view_reads_need_their_capability_and_are_not_forwarded() -> None:
+    async def body() -> None:
+        caps = tuple(c for c in CTL_CAPABILITIES if c not in ("long_scope", "resume_preview"))
+        fake = FakeL2(capabilities=caps)
+        await fake.start()
+        app = make_app(fake)
+        async with running(app):
+            await live(app)
+            for path, hdrs, cap in (
+                (LONG_AUDIT, [], "long_scope"),
+                ("/api/views/resume_preview?pause_id=p-1&pause_ver=2", [], "resume_preview"),
+                ("/api/views/resume_preview?pause_id=p-1&pause_ver=2", [("qp-read", "fresh")], "resume_preview"),
+            ):
+                r = await asgi(app, "GET", path, headers=hdrs)
+                assert (r.status, r.json()["code"], r.json()["capability"]) == (503, "E_CAPABILITY", cap), path
+            assert _reads(fake, "audit_tail") == 0 and _reads(fake, "resume_preview") == 0
+        await fake.stop()
+        full = FakeL2(handlers={"audit_tail": lambda req: AuditTailPage(items=())})
+        await full.start()
+        app = make_app(full)
+        async with running(app):
+            await live(app)
+            assert (await asgi(app, "GET", LONG_AUDIT)).status == 200
+        await full.stop()
+
+    from qp_contracts.ctl.actions import AuditTailPage
+    from qp_contracts.ctl.messages import CTL_CAPABILITIES
+
+    run(body())
+
+
+def test_offline_preview_check_is_unavailable_not_capability() -> None:
+    async def body() -> None:
+        app = make_app(None)
+        async with running(app):
+            r = await asgi(app, "POST", "/api/actions/resume-preview", body={"pause_id": "p-1", "pause_ver": "2"})
+            assert (r.status, r.json()["code"]) == (503, "E_L2_UNAVAILABLE")
+
+    run(body())
+
+
+def test_preview_with_wrong_producer_digest_is_never_accepted() -> None:
+    async def body() -> None:
+        bad = msgspec.structs.replace(preview(), evidence_digest="1" * 64)
+        fake = FakeL2(handlers={"resume_preview": lambda req: bad})
+        await fake.start()
+        app = make_app(fake)
+        async with running(app):
+            await live(app)
+            chk = await asgi(app, "POST", "/api/actions/resume-preview", body={"pause_id": "p-1", "pause_ver": "2"})
+            assert (chk.status, chk.json()["code"]) == (502, "E_DIGEST_MISMATCH")
+            key = "/api/views/resume_preview?pause_id=p-1&pause_ver=2"
+            fresh = await asgi(app, "GET", key, headers=[("qp-read", "fresh")])
+            assert (fresh.status, fresh.json()["code"]) == (502, "E_DIGEST_MISMATCH")
+            cached = await asgi(app, "GET", key)
+            assert cached.status == 503
+        await fake.stop()
+
+    run(body())
+
+
+def test_older_read_answer_cannot_overwrite_a_newer_fresh_read() -> None:
+    from qp_contracts.ctl.messages import CtlResp
+    from qp_web.ctlconn import CtlAnswer
+    from qp_web.views import parse_full_key
+
+    def answer(view: Any) -> Any:
+        return CtlAnswer(CtlResp(req_id=1, status="OK", result=msgspec.Raw(msgspec.msgpack.encode(view))), None)
+
+    app = make_app(None)
+    cache = app.state.runtime.cache
+    e = cache.entry(parse_full_key("resume_preview?pause_id=p-1&pause_ver=2"))
+    old_seq = cache._begin(e)
+    new_seq = cache._begin(e)
+    newer = preview(held="000001.SZ")
+    assert cache._commit(e, answer(newer), cache.epoch, new_seq) is not None
+    ver = e.ver
+    assert cache._commit(e, answer(preview()), cache.epoch, old_seq) is None
+    assert e.ver == ver and json.loads(e.data)["evidence_digest"] == newer.evidence_digest

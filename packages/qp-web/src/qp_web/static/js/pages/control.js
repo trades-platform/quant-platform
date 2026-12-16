@@ -3,6 +3,7 @@ import { fmtTsUs } from '../lib/time.js';
 import { viewKey } from '../lib/viewkey.js';
 import { getJson, postJson } from '../lib/http.js';
 import { cliResume, cliShutdownVerify } from '../lib/cli.js';
+import { confirmCheck, previewExpired } from '../lib/preview.js';
 import { Card, Panel } from '../ui/card.js';
 import { Grid, KV } from '../ui/grid.js';
 import { StatusBadge } from '../ui/status.js';
@@ -13,45 +14,60 @@ import { pageCtx, submitWrite } from '../ui/writes.js';
 import { ActionButton, Page, writeBlock } from './common.js';
 
 /** Why the resume confirmation is unavailable, or null. Mirrors ARCH §3.4 conditions. */
-export function resumeBlock({ snap, pv, baselineDigest }) {
+export function resumeBlock({ snap, pv, shown }) {
   if (!snap.capabilities.has('resume_preview')) return '此 L2 未声明 resume_preview：请用主机 CLI';
   if (!snap.capabilities.has('scoped_writes')) return '此 L2 未声明 scoped_writes：请用主机 CLI';
-  if (pv.state !== 'LIVE') return '预览未加载或已过期：等待新鲜预览';
+  if (pv.state !== 'LIVE' || shown === null) return '预览未加载或已过期：等待新鲜预览';
   if (!pv.data.complete) return `预览不完整（${pv.data.incomplete_reason ?? '—'}）：只能经 CLI 解除`;
   if (pv.data.pause.kind !== 'MANUAL') return '只能解除 MANUAL 暂停';
-  if (baselineDigest !== null && pv.data.evidence_digest !== baselineDigest) return '预览已变化：请重新审阅后确认';
-  return null;
+  if (pv.data.evidence_digest !== shown.data.evidence_digest) return '预览已变化：请点“重新审阅”后再确认';
+  for (const k of ['web_instance', 'cache_epoch', 'boot_seq']) {
+    if (pv.meta[k] !== shown.meta[k] || snap.instance?.[k] !== shown.meta[k]) return '平台或控制台实例已变化：等待重取';
+  }
+  return previewExpired(shown.data, snap.webNowUs);
 }
+
+const sameInstance = (a, b) => ['web_instance', 'cache_epoch', 'boot_seq'].every((k) => a?.[k] === b?.[k]);
 
 function ResumeDialog({ pause, ri, onClose }) {
   const snap = useSnapshot();
   const conn = useConn();
   const key = viewKey('resume_preview', { pause_id: pause.pause_id, pause_ver: pause.pause_ver });
   const pv = useView(key);
-  const [baseline, setBaseline] = useState(null);
+  const [shown, setShown] = useState(null);
   const [note, setNote] = useState(null);
   useEffect(() => {
-    if (baseline === null && pv.state === 'LIVE') setBaseline(pv.data.evidence_digest);
-  }, [pv.state, pv.data?.evidence_digest]);
-  const block = resumeBlock({ snap, pv, baselineDigest: baseline }) ?? writeBlock(snap, ri);
+    if (pv.state !== 'LIVE') return;
+    if (shown === null) setShown({ meta: pv.meta, data: pv.data });
+    // Re-read after a new epoch/instance with the same digest: the dialog becomes confirmable again (§3.4).
+    else if (pv.data.evidence_digest === shown.data.evidence_digest && !sameInstance(pv.meta, shown.meta)) {
+      setShown({ meta: pv.meta, data: shown.data });
+    }
+  }, [pv.state, pv.data?.evidence_digest, pv.meta?.web_instance, pv.meta?.cache_epoch, pv.meta?.boot_seq]);
+  const block = resumeBlock({ snap, pv, shown }) ?? writeBlock(snap, ri, { caps: ['scoped_writes', 'resume_preview'] });
   const confirm = async (reason) => {
     conn.store.bumpFence([key]);
+    const ctx = pageCtx(snap, ri);
     const chk = await postJson('/api/actions/resume-preview', {
-      pause_id: pause.pause_id, pause_ver: pause.pause_ver, expect_digest: baseline,
+      pause_id: pause.pause_id, pause_ver: pause.pause_ver, expect_digest: shown.data.evidence_digest,
     });
-    if (chk.status !== 200 || !chk.body?.digest_ok || !chk.body?.match || !chk.body.view.complete || chk.body.meta?.stale) {
-      setNote('预览已变化 / 取证失败：未发送解除请求，请重新审阅。');
-      setBaseline(null);
+    const now = conn.snapshot();
+    const why = confirmCheck({ status: chk.status, body: chk.body, shown, pause, webNowUs: now.webNowUs, instance: now.instance, ctx });
+    if (why !== null) {
+      setNote(`预览已变化 / 取证失败：${why}。未发送解除请求。`);
       conn.refetch(key);
       return;
     }
-    await submitWrite(snap, pageCtx(snap, ri), 'resume-manual', chk.body.view.pause.scope_key,
+    await submitWrite(snap, ctx, 'resume-manual', pause.scope_key,
       { pause_id: pause.pause_id, pause_ver: pause.pause_ver, reason }, `解除 MANUAL 暂停 ${pause.pause_id}`);
     onClose();
   };
-  const d = pv.data;
+  const reReview = () => { setNote(null); setShown(pv.state === 'LIVE' ? { meta: pv.meta, data: pv.data } : null); };
+  const d = shown?.data ?? pv.data;
   const lastGate = d?.last_gate === true;
-  return html`<${ConfirmDialog} title=${`解除 MANUAL 暂停 ${pause.pause_id}（${pause.scope_key} · ver ${pause.pause_ver}）`} openDoor=${true}
+  const changed = shown !== null && pv.state === 'LIVE' && pv.data.evidence_digest !== shown.data.evidence_digest;
+  return html`<${ConfirmDialog} key=${shown?.data.evidence_digest ?? 'loading'}
+      title=${`解除 MANUAL 暂停 ${pause.pause_id}（${pause.scope_key} · ver ${pause.pause_ver}）`} openDoor=${true}
       blockedWhy=${block} onClose=${onClose} onConfirm=${confirm} confirmText="确认解除"
       ack=${lastGate ? '我已了解：这是该范围最后一道门，解除后下列路径可立即下单 / 接受新目标' : '我已了解解除后可能恢复下单'}>
     ${pv.state === 'NOT_LOADED' ? html`<p>正在读取影响预览…</p>` : null}
@@ -67,6 +83,7 @@ function ResumeDialog({ pause, ri, onClose }) {
       ]} />
       <p><small>在上述已观测范围内仍有以下门：其他生效暂停 ${d.other_pauses.length} 条。evidence_digest <code>${d.evidence_digest.slice(0, 16)}…</code></small></p>` : null}
     ${note ? html`<p class="qp-why" role="alert">${note}</p>` : null}
+    ${changed ? html`<p><button type="button" class="secondary" onClick=${reReview}>重新审阅（显示最新预览）</button></p>` : null}
   </${ConfirmDialog}>`;
 }
 

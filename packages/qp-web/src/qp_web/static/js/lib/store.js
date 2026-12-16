@@ -70,9 +70,11 @@ export class ViewStore {
     const epochChanged =
       prev === null || prev.web_instance !== hello.web_instance || prev.cache_epoch !== hello.cache_epoch;
     if (epochChanged) {
+      // ver is only ordered within one (web_instance, cache_epoch): a restarted qp-web starts again at 1.
       for (const s of this.slots.values()) {
         s.stale = true;
         s.etag = null;
+        s.ver = null;
       }
     }
     this.bumpFence();
@@ -151,7 +153,7 @@ export class ViewStore {
   markFailed(key) {
     const s = this.slot(key);
     s.stale = true;
-    s.status = s.ver === null ? 'error' : 'ready';
+    s.status = s.meta === null ? 'error' : 'ready';
     this.emit();
   }
 
@@ -174,7 +176,7 @@ export class ViewStore {
    */
   view(key, globalLive = true) {
     const s = this.slots.get(key);
-    if (s === undefined || s.ver === null) {
+    if (s === undefined || s.meta === null) {
       return { state: s?.status === 'error' ? 'ERROR' : 'NOT_LOADED', data: undefined, meta: null };
     }
     return { state: s.stale || !globalLive ? 'STALE' : 'LIVE', data: s.data, meta: s.meta };

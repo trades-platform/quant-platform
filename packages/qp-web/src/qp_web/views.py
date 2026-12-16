@@ -172,6 +172,10 @@ def _coerce(field: Any, text: str) -> Any:
     return text
 
 
+# audit_tail scopes longer than this need the long_scope capability.
+SHORT_SCOPE_MAX: Final = 64
+
+
 @dataclass(frozen=True, slots=True)
 class ParsedKey:
     spec: ViewSpec
@@ -185,6 +189,16 @@ class ParsedKey:
     @property
     def subscribable(self) -> bool:
         return self.spec.subscribable and not self.is_cursor_page
+
+    @property
+    def required_capability(self) -> str | None:
+        """Capability the L2 must have negotiated before this read may be forwarded."""
+        if self.spec.name == "resume_preview":
+            return "resume_preview"
+        scope = getattr(self.params, "scope", None)
+        if self.spec.name == "audit_tail" and isinstance(scope, str) and len(scope) > SHORT_SCOPE_MAX:
+            return "long_scope"
+        return None
 
 
 def parse_view_key(name: str, raw_query: str) -> ParsedKey:

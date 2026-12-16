@@ -52,6 +52,15 @@ def web_error(status: int, code: str, **extra: Any) -> Response:
     return jresp({"origin": "web", "forwarded": False, "code": code, **extra}, status, headers)
 
 
+def view_error(exc: ViewError) -> Response:
+    extra: dict[str, Any] = {}
+    if exc.retry_after is not None:
+        extra["retry_after"] = exc.retry_after
+    if exc.capability is not None:
+        extra.update(capability=exc.capability, advice="CLI")
+    return web_error(exc.status, exc.code, **extra)
+
+
 async def read_json_body(request: Request, limit: int = 1 << 20) -> Any:
     body = await request.body()
     if len(body) > limit:
@@ -171,8 +180,7 @@ class Api:
             else:
                 entry = await self.rt.cache.read_through(parsed)
         except ViewError as exc:
-            extra = {} if exc.retry_after is None else {"retry_after": exc.retry_after}
-            return web_error(exc.status, exc.code, **extra)
+            return view_error(exc)
         cache = self.rt.cache
         meta = cache.meta(entry)
         etag = cache.etag(entry)
@@ -284,7 +292,10 @@ class Api:
         resp = answer.resp
         if resp.status != "OK" or isinstance(resp.result, msgspec.UnsetType):
             raise WriteRejected(409, resp.code.value if resp.code else "E_INTERNAL", origin="l2")
-        return msgspec.msgpack.decode(resp.result, type=ACTIONS[action].result_type)
+        try:
+            return msgspec.msgpack.decode(resp.result, type=ACTIONS[action].result_type)
+        except (msgspec.DecodeError, msgspec.ValidationError) as exc:
+            raise WriteRejected(502, "E_L2_BAD_RESULT", origin="l2") from exc
 
     async def receipt(self, request: Request) -> Response:
         key = request.path_params["request_key"]
@@ -341,12 +352,10 @@ class Api:
         except (IntCodecError, msgspec.ValidationError):
             return web_error(400, "E_INVALID_PARAMS", field="params")
         key = parse_full_key(f"resume_preview?pause_id={_q(params.pause_id)}&pause_ver={params.pause_ver}")
-        if "resume_preview" not in self.rt.link.capabilities:
-            return web_error(503, "E_CAPABILITY", capability="resume_preview", advice="CLI")
         try:
             entry, view = await self.rt.cache.fresh_read(key)
         except ViewError as exc:
-            return web_error(exc.status, exc.code)
+            return view_error(exc)
         assert isinstance(view, ResumePreviewView)  # noqa: S101 - decoded with the registered result type
         digest_ok = resume_preview_digest(view) == view.evidence_digest
         expect = body.get("expect_digest")
