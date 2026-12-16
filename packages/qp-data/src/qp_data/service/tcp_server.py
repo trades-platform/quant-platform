@@ -1,0 +1,580 @@
+"""Loopback 127.0.0.1 TCP server exposing DataFeed (pull) and WindowFeed (push) (doc/05 §2.2-§2.3)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from qp_contracts.ids import RunId, Symbol, TradingDay
+from qp_contracts.model.ctl_views import DataSubscribersPage, DataSubscriberView
+from qp_contracts.model.market import BarBatch, DataStatusEvent, Quote, TickBatch
+from qp_contracts.model.trigger import (
+    FeedStatus,
+    PeriodSlice,
+    TriggerId,
+    TriggerPeriod,
+    WindowClose,
+    WindowSubscribeAck,
+)
+from qp_contracts.ports.datafeed import Clock
+from qp_contracts.rules import (
+    CN_A_SESSION_TEMPLATE_VER,
+    TRIGGER_PERIOD_MINUTES,
+    bar_windows,
+    cn_a_sessions,
+)
+from qp_contracts.wire.errors import WireError
+from qp_contracts.wire.frame import MAX_FRAME_BYTES
+from qp_data.client.calendar import exchange_trading_day
+from qp_data.client.errors import MixedSourceError
+from qp_data.client.protocol import (
+    DataFrameDecoder,
+    bar_batch_to_dict,
+    calendar_to_dict,
+    decode_data_body,
+    encode_data_frame,
+    feed_status_to_dict,
+    history_req_from_dict,
+    tick_batch_to_dict,
+    window_ack_to_dict,
+    window_close_to_dict,
+)
+from qp_data.service.aggregator import SealedWindow
+from qp_data.service.router import SourceRouter
+from qp_data.service.stdio_health import paginate_subscribers
+from qp_data.sources.base import DataSourceError
+
+
+@dataclass
+class _WindowSubState:
+    subscription_id: str
+    group_id: TriggerId
+    symbols: tuple[Symbol, ...]
+    periods: tuple[TriggerPeriod, ...]
+    effective_from_us: int
+    ack: WindowSubscribeAck
+
+
+@dataclass
+class _ClientConn:
+    client_id: str
+    writer: asyncio.StreamWriter
+    max_queue: int
+    subs: dict[str, _WindowSubState] = field(default_factory=dict)
+    outbound: deque[bytes] = field(default_factory=deque)
+    sent_seqs: set[int] = field(default_factory=set)
+    delivered_upto: int = 0
+    dropped_cnt: int = 0
+    last_delivered_us: int | None = None
+    closed: bool = False
+
+    def mark_sent(self, seq: int) -> int:
+        self.sent_seqs.add(seq)
+        while self.delivered_upto + 1 in self.sent_seqs:
+            self.delivered_upto += 1
+        return self.delivered_upto
+
+    async def send_frame(self, raw: bytes, *, now_us: int) -> bool:
+        if self.closed:
+            return False
+        if len(self.outbound) >= self.max_queue:
+            self.dropped_cnt += 1
+            return False
+        self.outbound.append(raw)
+        try:
+            while self.outbound:
+                chunk = self.outbound.popleft()
+                self.writer.write(chunk)
+            await self.writer.drain()
+            self.last_delivered_us = now_us
+            return True
+        except OSError:
+            self.closed = True
+            return False
+
+
+class DataFeedServer:
+    """Loopback 127.0.0.1 TCP server backing qp-data's DataFeed and WindowFeed endpoints."""
+
+    def __init__(
+        self,
+        *,
+        router: SourceRouter,
+        clock: Clock,
+        feed_instance: str,
+        run_id: RunId = "1:1",
+        max_frame_bytes: int = MAX_FRAME_BYTES,
+        max_client_queue: int = 512,
+    ) -> None:
+        self._router = router
+        self._clock = clock
+        self._feed_instance = feed_instance
+        self._run_id = run_id
+        self._max_frame_bytes = max_frame_bytes
+        self._max_client_queue = max_client_queue
+
+        self._server: asyncio.Server | None = None
+        self._addr: str | None = None
+        self._clients: list[_ClientConn] = []
+        self._next_sub_n: int = 0
+        self._seq: int = 0
+        self._published_seqs: set[int] = set()
+        self._global_delivered_upto: int = 0
+
+        self._router.add_status_listener(self._on_status_event)
+
+    @property
+    def feed_instance(self) -> str:
+        return self._feed_instance
+
+    @property
+    def run_id(self) -> RunId:
+        return self._run_id
+
+    @property
+    def feed_addr(self) -> str | None:
+        return self._addr
+
+    @property
+    def current_seq(self) -> int:
+        return self._seq
+
+    async def start(self, *, host: str = "127.0.0.1", port: int = 0) -> str:
+        """Bind loopback TCP server strictly on 127.0.0.1 (refuses any non-loopback address)."""
+        if host != "127.0.0.1":
+            raise ValueError(f"DataFeedServer must bind strictly to 127.0.0.1, got {host!r}")
+        self._server = await asyncio.start_server(self._handle_client, host=host, port=port)
+        socks = self._server.sockets
+        if not socks:
+            raise RuntimeError("DataFeedServer failed to bind socket")
+        bound_host, bound_port = socks[0].getsockname()[:2]
+        self._addr = f"{bound_host}:{bound_port}"
+        return self._addr
+
+    async def stop(self) -> None:
+        for client in list(self._clients):
+            client.closed = True
+            client.writer.close()
+            try:
+                await client.writer.wait_closed()
+            except OSError:
+                pass
+        self._clients.clear()
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+
+    def subscribers_snapshot(self) -> tuple[DataSubscriberView, ...]:
+        out: list[DataSubscriberView] = []
+        for client in self._clients:
+            if client.closed:
+                continue
+            out.append(
+                DataSubscriberView(
+                    strategy_id=client.client_id,
+                    queue_depth=len(client.outbound),
+                    dropped_cnt=client.dropped_cnt,
+                    last_delivered_us=client.last_delivered_us,
+                )
+            )
+        return tuple(out)
+
+    def data_subscribers(self, *, after: str | None = None, limit: int = 100) -> DataSubscribersPage:
+        return paginate_subscribers(self.subscribers_snapshot(), after=after, limit=limit)
+
+    # ------------------------------------------------------------------ Sealing & Push
+
+    async def ingest_quote(self, quote: Quote) -> list[DataStatusEvent]:
+        return await self._router.ingest_quote(quote)
+
+    async def seal_due_deadline(self, now_us: int | None = None) -> list[SealedWindow]:
+        """Seal all windows whose deadline `end_us + allowed_lateness_us <= now_us` has passed and push batches."""
+        now = self._clock.now_us() if now_us is None else now_us
+        sealed = self._router.aggregator.check_deadline_seals(now)
+        await self._publish_sealed_windows(sealed)
+        return sealed
+
+    async def advance_watermark(
+        self,
+        source_id: str,
+        src_gen: int,
+        watermark_us: int,
+        *,
+        covers_inclusive: bool = False,
+        now_us: int | None = None,
+    ) -> list[SealedWindow]:
+        """Seal all windows proven complete by upstream watermark and push batches."""
+        now = self._clock.now_us() if now_us is None else now_us
+        sealed = self._router.aggregator.check_watermark_seals(
+            source_id,
+            src_gen,
+            watermark_us,
+            covers_inclusive=covers_inclusive,
+            now_us=now,
+        )
+        await self._publish_sealed_windows(sealed)
+        return sealed
+
+    async def send_heartbeats(self) -> None:
+        now = self._clock.now_us()
+        for client in list(self._clients):
+            if client.closed:
+                continue
+            frame = encode_data_frame(
+                "heartbeat",
+                {
+                    "feed_instance": self._feed_instance,
+                    "delivered_upto": client.delivered_upto,
+                    "server_us": now,
+                },
+                ts_us=now,
+                max_frame_bytes=self._max_frame_bytes,
+            )
+            await client.send_frame(frame, now_us=now)
+
+    async def _publish_sealed_windows(self, sealed_list: Sequence[SealedWindow]) -> None:
+        if not sealed_list:
+            return
+        # Group sealed periods sharing the same (day, end_us) boundary so multi-period WindowClose merges them.
+        by_boundary: dict[tuple[TradingDay, int], list[SealedWindow]] = {}
+        for sw in sealed_list:
+            by_boundary.setdefault((sw.day, sw.end_us), []).append(sw)
+
+        for (day, end_us), windows in sorted(by_boundary.items()):
+            windows.sort(key=lambda w: TRIGGER_PERIOD_MINUTES[w.period])
+            by_period = {w.period: w for w in windows}
+            released_us = max(w.released_us for w in windows)
+            self._seq += 1
+            seq = self._seq
+            for sw in windows:
+                self._router.publish_sealed(sw, publish_seq=seq)
+            self._published_seqs.add(seq)
+            while self._global_delivered_upto + 1 in self._published_seqs:
+                self._global_delivered_upto += 1
+
+            now = self._clock.now_us()
+            for client in list(self._clients):
+                if client.closed:
+                    continue
+                due_subs = [
+                    sub
+                    for sub in sorted(client.subs.values(), key=lambda s: s.group_id)
+                    if end_us > sub.effective_from_us and any(p in by_period for p in sub.periods)
+                ]
+                if not due_subs:
+                    # Boundary not subscribed by this client still advances its contiguous watermark.
+                    client.mark_sent(seq)
+                    continue
+                upto = client.mark_sent(seq)
+                for sub in due_subs:
+                    slices: list[PeriodSlice] = []
+                    for period in sub.periods:
+                        sw_opt = by_period.get(period)
+                        if sw_opt is not None:
+                            slices.append(
+                                self._router.aggregator.build_slice(
+                                    sw_opt,
+                                    symbols=sub.symbols,
+                                    effective_from_us=sub.effective_from_us,
+                                )
+                            )
+                    wc = WindowClose(
+                        subscription_id=sub.subscription_id,
+                        feed_instance=self._feed_instance,
+                        feed_seq=seq,
+                        delivered_upto=upto,
+                        group_id=sub.group_id,
+                        trading_day=day,
+                        end_us=end_us,
+                        released_us=released_us,
+                        slices=tuple(slices),
+                        complete=all(s.complete for s in slices),
+                    )
+                    frame = encode_data_frame(
+                        "window_close",
+                        window_close_to_dict(wc),
+                        ts_us=now,
+                        max_frame_bytes=self._max_frame_bytes,
+                    )
+                    await client.send_frame(frame, now_us=now)
+
+    async def _on_status_event(self, ev: DataStatusEvent) -> None:
+        now = self._clock.now_us()
+        day = exchange_trading_day(ev.ts_us)
+        is_td = self._router.calendar.is_trading_day(day)
+        for client in list(self._clients):
+            if client.closed:
+                continue
+            for sub in list(client.subs.values()):
+                if ev.symbols and not any(s in sub.symbols for s in ev.symbols):
+                    continue
+                aff_start: int | None = None
+                aff_end: int | None = None
+                if is_td:
+                    hits = [(s, e) for p in sub.periods for s, e in bar_windows(day, p) if s <= ev.ts_us < e]
+                    if hits:
+                        aff_start = min(s for s, _ in hits)
+                        aff_end = max(e for _, e in hits)
+                fs = FeedStatus(
+                    subscription_id=sub.subscription_id,
+                    feed_instance=self._feed_instance,
+                    event=ev,
+                    affected_periods=sub.periods,
+                    affected_start_us=aff_start,
+                    affected_end_us=aff_end,
+                )
+                frame = encode_data_frame(
+                    "feed_status",
+                    feed_status_to_dict(fs),
+                    ts_us=now,
+                    max_frame_bytes=self._max_frame_bytes,
+                )
+                await client.send_frame(frame, now_us=now)
+
+    # ------------------------------------------------------------------ Client Connection Handling
+
+    async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        decoder = DataFrameDecoder(max_frame_bytes=self._max_frame_bytes)
+        client: _ClientConn | None = None
+        try:
+            hello_env = await self._read_handshake(reader, decoder)
+            if hello_env is None or hello_env.t != "hello":
+                return
+            expected_inst = hello_env.p.get("expected_instance")
+            now = self._clock.now_us()
+            if expected_inst is not None and expected_inst != self._feed_instance:
+                rej = encode_data_frame(
+                    "reject",
+                    {"code": "E_INSTANCE_MISMATCH", "reason": f"instance {self._feed_instance!r} != {expected_inst!r}"},
+                    ts_us=now,
+                    max_frame_bytes=self._max_frame_bytes,
+                )
+                writer.write(rej)
+                await writer.drain()
+                return
+            client_id = str(hello_env.p.get("client_id", "unknown"))
+            client = _ClientConn(client_id=client_id, writer=writer, max_queue=self._max_client_queue)
+            client.delivered_upto = self._global_delivered_upto
+            for s in range(1, self._global_delivered_upto + 1):
+                client.sent_seqs.add(s)
+            self._clients.append(client)
+
+            welcome = encode_data_frame(
+                "welcome",
+                {
+                    "feed_instance": self._feed_instance,
+                    "base_feed_seq": client.delivered_upto,
+                    "delivered_upto": client.delivered_upto,
+                    "session_template_ver": CN_A_SESSION_TEMPLATE_VER,
+                    "server_us": now,
+                    "active_source": self._router.active_signal_source_id,
+                },
+                ts_us=now,
+                max_frame_bytes=self._max_frame_bytes,
+            )
+            await client.send_frame(welcome, now_us=now)
+
+            while not client.closed:
+                chunk = await reader.read(65536)
+                if not chunk:
+                    break
+                for body in decoder.feed(chunk):
+                    env = decode_data_body(body)
+                    await self._handle_request(client, env.t, env.p)
+        except (OSError, WireError, asyncio.CancelledError):
+            pass
+        finally:
+            if client is not None:
+                client.closed = True
+                if client in self._clients:
+                    self._clients.remove(client)
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
+
+    async def _read_handshake(self, reader: asyncio.StreamReader, decoder: DataFrameDecoder) -> Any:
+        while True:
+            chunk = await reader.read(65536)
+            if not chunk:
+                return None
+            frames = decoder.feed(chunk)
+            if frames:
+                return decode_data_body(frames[0])
+
+    async def _send_resp(self, client: _ClientConn, msg_type: str, payload: dict[str, Any]) -> None:
+        now = self._clock.now_us()
+        frame = encode_data_frame(msg_type, payload, ts_us=now, max_frame_bytes=self._max_frame_bytes)
+        await client.send_frame(frame, now_us=now)
+
+    async def _handle_request(self, client: _ClientConn, msg_type: str, p: dict[str, Any]) -> None:
+        req_id = int(p.get("req_id", 0))
+        resp_type = msg_type[:-4] + "_resp" if msg_type.endswith("_req") else "err_resp"
+        try:
+            if msg_type == "bars_req":
+                batch = self._handle_bars_req(client, p)
+                await self._send_resp(
+                    client,
+                    resp_type,
+                    {"req_id": req_id, "status": "OK", "batch": bar_batch_to_dict(batch)},
+                )
+            elif msg_type == "history_req":
+                res = await self._handle_history_req(client, p)
+                if isinstance(res, BarBatch):
+                    await self._send_resp(
+                        client,
+                        resp_type,
+                        {"req_id": req_id, "status": "OK", "bar_batch": bar_batch_to_dict(res), "tick_batch": None},
+                    )
+                else:
+                    await self._send_resp(
+                        client,
+                        resp_type,
+                        {"req_id": req_id, "status": "OK", "bar_batch": None, "tick_batch": tick_batch_to_dict(res)},
+                    )
+            elif msg_type == "calendar_req":
+                await self._send_resp(
+                    client,
+                    resp_type,
+                    {"req_id": req_id, "status": "OK", "calendar": calendar_to_dict(self._router.calendar)},
+                )
+            elif msg_type == "sessions_req":
+                day = str(p["day"])
+                sess = cn_a_sessions(day) if self._router.calendar.is_trading_day(day) else ()
+                await self._send_resp(
+                    client,
+                    resp_type,
+                    {"req_id": req_id, "status": "OK", "sessions": [[s, e] for s, e in sess]},
+                )
+            elif msg_type == "sub_windows_req":
+                ack = self._handle_sub_windows(client, p)
+                await self._send_resp(
+                    client,
+                    resp_type,
+                    {"req_id": req_id, "status": "OK", "ack": window_ack_to_dict(ack)},
+                )
+            elif msg_type == "unsub_windows_req":
+                sub_id = str(p["subscription_id"])
+                client.subs.pop(sub_id, None)
+                await self._send_resp(client, resp_type, {"req_id": req_id, "status": "OK"})
+            else:
+                await self._send_resp(
+                    client,
+                    resp_type,
+                    {"req_id": req_id, "status": "ERR", "code": "E_UNKNOWN_MSG", "detail": f"unknown {msg_type!r}"},
+                )
+        except MixedSourceError as exc:
+            await self._send_resp(
+                client,
+                resp_type,
+                {"req_id": req_id, "status": "ERR", "code": exc.code, "detail": str(exc)},
+            )
+        except DataSourceError as exc:
+            await self._send_resp(
+                client,
+                resp_type,
+                {"req_id": req_id, "status": "ERR", "code": exc.code, "detail": str(exc)},
+            )
+        except _ServerReqError as exc:
+            await self._send_resp(
+                client,
+                resp_type,
+                {"req_id": req_id, "status": "ERR", "code": exc.code, "detail": exc.detail},
+            )
+        except (KeyError, ValueError, TypeError) as exc:
+            await self._send_resp(
+                client,
+                resp_type,
+                {"req_id": req_id, "status": "ERR", "code": "E_BAD_REQUEST", "detail": str(exc)},
+            )
+
+    def _check_snapshot(self, client: _ClientConn, p: dict[str, Any]) -> int | None:
+        inst = str(p["feed_instance"])
+        if inst != self._feed_instance:
+            raise _ServerReqError("E_INSTANCE_MISMATCH", f"requested {inst!r} != active {self._feed_instance!r}")
+        vis = p.get("visible_seq")
+        if vis is None:
+            return None
+        if isinstance(vis, bool) or not isinstance(vis, int) or vis < 0:
+            raise _ServerReqError("E_BAD_REQUEST", f"invalid visible_seq {vis!r}")
+        if vis > client.delivered_upto:
+            raise _ServerReqError("E_SNAPSHOT_AHEAD", f"visible_seq {vis} > delivered_upto {client.delivered_upto}")
+        return vis
+
+    def _handle_bars_req(self, client: _ClientConn, p: dict[str, Any]) -> BarBatch:
+        vis = self._check_snapshot(client, p)
+        return self._router.cache.bars(
+            symbol=str(p["symbol"]),
+            period=str(p["period"]),
+            count=int(p["count"]),
+            max_seq=vis,
+            require_single_source=bool(p.get("require_single_source", False)),
+        )
+
+    async def _handle_history_req(self, client: _ClientConn, p: dict[str, Any]) -> BarBatch | TickBatch:
+        vis = self._check_snapshot(client, p)
+        req = history_req_from_dict(p["request"])
+        req_single = bool(p.get("require_single_source", False))
+        # Enforce frozen callback snapshot: never leak post-start bars with publish_seq > visible_seq
+        if req.period != "tick" and len(req.symbols) == 1:
+            cached = self._router.cache.history(req, max_seq=vis, require_single_source=req_single)
+            if cached.sources or (
+                vis is not None
+                and req.period in TRIGGER_PERIOD_MINUTES
+                and req.start_us >= self._router.aggregator.started_us
+            ):
+                return cached
+        return await self._router.history(req, require_single_source=req_single)
+
+    def _handle_sub_windows(self, client: _ClientConn, p: dict[str, Any]) -> WindowSubscribeAck:
+        group_id = str(p["group_id"])
+        raw_syms = p["symbols"]
+        raw_periods = p["periods"]
+        if not isinstance(raw_syms, list) or not raw_syms or len(set(raw_syms)) != len(raw_syms):
+            raise _ServerReqError("E_BAD_REQUEST", "symbols must be non-empty and unique")
+        if not isinstance(raw_periods, list) or not raw_periods or len(set(raw_periods)) != len(raw_periods):
+            raise _ServerReqError("E_BAD_REQUEST", "periods must be non-empty and unique")
+        periods: list[TriggerPeriod] = []
+        for per in raw_periods:
+            if per == "5m":
+                periods.append("5m")
+            elif per == "60m":
+                periods.append("60m")
+            else:
+                raise _ServerReqError("E_UNSUPPORTED", f"unsupported trigger period {per!r}")
+        sorted_periods = tuple(sorted(periods, key=lambda x: TRIGGER_PERIOD_MINUTES[x]))
+        sorted_syms = tuple(sorted(str(s) for s in raw_syms))
+        self._next_sub_n += 1
+        sub_id = f"sub-{self._next_sub_n}"
+        now = self._clock.now_us()
+        ack = WindowSubscribeAck(
+            subscription_id=sub_id,
+            feed_instance=self._feed_instance,
+            base_feed_seq=client.delivered_upto,
+            symbols=sorted_syms,
+            periods=sorted_periods,
+            session_template_ver=CN_A_SESSION_TEMPLATE_VER,
+            effective_from_us=now,
+        )
+        client.subs[sub_id] = _WindowSubState(
+            subscription_id=sub_id,
+            group_id=group_id,
+            symbols=sorted_syms,
+            periods=sorted_periods,
+            effective_from_us=now,
+            ack=ack,
+        )
+        self._router.aggregator.track_day(exchange_trading_day(now))
+        return ack
+
+
+class _ServerReqError(Exception):
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
