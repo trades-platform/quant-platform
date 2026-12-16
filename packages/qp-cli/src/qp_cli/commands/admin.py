@@ -12,6 +12,10 @@ safe: the server returns the first result for the same key and digest.
 from __future__ import annotations
 
 import argparse
+import csv
+import hashlib
+import io
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,21 +59,67 @@ class AdminRequest:
     scope_key: str
 
 
+def compact_json(text: str) -> str:
+    """Valid JSON -> single line: drop insignificant whitespace outside strings, keep every token verbatim.
+
+    Raw control characters can only appear outside strings as JSON whitespace (inside strings they are invalid
+    JSON), so the result has none; DEL (allowed raw by JSON, refused by the wire prescan) is escaped.
+    """
+    json.loads(text)
+    out: list[str] = []
+    in_str = escaped = False
+    for ch in text:
+        if in_str:
+            out.append("\\u007f" if ch == "\x7f" else ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+            out.append(ch)
+        elif ch not in " \t\r\n":
+            out.append(ch)
+    return "".join(out)
+
+
+def csv_evidence_json(text: str, source_sha256: str) -> str:
+    """Multi-line CSV -> one-line JSON `{"format":"csv","rows":[...],"source_sha256":...}` (lossless rows)."""
+    rows = list(csv.reader(io.StringIO(text, newline="")))
+    body = json.dumps(
+        {"format": "csv", "rows": rows, "source_sha256": source_sha256},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return body.replace("\x7f", "\\u007f")
+
+
 def load_evidence(path: Path, *, captured_us: int | None = None) -> EvidenceBlob:
+    """Broker-terminal export -> EvidenceBlob whose content is one control-character-free line.
+
+    qp-ctl/1 strings may not carry control characters, so a `.json` export is compacted to one line and a
+    `.csv` export is carried as JSON rows (media type application/json) plus the original file's SHA-256.
+    """
     suffix = path.suffix.lower()
-    media = {".csv": "text/csv", ".json": "application/json"}.get(suffix)
-    if media is None:
+    if suffix not in (".csv", ".json"):
         raise AdminUsageError("evidence must be a .csv or .json export from the broker terminal")
     raw = path.read_bytes()
     if len(raw) > MAX_EVIDENCE_BYTES:
         raise AdminUsageError(f"evidence file exceeds {MAX_EVIDENCE_BYTES} bytes")
     try:
-        content = raw.decode("utf-8-sig")
+        text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise AdminUsageError("evidence file must be UTF-8") from None
+    try:
+        content = compact_json(text) if suffix == ".json" else csv_evidence_json(text, hashlib.sha256(raw).hexdigest())
+    except (ValueError, csv.Error) as exc:
+        raise AdminUsageError(f"evidence file is not valid {suffix[1:].upper()}: {exc}") from None
     ref = _SHORT_SAFE.sub("_", path.name)[:64].strip("_") or "evidence"
     when = captured_us if captured_us is not None else int(path.stat().st_mtime * 1_000_000)
-    return EvidenceBlob(media_type=media, content=content, captured_us=when, source_ref=ref)  # type: ignore[arg-type]
+    return EvidenceBlob(media_type="application/json", content=content, captured_us=when, source_ref=ref)
 
 
 def account_scope(account: str) -> str:

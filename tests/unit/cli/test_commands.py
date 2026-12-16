@@ -48,7 +48,8 @@ def test_barrier_close_is_account_only_and_unfreeze_symbol_only(evidence: Path) 
     with pytest.raises(AdminUsageError, match="SYMBOL-scope only"):
         build_request(_barrier_args("unfreeze", evidence, symbol=None))
     ev = bc.params.evidence  # type: ignore[attr-defined]
-    assert (ev.media_type, ev.captured_us, ev.source_ref) == ("text/csv", 5, "terminal_export.csv")
+    assert (ev.media_type, ev.captured_us, ev.source_ref) == ("application/json", 5, "terminal_export.csv")
+    assert json.loads(ev.content)["rows"] == [["symbol", "qty"], ["600519.SH", "0"]]
 
 
 def _view(level: str, account: str = "a1", symbol: str | None = None) -> BarriersView:

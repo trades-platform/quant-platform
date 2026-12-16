@@ -13,6 +13,31 @@ from pathlib import Path
 from typing import Any
 
 
+def _descendants(parser: argparse.ArgumentParser) -> list[argparse.ArgumentParser]:
+    out: list[argparse.ArgumentParser] = []
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for child in action.choices.values():
+                out.append(child)
+                out.extend(_descendants(child))
+    return out
+
+
+def _has_option(parser: argparse.ArgumentParser, flag: str) -> bool:
+    return any(flag in a.option_strings for a in parser._actions)
+
+
+def propagate_option(parser: argparse.ArgumentParser, flag: str, **kw: Any) -> None:
+    """Accept `flag` on every nested subcommand too (`qp l2 run --config X`, `qp admin operation --request-key K`).
+
+    Leaves use `default=SUPPRESS`, so the value given at any level wins and the top-level default is kept
+    when the option is omitted (argparse would otherwise let a leaf default clobber a parent value).
+    """
+    for child in _descendants(parser):
+        if not _has_option(child, flag):
+            child.add_argument(flag, default=argparse.SUPPRESS, **kw)
+
+
 class _ConfigSub:
     """Subparser factory adding the shared `--config` option to every config-driven subcommand."""
 
@@ -23,8 +48,11 @@ class _ConfigSub:
             "--config", type=Path, default=Path("qp.toml"), help="platform config (default ./qp.toml)"
         )
 
+        self.parsers: list[argparse.ArgumentParser] = []
+
     def add_parser(self, name: str, **kw: Any) -> argparse.ArgumentParser:
         parser: argparse.ArgumentParser = self._sub.add_parser(name, parents=[self._parent], **kw)
+        self.parsers.append(parser)
         return parser
 
 
@@ -54,6 +82,12 @@ def build_parser() -> argparse.ArgumentParser:
     sset.add_argument("--name", required=True)
     sls = ss.add_parser("list", help="list entry names of one section (values are never shown)")
     sls.add_argument("--section", required=True, choices=("exec", "data"))
+
+    for top in wrapped.parsers:
+        propagate_option(top, "--config", type=Path, help="platform config (default ./qp.toml)")
+        if top.prog.endswith(" admin"):
+            propagate_option(top, "--ctl", help="qp-ctl address 127.0.0.1:<port>")
+            propagate_option(top, "--request-key", help="reuse a request key (safe idempotent retry)")
 
     strat = sub.add_parser("strat", help="strategy process helpers")
     sts = strat.add_subparsers(dest="strat_cmd", required=True)
