@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import secrets
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from qp_web.offline import (
     Observed,
     StatusFile,
     process_alive,
+    process_create_us,
     read_json,
     read_status,
     resolve_l2,
@@ -763,106 +765,254 @@ class Launcher:
 
 TERMINAL_JOB_STATES = frozenset({"SUCCEEDED", "FAILED", "CANCELLED", "ABANDONED"})
 
-# Detached children (deploy tool runs) outlive any request; keep them referenced and reap them when they finish.
-_DETACHED: list[subprocess.Popen[bytes]] = []
+# ------------------------------------------------------------------ deploy tool argv (`qp deploy ...`)
+# `deploy_command` is the operator-configured `qp deploy` prefix, e.g. ["qp", "deploy", "--config", "/srv/qp.toml"];
+# every argv below is an exact `qp deploy` subcommand (qp_cli/commands/deploy.py), never a made-up flag.
+
+DEPLOY_TOOLS: tuple[str, ...] = ("catalog", "envs", "check-params")
+BUILD_MODES: tuple[str, ...] = ("online", "offline")
+TOOL_REFUSED_EXIT = 5  # qp_cli.exitcodes.REFUSED: check-params ran and printed {"ok": false, ...}
+TOOL_FAILED_EXIT = 1  # qp_cli.exitcodes.FAILED: job-status of an unknown job / cancel that could not be requested
+JOB_TOOL_TIMEOUT_S = 10.0
+_JOB_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")  # qp_cli.deploy.jobs.JOB_ID_RE ∩ qp-web job ids
+_TOOL_ARG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+_WHEEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+!-]{0,199}\.whl")
+
+
+def build_env_argv(request: dict[str, Any], job_id: str) -> list[str]:
+    """`deploy build-env --wheel W --job-id J [--mode M]`; raises ValueError(field) on a bad request."""
+    wheel = request.get("wheel")
+    if not isinstance(wheel, str) or _WHEEL_NAME.fullmatch(wheel) is None:
+        raise ValueError("wheel")
+    if not _safe_id(job_id) or not job_id[0].isalnum():
+        raise ValueError("job_id")
+    argv = ["build-env", "--wheel", wheel, "--job-id", job_id]
+    mode = request.get("mode")
+    if mode is not None:
+        if mode not in BUILD_MODES:
+            raise ValueError("mode")
+        argv += ["--mode", mode]
+    return argv
+
+
+def tool_argv(tool: str, **params: Any) -> list[str]:
+    """Read-only tool argv: catalog -> `list`, envs -> `gc --list`, check-params -> `check-params ...`."""
+    if tool == "catalog":
+        return ["list"]
+    if tool == "envs":
+        return ["gc", "--list"]
+    if tool == "check-params":
+        env_id, entry_point, params_file = params.get("env_id"), params.get("entry_point"), params.get("params_file")
+        if not isinstance(env_id, str) or _TOOL_ARG_RE.fullmatch(env_id) is None:
+            raise ValueError("env_id")
+        if not isinstance(entry_point, str) or _TOOL_ARG_RE.fullmatch(entry_point) is None:
+            raise ValueError("entry_point")
+        if not isinstance(params_file, Path):
+            raise ValueError("params_file")
+        return ["check-params", "--env-id", env_id, "--entry-point", entry_point, "--params-file", str(params_file)]
+    raise KeyError(tool)
+
+
+def job_argv(sub: str, job_id: str) -> list[str]:
+    """`deploy job-status --job-id J` / `deploy cancel --job-id J`; raises ValueError("job_id") on a bad id."""
+    if sub not in ("job-status", "cancel"):
+        raise KeyError(sub)
+    if _JOB_ID_RE.fullmatch(job_id) is None:
+        raise ValueError("job_id")
+    return [sub, "--job-id", job_id]
+
+
+# Detached children (deploy tool runs) outlive any request; keep them referenced (by job id) and reap them when done.
+_DETACHED: dict[str, subprocess.Popen[bytes]] = {}
 
 
 def _reap_detached() -> None:
-    _DETACHED[:] = [p for p in _DETACHED if p.poll() is None]
+    for job_id, proc in list(_DETACHED.items()):
+        if proc.poll() is not None:
+            del _DETACHED[job_id]
 
 
 class JobStore:
-    """Deploy jobs live on disk (<qp_home>/jobs/<id>/state.json + log.txt); qp-web keeps no job state in memory."""
+    """Deploy jobs live on disk; qp-web keeps no job state in memory.
+
+    The tool owns `<qp_home>/jobs/<id>/state.json + log.txt` and creates that directory itself (it refuses an
+    existing one). qp-web only records its own launch in `<qp_home>/jobs/.web/<id>.json` (+ the tool's stderr in
+    `<id>.log`) so a run that fails before the tool records anything (unknown wheel, no host wheels) is still visible.
+    """
+
+    LAUNCH_DIR = ".web"
 
     def __init__(self, runtime: WebRuntime) -> None:
         self.rt = runtime
-        self._seen: dict[str, tuple[int, int]] = {}
+        self._seen: dict[str, tuple[int, ...]] = {}
 
     @property
     def root(self) -> Path | None:
         return self.rt.cfg.jobs_dir
 
-    def _state(self, job_dir: Path) -> dict[str, Any] | None:
-        st = read_json(job_dir / "state.json")
+    def _launch_path(self, root: Path, job_id: str) -> Path:
+        return root / self.LAUNCH_DIR / f"{job_id}.json"
+
+    def _launch_state(self, root: Path, job_id: str) -> dict[str, Any] | None:
+        path = self._launch_path(root, job_id)
+        rec = read_json(path)
+        if rec is None or rec.get("state") != "PENDING":
+            return rec
+        proc = _DETACHED.get(job_id)
+        if proc is not None:
+            code = proc.poll()
+            if code is None:
+                return rec
+            rec.update(state="FAILED", exit_code=code)
+        elif process_alive(rec.get("pid"), rec.get("proc_create_us")) is False:
+            rec["state"] = "ABANDONED"
+        else:
+            return rec
+        if read_json(root / job_id / "state.json") is None:
+            write_json_atomic(path, rec)
+        return rec
+
+    def _state(self, root: Path, job_id: str) -> dict[str, Any] | None:
+        st = read_json(root / job_id / "state.json")
         if st is None:
-            return None
-        st.setdefault("job_id", job_dir.name)
-        state = st.get("state")
-        if state not in TERMINAL_JOB_STATES:
-            pid, create = st.get("pid"), st.get("proc_create_us")
-            if isinstance(pid, int) and isinstance(create, int) and process_alive(pid, create) is False:
-                st["state"] = "ABANDONED"
-        st["cancel_requested"] = (job_dir / "cancel").exists()
+            st = self._launch_state(root, job_id)
+            if st is None:
+                return None
+        else:
+            st = {**(read_json(self._launch_path(root, job_id)) or {}), **st}
+            st.setdefault("created_us", st.get("started_us"))
+            state = st.get("state")
+            if state not in TERMINAL_JOB_STATES:
+                pid, create = st.get("pid"), st.get("proc_create_us")
+                if isinstance(pid, int) and isinstance(create, int) and process_alive(pid, create) is False:
+                    st["state"] = "ABANDONED"
+        st["job_id"] = job_id
+        st["cancel_requested"] = (root / job_id / "cancel").exists()
         return st
 
+    def _job_ids(self, root: Path) -> set[str]:
+        ids = {d.name for d in root.iterdir() if d.is_dir() and _safe_id(d.name)}
+        launches = root / self.LAUNCH_DIR
+        if launches.is_dir():
+            ids |= {f.stem for f in launches.glob("*.json") if _safe_id(f.stem)}
+        return ids
+
+    # Listing and change polling stay file-based: `qp deploy` has no list command (only per-job job-status).
     def list_jobs(self) -> list[dict[str, Any]]:
         root = self.root
         if root is None or not root.is_dir():
             return []
-        jobs = [s for d in sorted(root.iterdir()) if d.is_dir() and (s := self._state(d)) is not None]
+        jobs = [s for j in sorted(self._job_ids(root)) if (s := self._state(root, j)) is not None]
         jobs.sort(key=lambda s: int(s.get("created_us") or 0), reverse=True)
         return jobs[:50]
 
-    def get(self, job_id: str) -> dict[str, Any] | None:
-        root = self.root
-        if root is None or not _safe_id(job_id):
+    async def get(self, job_id: str) -> dict[str, Any] | None:
+        """One job via `qp deploy job-status`, merged with qp-web's launch record and log tail."""
+        root, cmd = self.root, self.rt.cfg.deploy_command
+        if root is None or _JOB_ID_RE.fullmatch(job_id) is None:
             return None
-        d = root / job_id
-        if not d.is_dir():
-            return None
-        st = self._state(d)
+        if cmd is None:
+            st = self._state(root, job_id)  # no tool configured: read the tool-owned files directly
+        else:
+            rc, out, err = await exec_tool(cmd, job_argv("job-status", job_id), timeout_s=JOB_TOOL_TIMEOUT_S)
+            if rc == TOOL_FAILED_EXIT:
+                st = self._launch_state(root, job_id)  # unknown to the tool: only qp-web's launch record (if any)
+            elif rc != 0:
+                raise SubError(502, "E_TOOL_FAILED", _fail_detail(rc, err))
+            else:
+                try:
+                    tool = parse_tool_output(out)
+                except ValueError as exc:
+                    raise SubError(502, "E_TOOL_OUTPUT") from exc
+                if not isinstance(tool, dict):
+                    raise SubError(502, "E_TOOL_OUTPUT")
+                st = {**(read_json(self._launch_path(root, job_id)) or {}), **tool}
+                st.setdefault("created_us", st.get("started_us"))
         if st is None:
             return None
-        log = d / "log.txt"
-        if log.is_file():
-            data = log.read_bytes()[-16384:]
-            st["log_tail"] = data.decode("utf-8", errors="replace")
+        st["job_id"] = job_id
+        st["cancel_requested"] = (root / job_id / "cancel").exists()
+        for log in (root / job_id / "log.txt", root / self.LAUNCH_DIR / f"{job_id}.log"):
+            if log.is_file() and log.stat().st_size > 0:
+                st["log_tail"] = log.read_bytes()[-16384:].decode("utf-8", errors="replace")
+                break
         return st
 
     def create(self, kind: str, request: dict[str, Any]) -> dict[str, Any]:
         root, cmd = self.root, self.rt.cfg.deploy_command
         if root is None or cmd is None:
             raise SubError(501, "E_DEPLOY_UNCONFIGURED")
+        if kind != "build-env":
+            raise SubError(400, "E_INVALID_BODY")
         job_id = f"{now_us()}-{secrets.token_hex(4)}"
-        d = root / job_id
-        d.mkdir(parents=True)
-        write_json_atomic(d / "request.json", {"kind": kind, **request})
-        state = {"job_id": job_id, "kind": kind, "state": "PENDING", "created_us": now_us()}
-        write_json_atomic(d / "state.json", state)
+        try:
+            argv = build_env_argv(request, job_id)
+        except ValueError as exc:
+            raise SubError(400, "E_INVALID_PARAMS", str(exc)) from exc
+        launches = root / self.LAUNCH_DIR
+        launches.mkdir(parents=True, exist_ok=True)
         kwargs: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "close_fds": True}
         if sys.platform == "win32":
             kwargs["creationflags"] = 0x00000008 | 0x00000200
         else:
             kwargs["start_new_session"] = True
-        with (d / "log.txt").open("ab") as log:
+        created = now_us()
+        with (launches / f"{job_id}.log").open("ab") as log:
             kwargs["stderr"] = log
-            _DETACHED.append(subprocess.Popen([*cmd, kind, "--job-dir", str(d)], **kwargs))  # noqa: S603 - fixed argv
+            proc = subprocess.Popen([*cmd, *argv], **kwargs)  # noqa: S603 - fixed argv
+        _DETACHED[job_id] = proc
+        state = {
+            "job_id": job_id,
+            "kind": kind,
+            "state": "PENDING",
+            "created_us": created,
+            "pid": proc.pid,
+            "proc_create_us": process_create_us(proc.pid),
+            "request": {k: request[k] for k in ("wheel", "mode") if k in request},
+        }
+        write_json_atomic(self._launch_path(root, job_id), state)
         _reap_detached()
         return state
 
-    def cancel(self, job_id: str) -> bool:
-        root = self.root
-        if root is None or not _safe_id(job_id) or not (root / job_id).is_dir():
+    async def cancel(self, job_id: str) -> bool:
+        """`qp deploy cancel --job-id J` (the tool drops the cancel marker); False = not cancelled."""
+        cmd = self.rt.cfg.deploy_command
+        if cmd is None:
+            raise SubError(501, "E_DEPLOY_UNCONFIGURED")
+        if self.root is None or _JOB_ID_RE.fullmatch(job_id) is None:
             return False
-        (root / job_id / "cancel").write_text(str(now_us()), encoding="ascii")
-        return True
+        rc, out, _err = await exec_tool(cmd, job_argv("cancel", job_id), timeout_s=JOB_TOOL_TIMEOUT_S)
+        if rc != 0:
+            return False
+        try:
+            res = parse_tool_output(out)
+        except ValueError:
+            return False
+        return isinstance(res, dict) and res.get("job_id") == job_id and res.get("cancel_requested") is True
 
     def poll_changes(self) -> list[dict[str, Any]]:
-        _reap_detached()
         root = self.root
+        if root is not None:
+            for job_id, proc in list(_DETACHED.items()):
+                if proc.poll() is not None:
+                    self._launch_state(root, job_id)  # persists FAILED when the tool exited before recording
+        _reap_detached()
         if root is None or not root.is_dir():
             return []
         changed: list[dict[str, Any]] = []
-        for d in root.iterdir():
-            f = d / "state.json"
-            try:
-                stt = f.stat()
-            except OSError:
-                continue
-            sig = (stt.st_mtime_ns, stt.st_size)
-            if self._seen.get(d.name) != sig:
-                self._seen[d.name] = sig
-                st = self._state(d)
+        for job_id in self._job_ids(root):
+            sig: list[int] = []
+            for f in (root / job_id / "state.json", self._launch_path(root, job_id)):
+                try:
+                    stt = f.stat()
+                except OSError:
+                    sig += [0, 0]
+                    continue
+                sig += [stt.st_mtime_ns, stt.st_size]
+            key = tuple(sig)
+            if self._seen.get(job_id) != key:
+                self._seen[job_id] = key
+                st = self._state(root, job_id)
                 if st is not None:
                     changed.append(st)
         return changed
@@ -872,23 +1022,45 @@ def _safe_id(job_id: str) -> bool:
     return 0 < len(job_id) <= 64 and all(c.isalnum() or c in "-_" for c in job_id)
 
 
-async def run_tool(cmd: tuple[str, ...], args: list[str], stdin: bytes | None = None, timeout_s: float = 30.0) -> Any:
+def parse_tool_output(out: bytes) -> Any:
+    """`qp deploy` prints exactly one JSON document per run as the last stdout line (qp_cli.output.emit)."""
+    lines = [ln for ln in out.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+    if not lines:
+        raise ValueError("no output")
+    return json.loads(lines[-1])
+
+
+async def exec_tool(cmd: tuple[str, ...], args: list[str], *, timeout_s: float) -> tuple[int, bytes, bytes]:
+    """Run `[*cmd, *args]` without blocking the event loop; (returncode, stdout, stderr)."""
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         *args,
-        stdin=asyncio.subprocess.PIPE,
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        out, _err = await asyncio.wait_for(proc.communicate(stdin), timeout_s)
+        out, err = await asyncio.wait_for(proc.communicate(), timeout_s)
     except TimeoutError as exc:
         proc.kill()
+        await proc.wait()
         raise SubError(504, "E_TOOL_TIMEOUT") from exc
-    if proc.returncode != 0:
-        raise SubError(502, "E_TOOL_FAILED", f"exit {proc.returncode}")
+    return proc.returncode if proc.returncode is not None else -1, out, err
+
+
+def _fail_detail(rc: int, err: bytes) -> str:
+    tail = err.decode("utf-8", errors="replace").strip().splitlines()[-1:] or [""]
+    return f"exit {rc}: {tail[0][:200]}".rstrip(": ")
+
+
+async def run_tool(
+    cmd: tuple[str, ...], args: list[str], *, ok_codes: tuple[int, ...] = (0,), timeout_s: float = 30.0
+) -> Any:
+    rc, out, err = await exec_tool(cmd, args, timeout_s=timeout_s)
+    if rc not in ok_codes:
+        raise SubError(502, "E_TOOL_FAILED", _fail_detail(rc, err))
     try:
-        return json.loads(out)
+        return parse_tool_output(out)
     except ValueError as exc:
         raise SubError(502, "E_TOOL_OUTPUT") from exc
 

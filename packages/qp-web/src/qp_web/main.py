@@ -33,7 +33,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--l2-command", type=_argv, default=None, help='JSON argv that starts L2, e.g. ["qp","l2","run"]'
     )
-    parser.add_argument("--deploy-command", type=_argv, default=None, help="JSON argv of the deploy tool")
+    parser.add_argument(
+        "--deploy-command",
+        type=_argv,
+        default=None,
+        help='JSON argv of the `qp deploy` prefix, e.g. ["qp","deploy","--config","qp.toml"]',
+    )
     parser.add_argument("--l0-url", default=None, help="external L0 Gateway workbench URL (plain link)")
     return parser
 
