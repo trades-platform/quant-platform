@@ -23,10 +23,10 @@ from qp_broker_sim import (
     SimMarketDataSource,
 )
 from qp_contracts.enums import AccountType, CancelState, InstrumentClass, OrderBiz, OrderState, StateSource
-from qp_contracts.model.account import OrderPage, PageReq
+from qp_contracts.model.account import OrderPage, PageReq, TradePage
 from qp_contracts.model.common import ExecDomain as ContractDomain
 from qp_contracts.model.common import StreamCoord
-from qp_contracts.model.facts import OrderFact, OwnOrderKey
+from qp_contracts.model.facts import OrderFact, OwnOrderKey, TradeFact, TradeKey
 from qp_contracts.model.market import InstrumentMeta, Quote, TradingCalendar
 from qp_contracts.model.target import (
     BookConfig,
@@ -145,12 +145,70 @@ def book_config(accounts: tuple[str, ...] = ("a1",)) -> BookConfig:
 
 
 class BrokerProxy:
-    """Wraps the sim port: `offline` hides the session, `ghost_open` injects a live own order into scans."""
+    """Wraps the sim port: `offline` hides the session, `ghost_open` injects a live own order into scans and
+    `bulk_terminal` appends that many broker-terminal own orders and trades, paged exactly like the sim
+    (`truncated=True` with a `next_offset` on every non-final page)."""
 
     def __init__(self, inner: SimBrokerPort) -> None:
         self.inner = inner
         self.offline = False
         self.ghost_open = False
+        self.bulk_terminal = 0
+        self.scan_pages = 0
+
+    def _coord(self, account_id: str) -> StreamCoord:
+        sess = self.inner.current_session(require_live=False)
+        gen = sess.session_gen if sess else "1:1"
+        return StreamCoord(
+            domain=self.inner.domain, session_gen=gen, account_id=account_id, epoch=None, segment=0, seq=0
+        )
+
+    def _bulk_orders(self, account_id: str, day: str) -> list[OrderFact]:
+        dom = self.inner.domain
+        return [
+            OrderFact(
+                coord=self._coord(account_id),
+                order_key=OwnOrderKey(domain=dom, account_id=account_id, cid=f"{day}:8:{i:06d}"),
+                owner=dom.identity,
+                version=2,
+                state=OrderState.CANCELLED,
+                state_source=StateSource.BROKER,
+                filled_qty=0,
+                filled_amount_e4=0,
+                cancel_state=CancelState.DONE,
+            )
+            for i in range(1, self.bulk_terminal + 1)
+        ]
+
+    def _bulk_trades(self, account_id: str, day: str) -> list[TradeFact]:
+        dom = self.inner.domain
+        return [
+            TradeFact(
+                coord=self._coord(account_id),
+                trade_key=TradeKey(
+                    domain=dom,
+                    account_id=account_id,
+                    trading_day=day,
+                    exchange="SH",
+                    broker_trade_id=f"T{i}",
+                    broker_order_id=f"O{i}",
+                ),
+                order_key=OwnOrderKey(domain=dom, account_id=account_id, cid=f"{day}:8:{i:06d}"),
+                owner=dom.identity,
+                symbol=SYM,
+                price_e4=100_000,
+                qty=100,
+                amount_e4=100_000 * 100,
+                trade_us=1,
+            )
+            for i in range(1, self.bulk_terminal + 1)
+        ]
+
+    @staticmethod
+    def _slice(items: list[Any], page: PageReq) -> tuple[tuple[Any, ...], int | None, bool]:
+        more = page.offset + page.limit < len(items)
+        nxt = page.offset + page.limit if more else None
+        return tuple(items[page.offset : page.offset + page.limit]), nxt, more
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.inner, name)
@@ -159,6 +217,13 @@ class BrokerProxy:
         return None if self.offline else self.inner.current_session(require_live=require_live)
 
     async def scan_orders(self, *, account_id: str, trading_day: str, page: PageReq) -> OrderPage:
+        self.scan_pages += 1
+        if self.bulk_terminal:
+            everything = await self.inner.scan_orders(
+                account_id=account_id, trading_day=trading_day, page=PageReq(offset=0, limit=1_000_000)
+            )
+            items, nxt, more = self._slice([*everything.items, *self._bulk_orders(account_id, trading_day)], page)
+            return OrderPage(items=items, next_offset=nxt, truncated=more)
         got = await self.inner.scan_orders(account_id=account_id, trading_day=trading_day, page=page)
         if not self.ghost_open or page.offset != 0:
             return got
@@ -183,6 +248,15 @@ class BrokerProxy:
             cancel_state=CancelState.NONE,
         )
         return msgspec.structs.replace(got, items=(*got.items, ghost))
+
+    async def scan_trades(self, *, account_id: str, trading_day: str, page: PageReq) -> TradePage:
+        if not self.bulk_terminal:
+            return await self.inner.scan_trades(account_id=account_id, trading_day=trading_day, page=page)
+        everything = await self.inner.scan_trades(
+            account_id=account_id, trading_day=trading_day, page=PageReq(offset=0, limit=1_000_000)
+        )
+        items, nxt, more = self._slice([*everything.items, *self._bulk_trades(account_id, trading_day)], page)
+        return TradePage(items=items, next_offset=nxt, truncated=more)
 
 
 @dataclass
