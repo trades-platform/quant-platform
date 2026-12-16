@@ -86,11 +86,43 @@ test('upd only triggers a fetch for subscribed keys with a newer ver in the curr
   assert.deepEqual(st.subscribedKeys(), ['a']);
 });
 
-test('304 keeps content and takes the stale bit', () => {
+test('304 keeps content and takes the stale bit only for same epoch + ver', () => {
   const st = new s.ViewStore();
   st.onHello(hello());
   st.accept(st.beginFetch('k'), env('3'), '"e"');
-  assert.equal(st.acceptNotModified(st.beginFetch('k'), true), s.ACCEPTED);
+  const h = (over = {}) => ({ cacheEpoch: '1', ver: '3', stale: true, ...over });
+  assert.equal(st.acceptNotModified(st.beginFetch('k'), h()), s.ACCEPTED);
   assert.equal(st.view('k').state, 'STALE');
-  assert.equal(st.acceptNotModified(st.beginFetch('never'), false), s.DROP_FENCE);
+  assert.equal(st.acceptNotModified(st.beginFetch('k'), h({ stale: false })), s.ACCEPTED);
+  assert.equal(st.view('k').state, 'LIVE');
+  assert.equal(st.acceptNotModified(st.beginFetch('k'), h({ cacheEpoch: '2' })), s.DROP_INSTANCE);
+  assert.equal(st.acceptNotModified(st.beginFetch('k'), h({ ver: '4' })), s.DROP_VER);
+  assert.equal(st.acceptNotModified(st.beginFetch('k'), h({ stale: null })), s.DROP_MALFORMED);
+  assert.equal(st.acceptNotModified(st.beginFetch('never'), h()), s.DROP_FENCE);
+});
+
+test('first GET after a fence bump is unconditional; a 304 to an older token is dropped', () => {
+  const st = new s.ViewStore();
+  st.onHello(hello());
+  st.accept(st.beginFetch('k'), env('3'), '"e"');
+  const before = st.beginFetch('k');
+  assert.equal(before.etag, '"e"');
+  st.bumpFence(['k']);
+  assert.equal(st.acceptNotModified(before, { cacheEpoch: '1', ver: '3', stale: false }), s.DROP_FENCE);
+  const after = st.beginFetch('k');
+  assert.equal(after.etag, null);
+  assert.equal(st.acceptNotModified(after, { cacheEpoch: '1', ver: '3', stale: false }), s.DROP_FENCE);
+  assert.equal(st.accept(after, env('3'), '"e2"'), s.ACCEPTED);
+  assert.equal(st.beginFetch('k').etag, '"e2"');
+});
+
+test('markFailed: never-loaded key is ERROR, loaded key keeps data but goes STALE', () => {
+  const st = new s.ViewStore();
+  st.onHello(hello());
+  st.markFailed('a');
+  assert.equal(st.view('a').state, 'ERROR');
+  st.accept(st.beginFetch('b'), env('1'), null);
+  st.markFailed('b');
+  assert.equal(st.view('b').state, 'STALE');
+  assert.equal(st.view('b').data.ver, '1');
 });

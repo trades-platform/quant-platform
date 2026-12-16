@@ -9,7 +9,10 @@ export const DROP_VER = 'dropped:ver';
 export const DROP_MALFORMED = 'dropped:malformed';
 
 function newSlot() {
-  return { data: undefined, meta: null, ver: null, stale: true, fence: 0, etag: null, subs: 0, status: 'empty' };
+  return {
+    data: undefined, meta: null, ver: null, stale: true, fence: 0, etag: null, subs: 0, status: 'empty',
+    unconditional: true,
+  };
 }
 
 export class ViewStore {
@@ -43,7 +46,11 @@ export class ViewStore {
   /** Page-local fence bump: the next GET for these keys must bypass If-None-Match. */
   bumpFence(keys = null) {
     const targets = keys === null ? [...this.slots.keys()] : keys;
-    for (const k of targets) this.slot(k).fence += 1;
+    for (const k of targets) {
+      const s = this.slot(k);
+      s.fence += 1;
+      s.unconditional = true;
+    }
   }
 
   /**
@@ -91,10 +98,10 @@ export class ViewStore {
     return s.ver === null || cmpDec(evt.ver, s.ver) > 0 || s.stale;
   }
 
-  /** Token captured when a GET is issued; `conditional` false right after a fence bump. */
+  /** Token captured when a GET is issued; the first GET after a fence bump carries no If-None-Match. */
   beginFetch(key) {
     const s = this.slot(key);
-    const token = { key, fence: s.fence, etag: s.etag };
+    const token = { key, fence: s.fence, etag: s.unconditional ? null : s.etag };
     s.status = s.status === 'ready' ? 'refreshing' : 'loading';
     return token;
   }
@@ -117,19 +124,35 @@ export class ViewStore {
     s.ver = meta.ver;
     s.stale = meta.stale;
     s.etag = etag;
+    s.unconditional = false;
     s.status = 'ready';
     this.emit();
     return ACCEPTED;
   }
 
-  /** 304: same content; the stale bit comes from the QP-Stale response header. */
-  acceptNotModified(token, stale) {
+  /**
+   * 304: only valid for a conditional request issued in the current fence, and only when the response headers name
+   * the same cache epoch and the same ver we hold. The stale bit comes from QP-Stale.
+   */
+  acceptNotModified(token, headers) {
     const s = this.slot(token.key);
-    if (token.fence < s.fence || s.ver === null) return DROP_FENCE;
-    s.stale = stale;
+    if (token.etag === null || token.fence < s.fence || s.ver === null) return DROP_FENCE;
+    const inst = this.instance;
+    if (inst === null || headers.cacheEpoch !== inst.cache_epoch) return DROP_INSTANCE;
+    if (headers.ver !== s.ver) return DROP_VER;
+    if (headers.stale !== true && headers.stale !== false) return DROP_MALFORMED;
+    s.stale = headers.stale;
     s.status = 'ready';
     this.emit();
     return ACCEPTED;
+  }
+
+  /** Mark one key failed (HTTP error / pending) without touching other keys. */
+  markFailed(key) {
+    const s = this.slot(key);
+    s.stale = true;
+    s.status = s.ver === null ? 'error' : 'ready';
+    this.emit();
   }
 
   addSub(key) {
@@ -145,10 +168,15 @@ export class ViewStore {
     return [...this.slots.entries()].filter(([, s]) => s.subs > 0).map(([k]) => k).sort();
   }
 
-  /** Render state of one view; a slot that never loaded is NOT_LOADED, never an empty value. */
-  view(key) {
+  /**
+   * Render state of one view. A slot that never loaded is NOT_LOADED (never an empty value); a loaded slot is STALE
+   * when its own stale bit is set or when the page-wide liveness projection is not live.
+   */
+  view(key, globalLive = true) {
     const s = this.slots.get(key);
-    if (s === undefined || s.ver === null) return { state: 'NOT_LOADED', data: undefined, meta: null };
-    return { state: s.stale ? 'STALE' : 'LIVE', data: s.data, meta: s.meta };
+    if (s === undefined || s.ver === null) {
+      return { state: s?.status === 'error' ? 'ERROR' : 'NOT_LOADED', data: undefined, meta: null };
+    }
+    return { state: s.stale || !globalLive ? 'STALE' : 'LIVE', data: s.data, meta: s.meta };
   }
 }

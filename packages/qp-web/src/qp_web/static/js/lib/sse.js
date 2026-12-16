@@ -33,15 +33,26 @@ export class Watchdog {
     if (name === 'hello') this.attempt = 0;
   }
 
+  /** Dead when no event yet, when silent > 20 s, or when the monotonic clock went backwards (fail closed). */
   streamDead() {
-    return this.lastEventMono === null || this.nowMono() - this.lastEventMono > STREAM_DEAD_MS;
+    if (this.lastEventMono === null) return true;
+    const dt = this.nowMono() - this.lastEventMono;
+    return dt < 0 || dt > STREAM_DEAD_MS;
+  }
+
+  reset() {
+    this.lastEventMono = null;
+    this.webNowUs = null;
+    this.webNowMono = null;
+    this.l2FreshUs = null;
   }
 
   /** Estimated qp-web clock in microseconds (BigInt) or null before the first timed event. */
   estimatedWebNowUs() {
     if (this.webNowUs === null) return null;
-    const elapsedUs = BigInt(Math.max(0, Math.floor((this.nowMono() - this.webNowMono) * 1000)));
-    return this.webNowUs + elapsedUs;
+    const elapsedMs = this.nowMono() - this.webNowMono;
+    if (!(elapsedMs >= 0)) return null;
+    return this.webNowUs + BigInt(Math.floor(elapsedMs * 1000));
   }
 
   /** L2 freshness age in ms (Number) or null when unknown. */
@@ -49,7 +60,8 @@ export class Watchdog {
     const now = this.estimatedWebNowUs();
     if (now === null || this.l2FreshUs === null) return null;
     const d = (now - this.l2FreshUs) / 1000n;
-    return d < 0n ? 0 : Number(d);
+    if (d < 0n || d > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+    return Number(d);
   }
 
   /** All views render stale when L2 freshness is unknown or older than 5 s. */
@@ -67,13 +79,15 @@ export class Watchdog {
 
 /**
  * Transport state shown in the top bar:
+ *   'connecting'   no event yet on the first stream
  *   'stream'       SSE alive
  *   'no_stream'    SSE down but /api/meta answers -> "未接入实时", all views stale
  *   'capacity'     server refused the stream (4 consoles open)
  *   'console_down' neither SSE nor /api/meta answers -> "控制台已断开"
  */
-export function transportState({ streamAlive, metaOk, capacity }) {
+export function transportState({ streamAlive, metaOk, capacity, everConnected = true }) {
   if (streamAlive) return 'stream';
   if (capacity) return 'capacity';
+  if (!everConnected && metaOk !== false) return 'connecting';
   return metaOk ? 'no_stream' : 'console_down';
 }

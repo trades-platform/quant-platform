@@ -1,10 +1,8 @@
 """`/api/meta` and `/api/health` payloads (doc WEB-UI-ARCH-FINAL §5.1).
 
 Every integer in the HTTP payloads is a decimal string; booleans stay
-booleans. This phase has no qp-ctl client yet, so the L2 section always reports
-``state = "connecting"`` with every observation slot ``null`` and the start
-gate closed (``CONNECTING``): the page can never conclude that L2 is stopped or
-that starting it is allowed from data that was never observed.
+booleans. The full `/api/meta` document is assembled by
+`qp_web.runtime.WebRuntime.meta` from the qp-ctl link and the offline status files.
 """
 
 from __future__ import annotations
@@ -62,30 +60,3 @@ class WebIdentity:
 
 def health_payload(ident: WebIdentity) -> JSON:
     return {"ok": True, "web_ver": ident.web_ver, "web_instance": ident.web_instance, "build_id": ident.build_id}
-
-
-def meta_payload(ident: WebIdentity, expected: Expected, *, server_us: int | None = None) -> JSON:
-    return {
-        "web": {
-            "web_ver": ident.web_ver,
-            "build_id": ident.build_id,
-            "web_instance": ident.web_instance,
-            "started_us": dec(ident.started_us),
-            "server_us": dec(now_us() if server_us is None else server_us),
-            "sse_clients": dec(0),
-            "sse_clients_max": dec(SSE_CLIENTS_MAX),
-            "cache_entries": dec(0),
-            "l2_reconnects": dec(0),
-        },
-        "expected": {"env": expected.env, "execution_group": expected.execution_group, "db_id": expected.db_id},
-        "l2": {
-            "state": "connecting",
-            "cache_epoch": dec(0),
-            "l2_fresh_us": None,
-            "observed_boot_seq": None,
-            "start": {"allowed": False, "reason": "CONNECTING"},
-            "connected": None,
-            "last_known": None,
-        },
-        "launch": None,
-    }

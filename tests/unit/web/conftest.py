@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +13,8 @@ from typing import Any
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+# Lets test modules import the loopback kit (webkit.py) under --import-mode=importlib.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 WEB_SRC = REPO_ROOT / "packages" / "qp-web" / "src" / "qp_web"
 STATIC = WEB_SRC / "static"
 PORT = 18780  # test_web_server.PORT mirrors this

@@ -1,0 +1,756 @@
+"""qp-web backend against a real qp-ctl/1 loopback server: capabilities, views/ETag/304, SSE, writes, preview, receipts,
+offline semantics, platform start and deploy jobs."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("starlette")
+
+from webkit import (  # noqa: E402
+    DB_ID,
+    PORT,
+    FakeL2,
+    SseReader,
+    asgi,
+    gate_result,
+    preview,
+    running,
+    until,
+)
+
+from qp_contracts.ctl.actions import (  # noqa: E402
+    AuditReceiptView,
+    OkResult,
+    PauseParams,  # noqa: E402
+    PauseResult,
+)
+from qp_contracts.ctl.canonical import ctl_params_digest  # noqa: E402
+from qp_contracts.ctl.errors import CtlCode  # noqa: E402
+from qp_contracts.ctl.messages import CtlErrDetail  # noqa: E402
+from qp_contracts.model.ctl_views import AuditEntryView  # noqa: E402
+from qp_web.meta import Expected  # noqa: E402
+from qp_web.runtime import Timing, WebConfig  # noqa: E402
+from qp_web.server import create_app  # noqa: E402
+
+FAST = Timing(
+    ping_interval_s=0.1,
+    unresponsive_after_s=0.5,
+    read_timeout_s=0.5,
+    write_timeout_s=0.5,
+    read_through_wait_s=0.5,
+    lag_stale_s=0.5,
+    reconnect_backoff_s=(0.05, 0.1),
+    retry_backoff_s=(0.05, 0.1),
+    sse_ping_s=0.3,
+    tick_s=0.01,
+    per_key_min_interval_s=0.01,
+    fresh_push_min_interval_s=0.05,
+    state_poll_s=0.05,
+)
+CTX = {"env": "sim", "execution_group": "g1", "db_id": DB_ID, "boot_seq": "7"}
+
+
+def make_app(fake: FakeL2 | None, **over: Any) -> Any:
+    expected = Expected(env="sim", execution_group="g1", db_id=DB_ID)
+    cfg = WebConfig(port=PORT, expected=expected, ctl_port=None if fake is None else fake.port, timing=FAST, **over)
+    return create_app(port=PORT, expected=expected, config=cfg)
+
+
+def run(coro: Any) -> Any:
+    return asyncio.run(asyncio.wait_for(coro, 20))
+
+
+async def live(app: Any) -> None:
+    rt = app.state.runtime
+    await until(lambda: rt.l2_state() == "live")
+
+
+def write_body(params: dict[str, Any], scope: str = "GLOBAL", key: str = "web.k1") -> dict[str, Any]:
+    return {"ctx": CTX, "request_key": key, "scope_key": scope, "params": params}
+
+
+# ---------------------------------------------------------------- link, meta, capabilities
+
+
+def test_meta_reports_live_identity_and_negotiated_capabilities() -> None:
+    async def body() -> None:
+        fake = FakeL2(capabilities=("scoped_writes", "err_detail"))
+        await fake.start()
+        app = make_app(fake)
+        async with running(app):
+            await live(app)
+            meta = (await asgi(app, "GET", "/api/meta")).json()
+            l2 = meta["l2"]
+            assert l2["state"] == "live" and l2["observed_boot_seq"] == "7"
+            assert l2["connected"]["capabilities"] == ["err_detail", "scoped_writes"]
+            assert l2["connected"]["db_id"] == DB_ID and l2["start"] == {"allowed": False, "reason": "L2_LIVE"}
+            assert isinstance(l2["l2_fresh_us"], str)
+            clients = {r.ctx for r in fake.requests if r.action == "watch"}
+            assert clients == {None}
+        await fake.stop()
+
+    run(body())
+
+
+def test_unresponsive_then_stale_when_pings_stop() -> None:
+    async def body() -> None:
+        fake = FakeL2()
+        await fake.start()
+        app = make_app(fake)
+        rt = app.state.runtime
+        async with running(app), SseReader(app) as sse:
+            await live(app)
+            await sse.wait_for(lambda e, d: e == "fresh")
+            fake.answer_pings = False
+            await until(lambda: rt.l2_state() == "unresponsive", timeout=3)
+            await sse.wait_for(lambda e, d: e == "link" and d["state"] == "unresponsive")
+            await sse.wait_for(lambda e, d: e == "stale" and d.get("all") is True)
+            r = await asgi(app, "GET", "/api/views/account_gates")
+            assert r.status in (200, 503)
+            if r.status == 200:
+                assert r.json()["meta"]["stale"] is True
+        await fake.stop()
+
+    run(body())
+
+
+def test_identity_disagreement_between_connections_is_rejected() -> None:
+    async def body() -> None:
+        fake = FakeL2()
+        await fake.start()
+        app = make_app(fake)
+        rt = app.state.runtime
+        counter = {"n": 0}
+        orig = fake.identity
+
+        def flipping() -> Any:
+            counter["n"] += 1
+            ident = orig()
+            if counter["n"] % 2 == 0:
+                from dataclasses import replace
+
+                return replace(ident, boot_seq=ident.boot_seq + 1)
+            return ident
+
+        fake.identity = flipping  # type: ignore[method-assign]
+        async with running(app):
+            await asyncio.sleep(0.4)
+            assert rt.l2_state() != "live" and not rt.link.connected
+        await fake.stop()
+
+    run(body())
+
+
+# ---------------------------------------------------------------- views, ETag, 304
+
+
+def test_view_read_through_etag_and_304() -> None:
+    async def body() -> None:
+        fake = FakeL2()
+        await fake.start()
+        app = make_app(fake)
+        async with running(app):
+            await live(app)
+            r1 = await asgi(app, "GET", "/api/views/account_gates")
+            assert r1.status == 200
+            doc = r1.json()
+            assert doc["meta"]["stale"] is False and doc["meta"]["ver"] == "1"
+            assert doc["data"]["items"][0]["unknown_cnt"] == "0" and doc["data"]["items"][0]["gate_open"] is True
+            etag = r1.header("etag")
+            assert r1.header("qp-stale") == "false" and r1.header("qp-cache-epoch") == doc["meta"]["cache_epoch"]
+            r2 = await asgi(app, "GET", "/api/views/account_gates", headers=[("if-none-match", etag or "")])
+            assert r2.status == 304 and r2.body == b"" and r2.header("qp-view-ver") == "1"
+            await fake.stop()
+            await until(lambda: app.state.runtime.l2_state() != "live")
+            r3 = await asgi(app, "GET", "/api/views/account_gates", headers=[("if-none-match", etag or "")])
+            assert r3.status == 200 and r3.header("etag") != etag
+            assert r3.json()["meta"]["stale"] is True and r3.json()["meta"]["stale_reason"] == "L2_LINK"
+
+    run(body())
+
+
+@pytest.mark.parametrize(
+    ("path", "status", "code"),
+    [
+        ("/api/views/nope", 404, "E_NOT_FOUND"),
+        ("/api/views/book_ledger?account_id=acc_a&account_id=acc_b", 400, "E_BAD_KEY"),
+        ("/api/views/audit_tail?limit=50", 400, "E_BAD_KEY"),
+        ("/api/views/audit_tail?scope=BOOK:a:b", 400, "E_BAD_KEY"),
+        ("/api/views/book_ledger?account_id=acc%5fa", 400, "E_BAD_KEY"),
+    ],
+)
+def test_non_canonical_view_keys_rejected(path: str, status: int, code: str) -> None:
+    async def body() -> None:
+        app = make_app(None)
+        r = await asgi(app, "GET", path)
+        assert (r.status, r.json()["code"]) == (status, code)
+
+    run(body())
+
+
+def test_view_without_l2_is_unavailable_and_fresh_header_is_restricted() -> None:
+    async def body() -> None:
+        app = make_app(None)
+        r = await asgi(app, "GET", "/api/views/account_gates")
+        assert (r.status, r.json()["code"]) == (503, "E_L2_UNAVAILABLE")
+        bad = await asgi(app, "GET", "/api/views/account_gates", headers=[("qp-read", "fresh")])
+        assert (bad.status, bad.json()["code"]) == (400, "E_BAD_REQUEST")
+
+    run(body())
+
+
+# ---------------------------------------------------------------- SSE, subscriptions, invalidation
+
+
+def test_sse_hello_subscription_and_upd_after_invalidation() -> None:
+    async def body() -> None:
+        fake = FakeL2()
+        await fake.start()
+        app = make_app(fake)
+        async with running(app), SseReader(app) as sse:
+            await live(app)
+            _, hello = await sse.wait_for(lambda e, d: e == "hello" and d["boot_seq"] == "7")
+            cid = hello["client_id"]
+            for k in ("web_instance", "build_id", "cache_epoch"):
+                assert isinstance(hello[k], str)
+            bad = await asgi(app, "POST", "/api/subscriptions", body={"client_id": cid, "rev": "1", "keys": ["x"]})
+            assert bad.json()["code"] == "E_BAD_KEY"
+            ok = await asgi(
+                app, "POST", "/api/subscriptions", body={"client_id": cid, "rev": "2", "keys": ["account_gates"]}
+            )
+            assert ok.json() == {"rev": "2", "keys_accepted": "1"}
+            old = await asgi(app, "POST", "/api/subscriptions", body={"client_id": cid, "rev": "2", "keys": []})
+            assert (old.status, old.json()["code"]) == (409, "E_SUB_REV")
+            nobody = await asgi(app, "POST", "/api/subscriptions", body={"client_id": "x", "rev": "9", "keys": []})
+            assert (nobody.status, nobody.json()["code"]) == (409, "E_NO_CLIENT")
+            cursor = await asgi(
+                app,
+                "POST",
+                "/api/subscriptions",
+                body={"client_id": cid, "rev": "3", "keys": ["activity?before=5&kind=orders"]},
+            )
+            assert cursor.json()["code"] == "E_NOT_SUBSCRIBABLE"
+            await sse.wait_for(lambda e, d: e == "upd" and d["key"] == "account_gates")
+            fake.handlers["account_gates"] = lambda req: gate_result(n_unknown=2)
+            await fake.emit("unknown_detected", ("acc_a",))
+            _, upd = await sse.wait_for(lambda e, d: e == "upd" and d["key"] == "account_gates" and d["ver"] != "1")
+            r = await asgi(app, "GET", "/api/views/account_gates")
+            assert r.json()["data"]["items"][0]["unknown_cnt"] == "2" and r.json()["meta"]["ver"] == upd["ver"]
+            too_many = [f"book_ledger?account_id=a{i}" for i in range(65)]
+            lim = await asgi(app, "POST", "/api/subscriptions", body={"client_id": cid, "rev": "4", "keys": too_many})
+            assert lim.json()["code"] == "E_SUB_LIMIT"
+        await fake.stop()
+
+    run(body())
+
+
+def test_sse_capacity_and_named_ping() -> None:
+    async def body() -> None:
+        app = make_app(None)
+        readers = [SseReader(app) for _ in range(4)]
+        for r in readers:
+            await r.__aenter__()
+        await readers[0].wait_for(lambda e, d: e == "hello")
+        await readers[3].wait_for(lambda e, d: e == "hello")
+        async with SseReader(app) as fifth:
+            await fifth.wait_for(lambda e, d: e == "capacity")
+            assert fifth.status == 200 and fifth.first("capacity")["max_clients"] == "4"
+            await asyncio.wait_for(fifth.task, 2)  # type: ignore[arg-type]
+        _, ping = await readers[0].wait_for(lambda e, d: e == "ping", timeout=2)
+        assert isinstance(ping["web_now_us"], str) and ping["l2_fresh_us"] is None
+        for r in readers:
+            await r.__aexit__()
+        async with SseReader(app) as again:
+            await again.wait_for(lambda e, d: e == "hello")
+
+    run(body())
+
+
+# ---------------------------------------------------------------- writes and capability gating
+
+
+ROUTES = [
+    "pause",
+    "freeze",
+    "withdraw",
+    "shutdown",
+    "shutdown-abort",
+    "data-restart",
+    "resume-manual",
+    "strat-deploy",
+    "strat-switch",
+    "strat-start",
+    "strat-stop",
+    "strat-restart",
+]
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_every_write_route_needs_scoped_writes_and_never_forwards_without_it(route: str) -> None:
+    async def body() -> None:
+        fake = FakeL2(capabilities=("err_detail",))
+        await fake.start()
+        app = make_app(fake)
+        async with running(app):
+            await live(app)
+            sample = SAMPLES[route]
+            r = await asgi(app, "POST", f"/api/actions/{route}", body=write_body(sample[1], sample[0]))
+            assert r.status == 503, r.json()
+            assert r.json() == {
+                "origin": "web",
+                "forwarded": False,
+                "code": "E_CAPABILITY",
+                "capability": "scoped_writes",
+                "advice": "CLI",
+            }
+            assert fake.writes() == []
+        await fake.stop()
+
+    run(body())
+
+
+SAMPLES: dict[str, tuple[str, dict[str, Any]]] = {
+    "pause": ("GLOBAL", {"reason": "manual"}),
+    "freeze": ("ACCOUNT:acc_a", {"account_id": "acc_a", "reason": "OPERATOR"}),
+    "withdraw": (
+        "BOOK:alpha_1:main",
+        {"strategy_id": "alpha_1", "book": "main", "generation": "2", "target_id": "9", "reason": "w"},
+    ),
+    "shutdown": ("GLOBAL", {"reason": "eod"}),
+    "shutdown-abort": ("GLOBAL", {"shutdown_attempt": "1", "reason": "abort"}),
+    "data-restart": ("GLOBAL", {"run_id": "7:2", "reason": "restart"}),
+    "resume-manual": ("GLOBAL", {"pause_id": "p-1", "pause_ver": "2", "reason": "resume"}),
+    "strat-deploy": (
+        "STRATEGY:alpha_1",
+        {
+            "strategy_id": "alpha_1",
+            "spec": {
+                "wheel_sha256": "a" * 64,
+                "entry_point": "alpha",
+                "env_id": "e" * 64,
+                "params_hash": "a" * 64,
+                "book_cfg_hash": "a" * 64,
+            },
+            "params_canonical": "{}",
+            "book_config": {
+                "book": "main",
+                "capital_e4": "10000",
+                "routes": [{"account_id": "acc_a", "share_e8": "100000000", "allocation_e4": "10000"}],
+                "universe": {},
+                "enabled_biz": ["BUY"],
+                "exec_default": {"name": "default", "params": {"algo": "DirectLimit"}},
+                "exec_allowed": {"default": {"algo": "DirectLimit"}},
+                "max_gross_e4": "1",
+                "max_name_e4": "1",
+                "max_daily_buy_e4": "1",
+                "max_orders_per_min": "1",
+                "max_open_orders": "1",
+                "max_cancels_per_min": "1",
+                "max_signal_age_ms": "1",
+                "max_ttl_ms": "1",
+            },
+        },
+    ),
+    "strat-switch": ("STRATEGY:alpha_1", {"strategy_id": "alpha_1", "target_generation": "2"}),
+    "strat-start": ("STRATEGY:alpha_1", {"strategy_id": "alpha_1", "generation": "2", "expected_desired_ver": "4"}),
+    "strat-stop": (
+        "STRATEGY:alpha_1",
+        {"strategy_id": "alpha_1", "generation": "2", "expected_desired_ver": "4", "run_id": "7:1"},
+    ),
+    "strat-restart": (
+        "STRATEGY:alpha_1",
+        {"strategy_id": "alpha_1", "generation": "2", "expected_desired_ver": "4", "run_id": "7:1"},
+    ),
+}
+
+
+def test_pause_cancel_open_needs_its_own_capability() -> None:
+    async def body() -> None:
+        fake = FakeL2(capabilities=("scoped_writes",))
+        await fake.start()
+        app = make_app(fake)
+        async with running(app):
+            await live(app)
+            r = await asgi(app, "POST", "/api/actions/pause", body=write_body({"reason": "r", "cancel_open": True}))
+            assert (r.status, r.json()["capability"]) == (503, "pause_cancel_open")
+            assert fake.writes() == []
+            ok = await asgi(app, "POST", "/api/actions/pause", body=write_body({"reason": "r", "cancel_open": False}))
+            assert ok.status == 200 and ok.json()["result"]["pause_ver"] == "1"
+            fwd = fake.writes()
+            assert len(fwd) == 1 and fwd[0].request_key == "web.k1" and fwd[0].ctx is not None
+            assert fwd[0].ctx.boot_seq == 7 and fwd[0].scope_key == "GLOBAL"
+        await fake.stop()
+
+    run(body())
+
+
+def test_resume_manual_injects_require_kind_and_rejects_browser_kind() -> None:
+    async def body() -> None:
+        fake = FakeL2()
+        fake.handlers["resume"] = lambda req: PauseResult(pause_id="p-1", pause_ver=3, audit_id=5)
+        await fake.start()
+        app = make_app(fake)
+        async with running(app):
+            await live(app)
+            lying = {"pause_id": "p-1", "pause_ver": "2", "reason": "r", "require_kind": "SHUTDOWN"}
+            r = await asgi(app, "POST", "/api/actions/resume-manual", body=write_body(lying))
+            assert (r.status, r.json()["code"]) == (400, "E_INVALID_PARAMS")
+            ok = await asgi(app, "POST", "/api/actions/resume-manual", body=write_body(SAMPLES["resume-manual"][1]))
+            assert ok.status == 200
+            sent = fake.writes()[-1]
+            assert sent.action == "resume" and sent.params.require_kind == "MANUAL"  # type: ignore[attr-defined]
+        await fake.stop()
+
+    run(body())
+
+
+@pytest.mark.parametrize(
+    ("route", "body_over", "code", "field"),
+    [
+        ("pause", {"scope_key": "SYMBOL:acc_a:600519.SH"}, "E_SCOPE", "scope_key"),
+        ("strat-start", {"scope_key": "STRATEGY:beta_1"}, "E_SCOPE", "scope_key"),
+        ("pause", {"request_key": "sys:7:x"}, "E_INVALID_PARAMS", "request_key"),
+        ("pause", {"params": {"reason": "r", "extra": "1"}}, "E_INVALID_PARAMS", "params"),
+        ("strat-start", {"params": {"strategy_id": "alpha_1", "generation": 2, "expected_desired_ver": "4"}},
+         "E_INVALID_PARAMS", "$.generation"),
+        ("freeze", {"scope_key": "ACCOUNT:acc_a", "params": {"account_id": "acc_a", "reason": "WATCHDOG"}},
+         "E_INVALID_PARAMS", "params.reason"),
+    ],
+)  # fmt: skip
+def test_write_validation_is_local_and_never_forwarded(
+    route: str, body_over: dict[str, Any], code: str, field: str
+) -> None:
+    async def body() -> None:
+        fake = FakeL2()
+        await fake.start()
+        app = make_app(fake)
+        async with running(app):
+            await live(app)
+            sample = SAMPLES[route]
+            b = {**write_body(sample[1], sample[0]), **body_over}
+            r = await asgi(app, "POST", f"/api/actions/{route}", body=b)
+            assert r.status == 400 and r.json()["code"] == code and r.json()["field"] == field
+            missing = {k: v for k, v in write_body(sample[1], sample[0]).items() if k != "scope_key"}
+            r2 = await asgi(app, "POST", f"/api/actions/{route}", body=missing)
+            assert r2.json()["code"] == "E_INVALID_BODY"
+            assert fake.writes() == []
+        await fake.stop()
+
+    run(body())
+
+
+def test_l2_error_detail_and_delivery_unknown() -> None:
+    async def body() -> None:
+        fake = FakeL2()
+        fake.handlers["strat_start"] = lambda req: (CtlCode.E_BUSY, CtlErrDetail(operation_id="op-7"))
+        await fake.start()
+        app = make_app(fake)
+        async with running(app):
+            await live(app)
+            r = await asgi(app, "POST", "/api/actions/strat-start", body=write_body(*reversed(SAMPLES["strat-start"])))
+            assert r.status == 409
+            assert r.json() == {
+                "origin": "l2",
+                "status": "ERR",
+                "code": "E_BUSY",
+                "field": None,
+                "detail": {"reason": None, "operation_id": "op-7"},
+            }
+            fake.drop_on_write = True
+            r2 = await asgi(app, "POST", "/api/actions/pause", body=write_body({"reason": "r"}, key="web.k2"))
+            assert r2.status == 502 and r2.json() == {"origin": "web", "forwarded": True, "code": "E_DELIVERY_UNKNOWN"}
+        await fake.stop()
+
+    run(body())
+
+
+def test_cli_only_actions_have_no_route() -> None:
+    async def body() -> None:
+        app = make_app(None)
+        for path in ("barrier-close", "unfreeze", "shutdown-verify", "resume", "barrier_close"):
+            r = await asgi(app, "POST", f"/api/actions/{path}", body=write_body({}))
+            assert r.status == 404, path
+
+    run(body())
+
+
+def test_write_routes_cover_exactly_the_web_allowed_writes() -> None:
+    from qp_contracts.ctl.actions import ACTIONS
+    from qp_web.api import WRITE_ROUTES
+    from qp_web.views import VIEWS
+
+    web_writes = {n for n, s in ACTIONS.items() if s.kind == "write" and s.web_allowed}
+    assert len(WRITE_ROUTES) == 12
+    assert {r.action for r in WRITE_ROUTES} == web_writes
+    assert all(ACTIONS[v].kind == "read" for v in VIEWS)
+
+
+# ---------------------------------------------------------------- resume preview & receipts
+
+
+def test_resume_preview_fresh_read_bypasses_cache_and_checks_digest() -> None:
+    async def body() -> None:
+        fake = FakeL2()
+        await fake.start()
+        app = make_app(fake)
+        async with running(app):
+            await live(app)
+            key = "/api/views/resume_preview?pause_id=p-1&pause_ver=2"
+            first = (await asgi(app, "GET", key)).json()
+            digest = first["data"]["evidence_digest"]
+            fake.handlers["resume_preview"] = lambda req: preview(held="000001.SZ")
+            cached = (await asgi(app, "GET", key)).json()
+            assert cached["data"]["evidence_digest"] == digest
+            n_before = sum(1 for r in fake.requests if r.action == "resume_preview")
+            fresh = await asgi(app, "GET", key, headers=[("qp-read", "fresh")])
+            assert fresh.status == 200 and fresh.json()["data"]["evidence_digest"] != digest
+            assert sum(1 for r in fake.requests if r.action == "resume_preview") == n_before + 1
+            chk = await asgi(
+                app,
+                "POST",
+                "/api/actions/resume-preview",
+                body={"pause_id": "p-1", "pause_ver": "2", "expect_digest": digest},
+            )
+            doc = chk.json()
+            assert doc["digest_ok"] is True and doc["match"] is False
+            same = await asgi(
+                app,
+                "POST",
+                "/api/actions/resume-preview",
+                body={"pause_id": "p-1", "pause_ver": "2", "expect_digest": doc["view"]["evidence_digest"]},
+            )
+            assert same.json()["match"] is True
+        await fake.stop()
+
+    run(body())
+
+
+def test_resume_preview_and_receipt_capability_gates() -> None:
+    async def body() -> None:
+        fake = FakeL2(capabilities=("scoped_writes",))
+        await fake.start()
+        app = make_app(fake)
+        async with running(app):
+            await live(app)
+            r = await asgi(app, "POST", "/api/actions/resume-preview", body={"pause_id": "p-1", "pause_ver": "2"})
+            assert (r.status, r.json()["capability"]) == (503, "resume_preview")
+            rm = await asgi(app, "POST", "/api/actions/resume-manual", body=write_body(SAMPLES["resume-manual"][1]))
+            assert (rm.status, rm.json()["capability"]) == (503, "resume_preview")
+            rc = await asgi(app, "GET", "/api/receipts/web.k1")
+            assert (rc.status, rc.json()["code"], rc.json()["capability"]) == (501, "E_CAPABILITY", "audit_receipt")
+            assert fake.writes() == []
+        await fake.stop()
+
+    run(body())
+
+
+def _committed(key: str, digest: str, same_boot: bool = True) -> AuditReceiptView:
+    entry = AuditEntryView(
+        audit_id=5,
+        request_key=key,
+        action="pause",
+        scope_key="GLOBAL",
+        os_user="u",
+        peer_pid=1,
+        result_code="OK",
+        ts_us=1,
+    )
+    return AuditReceiptView(
+        request_key=key,
+        state="COMMITTED",
+        boot_seq=7,
+        as_of_us=1,
+        same_boot=same_boot,
+        entry=entry,
+        digest=digest,
+        pause=PauseResult(pause_id="p-9", pause_ver=1, audit_id=5),
+    )
+
+
+@pytest.mark.parametrize("variant", ["COMMITTED", "KEY_REUSED", "PRIOR_BOOT", "NOT_FOUND"])
+def test_audit_receipt_recovery_outcomes(variant: str) -> None:
+    async def body() -> None:
+        fake = FakeL2()
+        _, d = ctl_params_digest("pause", "GLOBAL", PauseParams(reason="manual"))
+        if variant == "COMMITTED":
+            fake.handlers["audit_receipt"] = lambda req: _committed("web.k1", d)
+        elif variant == "KEY_REUSED":
+            fake.handlers["audit_receipt"] = lambda req: _committed("web.k1", "f" * 64)
+        elif variant == "PRIOR_BOOT":
+            fake.handlers["audit_receipt"] = lambda req: _committed("web.k1", d, same_boot=False)
+        await fake.start()
+        app = make_app(fake)
+        async with running(app):
+            await live(app)
+            r = await asgi(
+                app, "POST", "/api/actions/audit-receipt", body={"route": "pause", **write_body({"reason": "manual"})}
+            )
+            doc = r.json()
+            assert doc["outcome"] == variant and doc["expected_digest"] == d
+            assert fake.writes() == []
+            plain = await asgi(app, "GET", "/api/receipts/web.k1")
+            assert plain.json()["receipt"]["state"] in ("COMMITTED", "NOT_FOUND")
+            sysk = await asgi(app, "GET", "/api/receipts/sys:7:x")
+            assert sysk.status == 400
+        await fake.stop()
+
+    run(body())
+
+
+# ---------------------------------------------------------------- offline semantics & platform start
+
+
+def _status(tmp: Path, **over: Any) -> None:
+    payload = {
+        "env": "sim",
+        "execution_group": "g1",
+        "db_id": DB_ID,
+        "boot_seq": 8,
+        "pid": 999_999,
+        "proc_create_us": 1,
+        "lifecycle_state": "STOPPED_CLEAN",
+        "status_ver": 3,
+        "sampled_us": 1_000,
+        **over,
+    }
+    (tmp / "run").mkdir(parents=True, exist_ok=True)
+    (tmp / "run" / "l2.status.json").write_text(json.dumps(payload))
+
+
+def test_offline_stopped_clean_and_platform_start(tmp_path: Path) -> None:
+    async def body() -> None:
+        _status(tmp_path)
+        cmd = (sys.executable, "-c", "import time; time.sleep(3)")
+        app = make_app(None, qp_home=tmp_path, launch_command=cmd)
+        rt = app.state.runtime
+        async with running(app):
+            await until(lambda: rt.link.attempted)
+            meta = (await asgi(app, "GET", "/api/meta")).json()["l2"]
+            assert meta["state"] == "stopped_clean" and meta["observed_boot_seq"] == "8"
+            assert meta["start"] == {"allowed": True, "reason": None}
+            assert meta["last_known"]["process_alive"] is False and meta["last_known"]["boot_seq"] == "8"
+            stale = await asgi(
+                app, "POST", "/api/platform/start", body={"launch_key": "web.l1", "observed_boot_seq": "7"}
+            )
+            assert (stale.status, stale.json()["code"]) == (409, "E_STALE_BOOT")
+            ok = await asgi(app, "POST", "/api/platform/start", body={"launch_key": "web.l2", "observed_boot_seq": "8"})
+            assert ok.status == 202
+            rec = json.loads((tmp_path / "run" / "launch.json").read_text())
+            assert rec["launch_key"] == "web.l2" and isinstance(rec["pid"], int)
+            again = await asgi(
+                app, "POST", "/api/platform/start", body={"launch_key": "web.l3", "observed_boot_seq": "8"}
+            )
+            assert (again.status, again.json()["reason"]) == (409, "LAUNCH_IN_FLIGHT")
+            launch = (await asgi(app, "GET", "/api/meta")).json()["launch"]
+            assert launch["in_flight"] is True and launch["launch_key_tail"] == "web.l2"[-6:]
+            assert launch["newer_than_status"] is True
+            rt.launcher.proc.kill()  # type: ignore[union-attr]
+            rt.launcher.proc.wait()  # type: ignore[union-attr]
+            done = (await asgi(app, "GET", "/api/meta")).json()["launch"]
+            assert done["in_flight"] is False and done["exit_code_known"] is True and done["exit_code"] is not None
+
+    run(body())
+
+
+@pytest.mark.parametrize(
+    ("status_over", "state", "reason"),
+    [
+        ({"lifecycle_state": "RUNNING"}, "not_running", None),
+        ({"env": "prod"}, "not_running", "IDENTITY_UNCERTAIN"),
+        ({"db_id": "ef" * 16}, "not_running", "IDENTITY_UNCERTAIN"),
+    ],
+)
+def test_offline_resolution_variants(
+    tmp_path: Path, status_over: dict[str, Any], state: str, reason: str | None
+) -> None:
+    async def body() -> None:
+        _status(tmp_path, **status_over)
+        app = make_app(None, qp_home=tmp_path)
+        rt = app.state.runtime
+        async with running(app):
+            await until(lambda: rt.link.attempted)
+            meta = (await asgi(app, "GET", "/api/meta")).json()["l2"]
+            assert (meta["state"], meta["start"]["reason"]) == (state, reason)
+            if reason == "IDENTITY_UNCERTAIN":
+                assert meta["observed_boot_seq"] is None and meta["start"]["allowed"] is False
+
+    run(body())
+
+
+def test_lost_when_status_process_is_alive(tmp_path: Path) -> None:
+    import os
+
+    from qp_web.offline import _linux_create_us
+
+    if not Path("/proc/self").exists():
+        pytest.skip("needs /proc")
+    me = os.getpid()
+    _status(tmp_path, pid=me, proc_create_us=_linux_create_us(me), lifecycle_state="RUNNING")
+
+    async def body() -> None:
+        app = make_app(None, qp_home=tmp_path)
+        rt = app.state.runtime
+        async with running(app):
+            await until(lambda: rt.link.attempted)
+            meta = (await asgi(app, "GET", "/api/meta")).json()["l2"]
+            assert meta["state"] == "lost" and meta["start"] == {"allowed": False, "reason": "L2_LOST"}
+
+    run(body())
+
+
+def test_observed_boot_seq_takes_latest_matching_db() -> None:
+    from qp_web.offline import Observed, StatusFile, resolve_l2
+
+    obs = Observed(True, True, True, None, None, 7, DB_ID, False)
+    st = StatusFile("sim", "g1", DB_ID, 8, None, None, None, "RUNNING", 1, 1)
+    assert resolve_l2(obs, "sim", "g1", None, st)[1] == 8
+    other = StatusFile("sim", "g1", "ef" * 16, 9, None, None, None, "RUNNING", 1, 1)
+    assert resolve_l2(obs, "sim", "g1", None, other)[1] == 7
+
+
+# ---------------------------------------------------------------- deploy jobs (persisted on disk)
+
+
+def test_deploy_jobs_are_persisted_and_abandoned_is_detected(tmp_path: Path) -> None:
+    async def body() -> None:
+        tool = (sys.executable, "-c", "import sys; sys.exit(0)")
+        app = make_app(None, qp_home=tmp_path, deploy_command=tool)
+        r = await asgi(app, "POST", "/api/deploy/jobs", body={"kind": "build-env", "request": {"wheel": "x.whl"}})
+        assert r.status == 202
+        job_id = r.json()["job"]["job_id"]
+        from qp_web.runtime import _DETACHED
+
+        for proc in list(_DETACHED):
+            proc.wait(5)
+        state_file = tmp_path / "jobs" / job_id / "state.json"
+        assert json.loads(state_file.read_text())["state"] == "PENDING"
+        st = json.loads(state_file.read_text())
+        st.update({"state": "RUNNING", "pid": 999_999, "proc_create_us": 1})
+        state_file.write_text(json.dumps(st))
+        got = (await asgi(app, "GET", f"/api/deploy/jobs/{job_id}")).json()["job"]
+        assert got["state"] == "ABANDONED" and got["pid"] == "999999"
+        assert (await asgi(app, "POST", f"/api/deploy/jobs/{job_id}/cancel", body={})).status == 202
+        assert (tmp_path / "jobs" / job_id / "cancel").exists()
+        listing = (await asgi(app, "GET", "/api/deploy/jobs")).json()["jobs"]
+        assert [j["job_id"] for j in listing] == [job_id]
+        assert (await asgi(app, "GET", "/api/deploy/jobs/..%2F")).status == 404
+        unconf = make_app(None, qp_home=tmp_path)
+        r2 = await asgi(unconf, "POST", "/api/deploy/jobs", body={"kind": "build-env", "request": {}})
+        assert (r2.status, r2.json()["code"]) == (501, "E_DEPLOY_UNCONFIGURED")
+        tool_r = await asgi(unconf, "GET", "/api/deploy/catalog")
+        assert tool_r.json()["code"] == "E_DEPLOY_UNCONFIGURED"
+
+    run(body())
+
+
+def test_ok_result_is_decimal_strings() -> None:
+    from qp_web.intcodec import to_wire
+
+    assert to_wire(OkResult()) == {"ok": True}

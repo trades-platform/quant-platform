@@ -1,31 +1,35 @@
-import { html, useCallback, useEffect, useState } from '../lib/preact.js';
+import { html, useCallback, useEffect, useRef, useState } from '../lib/preact.js';
 import { matchRoute } from '../lib/router.js';
 import { applyDensity, applyTheme, storedDensity, storedTheme } from '../lib/theme.js';
-import { SideNav } from './nav.js';
+import { ConnContext } from './context.js';
+import { OperationDock } from './dock.js';
+import { SideNav, SkipLink } from './nav.js';
 import { StatusStrips, TopBar } from './topbar.js';
+import { ReceiptList } from './writes.js';
 import { OverviewPage } from '../pages/overview.js';
 import { StrategiesPage, StrategyPage, WizardPage } from '../pages/strategies.js';
-import { AccountPage, AccountsPage, ControlPage, ModulesPage, NotFoundPage, OrdersPage } from '../pages/others.js';
+import { AccountPage, AccountsPage } from '../pages/accounts.js';
+import { OrdersPage } from '../pages/orders.js';
+import { ModulesPage } from '../pages/modules.js';
+import { ControlPage, NotFoundPage } from '../pages/control.js';
 
-const INITIAL_CONN = Object.freeze({ meta: null, transport: 'no_stream', l2AgeMs: null, writesLocked: false });
-
-function renderPage(route, conn, onNavigate) {
+function renderPage(route, onNavigate) {
   const p = route.params;
   switch (route.name) {
     case 'overview':
-      return html`<${OverviewPage} conn=${conn} />`;
+      return html`<${OverviewPage} onNavigate=${onNavigate} />`;
     case 'strategies':
       return html`<${StrategiesPage} onNavigate=${onNavigate} />`;
     case 'strategy-new':
-      return html`<${WizardPage} />`;
+      return html`<${WizardPage} key="new" />`;
     case 'strategy':
-      return html`<${StrategyPage} strategyId=${p.strategyId} />`;
+      return html`<${StrategyPage} key=${p.strategyId} strategyId=${p.strategyId} onNavigate=${onNavigate} />`;
     case 'strategy-deploy':
-      return html`<${WizardPage} strategyId=${p.strategyId} />`;
+      return html`<${WizardPage} key=${`d:${p.strategyId}`} strategyId=${p.strategyId} />`;
     case 'accounts':
-      return html`<${AccountsPage} />`;
+      return html`<${AccountsPage} onNavigate=${onNavigate} />`;
     case 'account':
-      return html`<${AccountPage} accountId=${p.accountId} />`;
+      return html`<${AccountPage} key=${p.accountId} accountId=${p.accountId} />`;
     case 'orders':
       return html`<${OrdersPage} />`;
     case 'modules':
@@ -33,22 +37,26 @@ function renderPage(route, conn, onNavigate) {
     case 'control':
       return html`<${ControlPage} />`;
     default:
-      return html`<${NotFoundPage} path=${p.path} />`;
+      return html`<${NotFoundPage} path=${p.path} onNavigate=${onNavigate} />`;
   }
 }
 
-export function App({ subscribeConnection }) {
+export function App({ conn }) {
   const [route, setRoute] = useState(() => matchRoute(location.pathname));
-  const [conn, setConn] = useState(INITIAL_CONN);
   const [theme, setTheme] = useState(storedTheme);
   const [density, setDensity] = useState(storedDensity);
+  const mainRef = useRef(null);
+  const first = useRef(true);
 
-  useEffect(() => subscribeConnection(setConn), [subscribeConnection]);
   useEffect(() => {
     const onPop = () => setRoute(matchRoute(location.pathname));
     addEventListener('popstate', onPop);
     return () => removeEventListener('popstate', onPop);
   }, []);
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    mainRef.current?.focus({ preventScroll: false });
+  }, [route.name, location.pathname]);
 
   const onNavigate = useCallback((evt) => {
     if (evt.defaultPrevented || evt.button !== 0 || evt.metaKey || evt.ctrlKey || evt.shiftKey || evt.altKey) return;
@@ -59,16 +67,15 @@ export function App({ subscribeConnection }) {
     setRoute(matchRoute(location.pathname));
   }, []);
 
-  return html`<div class="qp-shell">
-    <${TopBar}
-      conn=${conn}
-      theme=${theme}
-      density=${density}
-      onTheme=${(v) => setTheme(applyTheme(v))}
-      onDensity=${(v) => setDensity(applyDensity(v))}
-    />
-    <${StatusStrips} conn=${conn} />
+  return html`<${ConnContext.Provider} value=${conn}><div class="qp-shell">
+    <${SkipLink} />
+    <${TopBar} theme=${theme} density=${density} onTheme=${(v) => setTheme(applyTheme(v))} onDensity=${(v) => setDensity(applyDensity(v))} />
+    <${StatusStrips} />
     <${SideNav} route=${route} onNavigate=${onNavigate} />
-    <main class="qp-main" data-route=${route.name}>${renderPage(route, conn, onNavigate)}</main>
-  </div>`;
+    <main id="qp-main" tabIndex="-1" ref=${mainRef} class="qp-main" data-route=${route.name}>
+      <${ReceiptList} />
+      ${renderPage(route, onNavigate)}
+    </main>
+    <${OperationDock} />
+  </div></${ConnContext.Provider}>`;
 }

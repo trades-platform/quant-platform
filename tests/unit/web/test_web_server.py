@@ -112,10 +112,10 @@ def test_duplicate_host_header_rejected(call: Caller) -> None:
 # ---------------------------------------------------------------- write-request guards
 
 
-def test_valid_post_reaches_router_and_no_write_routes_exist(call: Caller) -> None:
+def test_valid_post_reaches_the_explicit_write_route(call: Caller) -> None:
     reply = call("POST", "/api/actions/pause", headers=JSON_POST, body=b"{}")
-    assert reply.status == 404
-    assert reply.json()["code"] == "E_NOT_FOUND"
+    assert reply.status == 400
+    assert reply.json() == {"origin": "web", "forwarded": False, "code": "E_INVALID_BODY", "field": "body"}
 
 
 @pytest.mark.parametrize(
@@ -202,11 +202,12 @@ def test_spa_fallback_serves_index(call: Caller, path: str) -> None:
     assert b'<script type="module" src="/static/js/main.js"></script>' in reply.body
 
 
-@pytest.mark.parametrize("path", ["/api", "/api/", "/api/views/runtime_info", "/api/events/x"])
+@pytest.mark.parametrize("path", ["/api", "/api/", "/api/views/runtime_info", "/api/events/x", "/api/views/x/y"])
 def test_api_paths_never_fall_back(call: Caller, path: str) -> None:
     reply = call("GET", path)
-    assert reply.status == 404
+    assert reply.status in (404, 503)
     assert b"<html" not in reply.body
+    assert reply.header("content-type") == "application/json"
 
 
 @pytest.mark.parametrize(

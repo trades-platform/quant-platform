@@ -165,3 +165,7 @@ export function parseFixed(text, scale, opts = {}) {
 export function parseIntStr(text, opts = {}) {
   return parseFixed(text, 0, opts);
 }
+
+export function prevDec(s) {
+  return (toBig(s) - 1n).toString();
+}
