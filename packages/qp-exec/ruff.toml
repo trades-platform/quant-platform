@@ -1,0 +1,7 @@
+extend = "../../pyproject.toml"
+
+[lint]
+extend-select = ["PLR"]
+# PLR2004 (magic-value comparison) is not a complexity limit (01 §3 asks for PLR complexity caps);
+# domain constants are enforced by review instead.
+extend-ignore = ["PLR2004"]

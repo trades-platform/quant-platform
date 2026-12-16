@@ -1,0 +1,22 @@
+[project]
+name = "qp-web"
+version = "0.1.0.dev0"
+description = "Local visualization and operations console communicating with qp-l2 via qp-ctl/1."
+requires-python = ">=3.11,<3.13"
+dependencies = ["qp-contracts"]
+
+[project.optional-dependencies]
+server = ["starlette>=0.41", "uvicorn>=0.32"]
+
+[project.scripts]
+qp-web = "qp_web.main:main"
+
+[tool.uv.sources]
+qp-contracts = { workspace = true }
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/qp_web"]

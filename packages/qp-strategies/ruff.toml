@@ -1,0 +1,59 @@
+# Strategy sandbox (doc/01 §3). Violations fail G1. Also run with --ignore-noqa in CI.
+extend = "../../pyproject.toml"
+
+[lint]
+extend-select = ["TID251", "S"]   # S301 pickle, S102 exec, S307 eval come with S
+
+[lint.flake8-tidy-imports.banned-api]
+# wall clock / sleep -> ctx.clock
+"time.time".msg = "wall clock is banned in strategies; use ctx.clock"
+"time.time_ns".msg = "wall clock is banned in strategies; use ctx.clock"
+"time.monotonic".msg = "wall clock is banned in strategies; use ctx.clock"
+"time.monotonic_ns".msg = "wall clock is banned in strategies; use ctx.clock"
+"time.perf_counter".msg = "wall clock is banned in strategies; use ctx.clock"
+"time.perf_counter_ns".msg = "wall clock is banned in strategies; use ctx.clock"
+"time.sleep".msg = "sleeping is banned in strategies; use ctx.clock"
+"time.localtime".msg = "wall clock is banned in strategies; use ctx.clock"
+"time.gmtime".msg = "wall clock is banned in strategies; use ctx.clock"
+"datetime.datetime.now".msg = "wall clock is banned in strategies; use ctx.clock"
+"datetime.datetime.utcnow".msg = "wall clock is banned in strategies; use ctx.clock"
+"datetime.datetime.today".msg = "wall clock is banned in strategies; use ctx.clock"
+"datetime.date.today".msg = "wall clock is banned in strategies; use ctx.clock"
+# randomness -> ctx.rng
+"random".msg = "global RNG is banned; use ctx.rng"
+"numpy.random".msg = "numpy global RNG is banned; use ctx.rng.numpy()"
+# environment / process -> ctx.params; host manages processes
+"os.environ".msg = "environment access is banned; use ctx.params"
+"os.getenv".msg = "environment access is banned; use ctx.params"
+"os.putenv".msg = "environment access is banned; use ctx.params"
+"os.system".msg = "process control is banned in strategies"
+"os.popen".msg = "process control is banned in strategies"
+"os.fork".msg = "process control is banned in strategies"
+"os.kill".msg = "process control is banned in strategies"
+"subprocess".msg = "process control is banned in strategies"
+"multiprocessing".msg = "process control is banned in strategies"
+"threading".msg = "threads are banned in strategies"
+"concurrent.futures".msg = "executors are banned in strategies"
+"signal".msg = "signals are banned in strategies"
+"ctypes".msg = "native calls are banned in strategies"
+# network / IPC -> ctx.submit(), ctx.data
+"socket".msg = "network is banned; use ctx.submit()/ctx.data"
+"ssl".msg = "network is banned; use ctx.submit()/ctx.data"
+"http".msg = "network is banned; use ctx.submit()/ctx.data"
+"urllib".msg = "network is banned; use ctx.submit()/ctx.data"
+"asyncio.open_connection".msg = "network is banned; use ctx.submit()/ctx.data"
+"asyncio.open_unix_connection".msg = "IPC is banned; use ctx.submit()/ctx.data"
+"asyncio.start_server".msg = "servers are banned in strategies"
+"asyncio.create_subprocess_exec".msg = "process control is banned in strategies"
+"asyncio.create_subprocess_shell".msg = "process control is banned in strategies"
+"zmq".msg = "messaging is banned; use ctx.submit()/ctx.data"
+"qmt_gateway".msg = "the SDK is reachable only via qp_broker_qmt"
+# persistence / deserialisation -> ctx.state
+"sqlite3".msg = "persistence is banned; use ctx.state"
+"shelve".msg = "persistence is banned; use ctx.state"
+"pickle".msg = "deserialisation is banned; use ctx.state"
+"marshal".msg = "deserialisation is banned; use ctx.state"
+# dynamic import -> static entry points
+"importlib.import_module".msg = "dynamic import is banned; register via entry points"
+"importlib.util".msg = "dynamic import is banned; register via entry points"
+"builtins.__import__".msg = "dynamic import is banned; register via entry points"
