@@ -26,10 +26,11 @@ from qp_exec.app.children import ChildExit, InstanceKey, StrategyChildren
 from qp_exec.app.config import L2Config
 from qp_exec.app.pump import ActorHost
 from qp_exec.ctl.topics import TopicBus
-from qp_exec.journal import Journal, audit, long_ops, strategies
+from qp_exec.journal import Journal, audit, lifecycle, long_ops, strategies
 from qp_exec.journal.audit import AuditOutcome, WriteRequest
 from qp_exec.journal.db import UnitOfWork
 from qp_exec.journal.errors import JournalError
+from qp_exec.journal.model import RUNNING
 from qp_exec.journal.rows import as_str, fetch_one, scalar_int
 from qp_exec.ledger import init_book_cash
 from qp_exec.link.hub import LinkHub, LinkSessionInfo, SpawnRegistration
@@ -333,22 +334,44 @@ class StrategyOps:
             self._set_stopped(sid, f"START_{state}")
         self.finish(op_id, state, None if state == "SUCCEEDED" else f"SPAWN_{state}")
 
+    def _activate(self, sid: str, p: StratSwitchParams) -> strategies.ActivationOutcome:
+        """Activation commit (re-checks inside one transaction) without finishing the long operation yet."""
+        caps = {a.account_id: a.capital_cap_e4 for a in self._d.config.accounts}
+        req = strategies.ActivationRequest(
+            sid, p.target_generation, p.expected_active_generation, p.expected_book_ver, caps
+        )
+        with self._d.journal.transaction() as uow:
+            state = lifecycle.lifecycle_state(uow.conn)
+            if state != RUNNING:
+                return strategies.ActivationOutcome(False, (f"lifecycle {state}: activation refused",))
+            return strategies.activate_generation(uow, req)
+
     async def _switch(self, op_id: str, sid: str, p: StratSwitchParams) -> None:
+        """FENCE/CANCEL/VERIFY old-generation orders (running or not), activate, then respawn if it was running."""
         was_running = self.children.current(sid) is not None
-        if was_running and not await self._fence_cancel_verify(op_id, sid, AbortReason.FENCED):
+        if not await self._fence_cancel_verify(op_id, sid, AbortReason.FENCED):
+            if was_running:
+                self._set_stopped(sid, "NOT_CLEARED")
             self.finish(op_id, "FAILED", "NOT_CLEARED")
             return
         self._advance(op_id, "ACTIVATE")
-        caps = {a.account_id: a.capital_cap_e4 for a in self._d.config.accounts}
-        outcome = self._d.journal.activate_generation(
-            op_id,
-            strategies.ActivationRequest(
-                sid, p.target_generation, p.expected_active_generation, p.expected_book_ver, caps
-            ),
-        )
-        if outcome.activated:
-            self.seed_book_cash(sid, p.target_generation)
-        self._d.bus.publish("operation_changed", (op_id,))
+        outcome = self._activate(sid, p)
+        if not outcome.activated:
+            if was_running:
+                self._set_stopped(sid, "SWITCH_CONFLICT")
+            self.finish(op_id, "FAILED", "E_CONFLICT")
+            return
+        self.seed_book_cash(sid, p.target_generation)
         self._d.bus.publish("strategy_changed", (f"STRATEGY:{sid}",))
-        if outcome.activated and was_running and self.children.has_launcher:
-            await self.spawn_and_wait(sid)
+        if not was_running:
+            self.finish(op_id, "SUCCEEDED")
+            return
+        if not self.children.has_launcher:
+            self._set_stopped(sid, "NO_LAUNCHER")
+            self.finish(op_id, "FAILED", "NO_LAUNCHER")
+            return
+        self._advance(op_id, "SPAWN")
+        state = await self.spawn_and_wait(sid)
+        if state != "SUCCEEDED":
+            self._set_stopped(sid, f"START_{state}")
+        self.finish(op_id, state, None if state == "SUCCEEDED" else f"SPAWN_{state}")

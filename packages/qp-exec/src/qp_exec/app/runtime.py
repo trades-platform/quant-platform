@@ -26,6 +26,7 @@ from qp_contracts.enums import L2LifecycleState, L2State, Readiness
 from qp_contracts.link.errors import LinkCode
 from qp_contracts.link.lease import LeaseTable
 from qp_contracts.link.messages import FeedEndpoint, Withdraw
+from qp_contracts.model.common import ExecDomain as WireDomain
 from qp_contracts.model.ctl_views import (
     PlatformConfigView,
     QueueDepthView,
@@ -49,14 +50,16 @@ from qp_exec.app.children import (
     StrategyLauncher,
 )
 from qp_exec.app.config import L2Config
+from qp_exec.app.drain import ScanResult, broker_scan, stable
 from qp_exec.app.intake import IntakeDeps, TargetIntake
 from qp_exec.app.job import JobGuard, process_create_us
 from qp_exec.app.ops import OpsDeps, StrategyOps
-from qp_exec.app.pump import ActorHost, QuoteRelay, RelayingSource
+from qp_exec.app.pump import ActorHost, HostOptions, QuoteRelay, RelayingSource
 from qp_exec.app.status import STARTING, L2Status, StatusFileWriter
 from qp_exec.ctl import AccountInfo, CommittedWrite, CtlServer, CtlServerOptions, CtlService, TopicBus
 from qp_exec.ctl.service import STRATEGY_LONG_ACTIONS
 from qp_exec.journal import DrainCheck, Journal, JournalIdentity, barriers, lifecycle, meta, orders, pauses, streams
+from qp_exec.journal.errors import IdentityMismatchError
 from qp_exec.journal.journal import wall_clock_us
 from qp_exec.journal.model import DRAINING, RUNNING, STOPPED_CLEAN, STOPPING
 from qp_exec.journal.rows import fetch_one, scalar_int
@@ -86,13 +89,30 @@ class RuntimePorts:
 
 
 class FactRouter:
-    """`BrokerEventSink` fan-in: account-scoped facts go to that account's actor, session facts to all."""
+    """`BrokerEventSink` fan-in: account-scoped facts go to that account's actor, session facts to all.
 
-    def __init__(self, actors: dict[str, AccountActor]) -> None:
+    A `SessionFact` from a foreign `ExecDomain` (gateway_id / identity drift) is never delivered: the router
+    calls `on_identity_mismatch` so the runtime freezes every account (doc/04 §1.4, fail-closed).
+    """
+
+    def __init__(
+        self,
+        actors: dict[str, AccountActor],
+        domain: WireDomain | None = None,
+        on_identity_mismatch: Callable[[str], None] | None = None,
+    ) -> None:
         self._actors = actors
+        self._domain = domain
+        self._on_mismatch = on_identity_mismatch
         self.unrouted = 0
+        self.rejected = 0
 
     async def on_fact(self, fact: BrokerFact) -> None:
+        if isinstance(fact, SessionFact) and self._domain is not None and fact.domain != self._domain:
+            self.rejected += 1
+            if self._on_mismatch is not None:
+                self._on_mismatch(f"session domain {fact.domain.gateway_id}/{fact.domain.identity}")
+            return
         if isinstance(fact, SessionFact):
             for acct in sorted(self._actors):
                 await self._actors[acct].on_fact(fact)
@@ -195,6 +215,7 @@ class L2Runtime:
         else:
             raise ValueError("RuntimePorts needs broker or broker_factory")
         broker = self._broker
+        self._verify_broker_identity(broker)
         self.status.publish(lifecycle_state=self.lifecycle_state(), db_id=j.db_id, boot_seq=j.boot_seq)
         with j.transaction() as uow:
             for spec in cfg.accounts:
@@ -226,7 +247,13 @@ class L2Runtime:
                 ActorDeps(j, broker, ref, self.clock, hub.lease_lookup),
             )
             actors[spec.account_id] = actor
-            hosts[spec.account_id] = ActorHost(spec, actor, j, clock=self.clock)
+            hosts[spec.account_id] = ActorHost(
+                spec,
+                actor,
+                j,
+                clock=self.clock,
+                options=HostOptions(cancels_per_min=broker.caps(spec.account_id).cancels_per_min),
+            )
         intake = TargetIntake(
             IntakeDeps(j, hosts, ref, broker.caps, self.clock, hub.lease_lookup, cfg.enabled_algos, cfg.trading_day)
         )
@@ -252,7 +279,8 @@ class L2Runtime:
             service, self.ctl_identity, clock=self.clock, options=CtlServerOptions(cfg.ctl_host, cfg.ctl_port)
         )
         self._components = _Components(ref, relay, bus, alerts, hub, hosts, intake, ops, children, data, ctl)
-        await broker.open(FactRouter(actors), [s.account_id for s in cfg.accounts], ports.broker_start)
+        router = FactRouter(actors, self._wire_domain(), self._on_identity_mismatch)
+        await broker.open(router, [s.account_id for s in cfg.accounts], ports.broker_start)
         with contextlib.suppress(Exception):
             await ref.load_calendar()
         host, port = await ctl.start()
@@ -267,6 +295,35 @@ class L2Runtime:
         report = j.cold_start_report
         if report.branch != "CLEAN":
             alerts.alert("CRITICAL", "cold_start", f"unclean previous exit: {report.branch}", boot_seq=report.boot_seq)
+
+    def _verify_broker_identity(self, broker: BrokerPort) -> None:
+        """B5: the adapter's ExecDomain must equal exec_meta (gateway_id) and the configured identity."""
+        dom = broker.domain
+        self.journal.verify_gateway(dom.gateway_id)
+        expected = self.config.domain
+        if (dom.broker_id, dom.identity) != (expected.broker_id, expected.exec_identity):
+            got = f"{dom.broker_id}/{dom.identity}"
+            raise IdentityMismatchError(
+                f"broker domain {got} != configured {expected.broker_id}/{expected.exec_identity}"
+            )
+
+    def _wire_domain(self) -> WireDomain:
+        d = self.journal.domain
+        return WireDomain(broker_id=d.broker_id, gateway_id=d.gateway_id, identity=d.exec_identity)
+
+    def _on_identity_mismatch(self, detail: str) -> None:
+        self.freeze_all(f"identity:{detail}"[:64])
+
+    def freeze_all(self, reason: str) -> None:
+        comp = self._components
+        if comp is None:
+            return
+        for acct, host in comp.hosts.items():
+            already = host.frozen
+            host.freeze(reason)
+            if not already:
+                comp.bus.publish("gate_changed", (f"ACCOUNT:{acct}",))
+        comp.alerts.alert("CRITICAL", "accounts_frozen", reason)
 
     def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
         task = asyncio.get_running_loop().create_task(coro)
@@ -317,7 +374,7 @@ class L2Runtime:
             work = 0
             for host in self.c.hosts.values():
                 try:
-                    work += await host.pump_once()
+                    work += await host.pump_once(self.broker)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -368,10 +425,11 @@ class L2Runtime:
     # ------------------------------------------------------------------ journal listeners
 
     def _on_fault(self, exc: BaseException) -> None:
+        """Any sqlite3.Error / OSError on a write: freeze every account gate immediately (doc/04 §1.3)."""
         self.journal_faults += 1
         comp = self._components
         if comp is not None:
-            comp.alerts.alert("CRITICAL", "journal_fault", type(exc).__name__)
+            self.freeze_all(f"journal_fault:{type(exc).__name__}"[:64])
             comp.bus.publish("module_changed", ("journal",))
 
     def _on_gate_frozen(self, account_id: str, reason: str) -> None:
@@ -449,7 +507,8 @@ class L2Runtime:
         out: list[AccountInfo] = []
         for spec in self.config.accounts:
             actor = self.c.hosts[spec.account_id].actor
-            out.append(AccountInfo(spec.account_id, spec.account_type, actor.readiness, actor.state == "READY"))
+            ready = self.c.hosts[spec.account_id].gate_open
+            out.append(AccountInfo(spec.account_id, spec.account_type, actor.readiness, ready))
         return out
 
     def queues(self) -> tuple[QueueDepthView, ...]:
@@ -529,35 +588,56 @@ class L2Runtime:
         self._drain_attempt = attempt
         self._drain_task = asyncio.get_running_loop().create_task(self._drain(attempt))
 
-    def _conn_instance(self) -> str:
-        sess = self.broker.current_session(require_live=False)
-        return "" if sess is None else sess.conn_instance
+    def _scan_days(self) -> list[str]:
+        """Today plus every historical day that still has an open or not-fully-settled own order."""
+        rows = self.journal.conn.execute(
+            "SELECT DISTINCT trading_day FROM outbound_orders WHERE is_closed = 0 OR settled_trade_qty != filled_qty"
+            " OR settled_trade_amount_e4 != filled_amount_e4"
+        ).fetchall()
+        return sorted({self.config.trading_day, *(str(r[0]) for r in rows)})
+
+    async def broker_scan(self) -> ScanResult:
+        return await broker_scan(self.broker, [a.account_id for a in self.config.accounts], self._scan_days())
+
+    async def broker_quiet_blockers(self) -> list[str]:
+        """`shutdown_verify` evidence: two consecutive clean, identical broker scans separated by a quiet window."""
+        first = await self.broker_scan()
+        if not first.clean:
+            return list(first.blockers)
+        await asyncio.sleep(self.config.timing.drain_poll_ms / 1000)
+        second = await self.broker_scan()
+        if not stable(first, second):
+            return list(second.blockers) or ["broker state moved between the two scans"]
+        return []
+
+    def _mailboxes_empty(self) -> bool:
+        return all(h.mailbox_depth == 0 and h.actor.cancel_scheduler.pending_count == 0 for h in self.c.hosts.values())
 
     async def _drain(self, attempt: int) -> None:
         j = self.journal
         timing = self.config.timing
-        ci0 = self._conn_instance()
         since = scalar_int(j.conn, "SELECT COALESCE(MAX(anomaly_id), 0) FROM external_anomaly_audit")
-        quiet = 0
+        prev: ScanResult | None = None
         while True:
             if self.lifecycle_state() != DRAINING or self.shutdown_attempt() != attempt:
                 return
             for host in self.c.hosts.values():
                 host.enqueue_cleanup(0, None)
-            mailbox_empty = all(
-                h.mailbox_depth == 0 and h.actor.cancel_scheduler.pending_count == 0 for h in self.c.hosts.values()
-            )
-            quiet = quiet + 1 if mailbox_empty and not orders.drain_blockers(j.conn, since) else 0
-            if quiet >= timing.drain_quiet_polls:
-                check = DrainCheck(j.boot_seq, attempt, self._conn_instance() == ci0, mailbox_empty, since)
-                outcome = j.commit_drain(check)
+            current: ScanResult | None = None
+            if self._mailboxes_empty() and not orders.drain_blockers(j.conn, since):
+                current = await self.broker_scan()
+            if current is not None and stable(prev, current) and self._mailboxes_empty():
+                live = self.broker.current_session(require_live=True)
+                unchanged = live is not None and (live.session_gen, live.conn_instance) == current.session
+                outcome = j.commit_drain(DrainCheck(j.boot_seq, attempt, unchanged, self._mailboxes_empty(), since))
                 if outcome.status == "STOPPING":
                     self.c.bus.publish("lifecycle_changed", ("GLOBAL",))
                     await self._finish_shutdown()
                     return
                 if outcome.status == "DISCARDED":
                     return
-                quiet = 0
+                current = None
+            prev = current if current is not None and current.clean else None
             await asyncio.sleep(timing.drain_poll_ms / 1000)
 
     async def _finish_shutdown(self) -> None:

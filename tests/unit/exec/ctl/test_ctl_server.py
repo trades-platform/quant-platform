@@ -13,9 +13,14 @@ import pytest
 
 from qp_contracts.ctl.actions import (
     AccountOptParams,
+    AccountReqParams,
+    ActivityParams,
     AuditTailParams,
     BarrierCloseParams,
+    DataRestartParams,
+    DataSubscribersParams,
     EmptyParams,
+    EnvRefsParams,
     FreezeParams,
     OperationQueryParams,
     OperationsParams,
@@ -23,6 +28,7 @@ from qp_contracts.ctl.actions import (
     ResumeParams,
     ShutdownAbortParams,
     ShutdownParams,
+    ShutdownVerifyParams,
     StratDeployParams,
     StrategyOptParams,
     StratSwitchParams,
@@ -45,6 +51,7 @@ from qp_contracts.model.target import (
 from qp_contracts.money import E4, E8
 from qp_exec.ctl import book_config_body, require_loopback
 from qp_exec.journal import lifecycle
+from qp_exec.ledger import init_book_cash
 
 CAP = 1_000_000 * E4
 PARAMS = '{"lookback":5}'
@@ -98,7 +105,7 @@ def test_ctl_refuses_non_loopback_ipv4_bind(host: str) -> None:
         require_loopback(host)
 
 
-def test_handshake_mismatch_rejected_and_unserved_view_is_unsupported(ctl_env: Callable[[], Any]) -> None:
+def test_handshake_mismatch_rejected_and_missing_target_is_not_found(ctl_env: Callable[[], Any]) -> None:
     async def body(env: Any) -> None:
         wrong = await env.connect(env="live")
         assert wrong.cc.state == "CLOSED" and wrong.cc.welcome is None
@@ -110,7 +117,7 @@ def test_handshake_mismatch_rejected_and_unserved_view_is_unsupported(ctl_env: C
         resp = await cli.call(
             "target_detail", TargetDetailParams(strategy_id="s1", book="main", generation=1, target_id=1)
         )
-        assert resp.status == "ERR" and resp.code is CtlCode.E_UNSUPPORTED
+        assert resp.status == "ERR" and resp.code is CtlCode.E_NOT_FOUND
         assert env.result(await cli.call("operations", OperationsParams()), "operations").items == ()
         await cli.close()
 
@@ -241,6 +248,82 @@ def test_deploy_validates_hashes_and_long_op_is_busy_per_strategy(ctl_env: Calla
         got = env.result(await cli.call("operation", OperationQueryParams(operation_id=op.operation_id)), "operation")
         assert (got.action, got.state, got.strategy_id) == ("strat_switch", "ACCEPTED", "s1")
         assert [c.action for c in env.hooks.committed] == ["strat_deploy", "strat_switch"]
+        await cli.close()
+
+    _run(ctl_env, body)
+
+
+def test_shutdown_verify_requires_quiet_broker_scans_and_cli_resume_uses_db_kind(ctl_env: Callable[[], Any]) -> None:
+    async def body(env: Any) -> None:
+        cli = await env.connect()
+        await cli.call("shutdown", ShutdownParams(reason="eod"))
+        assert (await cli.call("shutdown_abort", ShutdownAbortParams(shutdown_attempt=1, reason="x"))).status == "OK"
+        risk = env.result(await cli.call("risk_and_queues", EmptyParams()), "risk_and_queues")
+        (sd,) = [p for p in risk.pauses if p.kind is PauseKind.SHUTDOWN]
+
+        env.hooks.quiet_blockers = ["a1/20261216: own order not broker-terminal (ACCEPTED)"]
+        verify = ShutdownVerifyParams(pause_id=sd.pause_id, pause_ver=sd.pause_ver, reason="checked")
+        denied = await cli.call("shutdown_verify", verify, key="sv1")
+        assert (denied.code, denied.field) == (CtlCode.E_CONFLICT, "broker_scan")
+        env.hooks.quiet_blockers = []
+        assert (await cli.call("shutdown_verify", verify, key="sv2")).status == "OK"
+        env.hooks.quiet_blockers = ["moved"]
+        scans = env.hooks.scans
+        assert (await cli.call("shutdown_verify", verify, key="sv2")).status == "OK"  # replay: no new scan
+        assert env.hooks.scans == scans
+
+        resumed = env.result(
+            await cli.call("resume", ResumeParams(pause_id=sd.pause_id, pause_ver=sd.pause_ver + 1, reason="ok")),
+            "resume",
+        )
+        assert resumed.pause_ver == sd.pause_ver + 2
+        await cli.close()
+
+    _run(ctl_env, body)
+
+
+def test_data_restart_replays_by_request_key_and_gates_lifecycle_before_run_id(ctl_env: Callable[[], Any]) -> None:
+    async def body(env: Any) -> None:
+        cli = await env.connect()
+        env.hooks.data_run = "1:1"
+        assert (await cli.call("data_restart", DataRestartParams(run_id="1:1", reason="swap"), key="dr")).status == "OK"
+        env.hooks.data_run = "1:2"
+        again = await cli.call("data_restart", DataRestartParams(run_id="1:1", reason="swap"), key="dr")
+        assert again.status == "OK" and [c.action for c in env.hooks.committed] == ["data_restart"]
+        stale = await cli.call("data_restart", DataRestartParams(run_id="1:1", reason="swap"))
+        assert (stale.code, stale.field) == (CtlCode.E_CONFLICT, "run_id")
+        await cli.call("shutdown", ShutdownParams(reason="eod"))
+        gated = await cli.call("data_restart", DataRestartParams(run_id="9:9", reason="swap"))
+        assert gated.code is CtlCode.E_STOPPING
+        await cli.close()
+
+    _run(ctl_env, body)
+
+
+def test_all_ledger_and_history_views_are_served(ctl_env: Callable[[], Any]) -> None:
+    async def body(env: Any) -> None:
+        with env.journal.transaction() as uow:
+            init_book_cash(uow, "a1", "s1", "main", CAP)
+        cli = await env.connect()
+        led = env.result(await cli.call("book_ledger", AccountReqParams(account_id="a1")), "book_ledger")
+        assert [(r.strategy_id, r.budget_cap_e4) for r in led.cash_rows] == [("s1", CAP)]
+        assert (await cli.call("book_ledger", AccountReqParams(account_id="zz"))).code is CtlCode.E_NOT_FOUND
+        assert env.result(await cli.call("open_intents", AccountReqParams(account_id="a1")), "open_intents").items == ()
+        detail = env.result(await cli.call("ledger_detail", StrategyOptParams(strategy_id="s1")), "ledger_detail")
+        assert len(detail.cash_rows) == 1 and detail.position_rows == ()
+        base = env.result(await cli.call("baselines", EmptyParams()), "baselines")
+        assert base.manual_baselines == () and base.open_anomalies == ()
+        for kind in ("targets", "orders", "trades"):
+            page = env.result(await cli.call("activity", ActivityParams(kind=kind)), "activity")
+            assert page.items == () and page.next_before is None
+        subs = env.result(await cli.call("data_subscribers", DataSubscribersParams()), "data_subscribers")
+        assert subs.items == ()
+
+        book = _book()
+        dep = StratDeployParams(strategy_id="s1", spec=_spec(book), params_canonical=PARAMS, book_config=book)
+        await cli.call("strat_deploy", dep)
+        refs = env.result(await cli.call("env_refs", EnvRefsParams()), "env_refs")
+        assert refs.catalog_ver == 1 and [(i.env_id, i.refs) for i in refs.items] == [("e" * 64, ("s1@1",))]
         await cli.close()
 
     _run(ctl_env, body)

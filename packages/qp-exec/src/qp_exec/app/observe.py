@@ -72,7 +72,7 @@ def _actor_views(rt: L2Runtime) -> tuple[ActorRuntimeView, ...]:
         out.append(
             ActorRuntimeView(
                 account_id=acct,
-                gate_open=gate.open and host.actor.state == "READY",
+                gate_open=gate.open and host.gate_open,
                 readiness=host.actor.readiness,
                 mailbox_depth=host.mailbox_depth,
                 active_intents=active,

@@ -8,7 +8,9 @@ import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
+import msgspec
 import pytest
 
 from qp_broker_sim import (
@@ -20,8 +22,11 @@ from qp_broker_sim import (
     SimExchange,
     SimMarketDataSource,
 )
-from qp_contracts.enums import AccountType, InstrumentClass, OrderBiz
+from qp_contracts.enums import AccountType, CancelState, InstrumentClass, OrderBiz, OrderState, StateSource
+from qp_contracts.model.account import OrderPage, PageReq
 from qp_contracts.model.common import ExecDomain as ContractDomain
+from qp_contracts.model.common import StreamCoord
+from qp_contracts.model.facts import OrderFact, OwnOrderKey
 from qp_contracts.model.market import InstrumentMeta, Quote, TradingCalendar
 from qp_contracts.model.target import (
     BookConfig,
@@ -139,6 +144,47 @@ def book_config(accounts: tuple[str, ...] = ("a1",)) -> BookConfig:
     )
 
 
+class BrokerProxy:
+    """Wraps the sim port: `offline` hides the session, `ghost_open` injects a live own order into scans."""
+
+    def __init__(self, inner: SimBrokerPort) -> None:
+        self.inner = inner
+        self.offline = False
+        self.ghost_open = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    def current_session(self, *, require_live: bool = True) -> Any:
+        return None if self.offline else self.inner.current_session(require_live=require_live)
+
+    async def scan_orders(self, *, account_id: str, trading_day: str, page: PageReq) -> OrderPage:
+        got = await self.inner.scan_orders(account_id=account_id, trading_day=trading_day, page=page)
+        if not self.ghost_open or page.offset != 0:
+            return got
+        dom = self.inner.domain
+        sess = self.inner.current_session(require_live=False)
+        ghost = OrderFact(
+            coord=StreamCoord(
+                domain=dom,
+                session_gen=sess.session_gen if sess else "1:1",
+                account_id=account_id,
+                epoch=None,
+                segment=0,
+                seq=0,
+            ),
+            order_key=OwnOrderKey(domain=dom, account_id=account_id, cid=f"{trading_day}:9:000001"),
+            owner=dom.identity,
+            version=1,
+            state=OrderState.ACCEPTED,
+            state_source=StateSource.BROKER,
+            filled_qty=0,
+            filled_amount_e4=0,
+            cancel_state=CancelState.NONE,
+        )
+        return msgspec.structs.replace(got, items=(*got.items, ghost))
+
+
 @dataclass
 class PyLauncher:
     script: Path
@@ -158,6 +204,7 @@ class Stack:
     clk: SimClock
     ex: SimExchange
     port: SimBrokerPort
+    proxy: BrokerProxy
     runtime: L2Runtime
     config: L2Config
     alerts: list[bytes] = field(default_factory=list)
@@ -195,6 +242,15 @@ class Stack:
         self.runtime.c.ops.seed_book_cash(strategy_id, 1)
         return cfg
 
+    def register_generation(self, cfg: BookConfig, strategy_id: str = "s1") -> int:
+        j = self.runtime.journal
+        with j.transaction() as uow:
+            ph = strategies.put_blob(uow, "PARAMS", "{}")
+            bh = strategies.put_blob(uow, "BOOK_CONFIG", book_config_body(cfg))
+            spec = strategies.GenerationSpec("demo:Strategy", "b" * 64, "e" * 64, ph, bh)
+            latest = strategies.latest_generation(uow.conn, strategy_id)
+            return strategies.register_generation(uow, strategy_id, spec, latest)
+
 
 StackFactory = Callable[..., Stack]
 
@@ -208,11 +264,12 @@ def stack_factory(tmp_path: Path) -> Iterator[StackFactory]:
         webhook: bool = False,
         init_db: bool = True,
         boot_seq: int = 1,
+        gateway: str = "gw1",
     ) -> Stack:
         t0 = at_us(DAY, "09:30:00")
         clk = SimClock(t0)
         cfg = SimBrokerConfig(
-            domain=ContractDomain(broker_id="sim", gateway_id="gw1", identity="qpx-g1"),
+            domain=ContractDomain(broker_id="sim", gateway_id=gateway, identity="qpx-g1"),
             monitor_identity="qpm-g1",
             trading_day=DAY,
             accounts=tuple(SimAccountConfig(a, CAP, AccountType.STOCK) for a in accounts),
@@ -256,6 +313,7 @@ def stack_factory(tmp_path: Path) -> Iterator[StackFactory]:
             ),
         )
         alerts: list[bytes] = []
+        proxy = BrokerProxy(port)
 
         def transport(url: str, body: bytes, timeout_s: float) -> None:
             alerts.append(body)
@@ -263,7 +321,7 @@ def stack_factory(tmp_path: Path) -> Iterator[StackFactory]:
         rt = L2Runtime(
             l2cfg,
             RuntimePorts(
-                broker_factory=lambda boot: port,
+                broker_factory=lambda boot: proxy,  # type: ignore[arg-type,return-value]
                 reference=ref_src,
                 launcher=launcher,
                 alert_transport=transport,
@@ -271,6 +329,6 @@ def stack_factory(tmp_path: Path) -> Iterator[StackFactory]:
             ),
             clock=clk.now_us,
         )
-        return Stack(tmp_path, clk, ex, port, rt, l2cfg, alerts)
+        return Stack(tmp_path, clk, ex, port, proxy, rt, l2cfg, alerts)
 
     yield make

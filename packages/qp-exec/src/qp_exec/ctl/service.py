@@ -22,12 +22,16 @@ from qp_contracts.ctl.actions import (
     AcceptedOpResult,
     AccountGatesResult,
     AccountOptParams,
+    AccountReqParams,
+    ActivityParams,
     AuditTailParams,
     BarrierCloseParams,
     BarrierCloseResult,
     ConfigBlobParams,
     CtlTopic,
     DataRestartParams,
+    DataSubscribersParams,
+    EnvRefsParams,
     FreezeParams,
     OkResult,
     OperationQueryParams,
@@ -48,6 +52,7 @@ from qp_contracts.ctl.actions import (
     StratSwitchParams,
     StratValidateParams,
     StratValidateResult,
+    TargetDetailParams,
     WithdrawParams,
 )
 from qp_contracts.ctl.errors import CtlCode
@@ -67,7 +72,7 @@ from qp_contracts.money import E8
 from qp_exec.ctl import views
 from qp_exec.ctl.errors import CtlError, map_exception
 from qp_exec.ctl.topics import TopicBus
-from qp_exec.journal import Journal, barriers, long_ops, pauses, strategies
+from qp_exec.journal import Journal, audit, barriers, lifecycle, long_ops, pauses, strategies
 from qp_exec.journal.audit import AuditOutcome, WriteBody, WriteRequest, WriteResult
 from qp_exec.journal.canonical import canonical_json, derived_id, sha256_hex
 from qp_exec.journal.db import UnitOfWork
@@ -140,6 +145,8 @@ class RuntimeHooks(Protocol):
     def data_run_id(self) -> str | None: ...
 
     def after_write(self, committed: CommittedWrite) -> None: ...
+
+    async def broker_quiet_blockers(self) -> list[str]: ...
 
 
 def _pause_scope(scope: Scope) -> PauseScope:
@@ -215,11 +222,12 @@ class CtlService:
         except Exception as exc:
             raise map_exception(exc) from exc
 
-    def handle_write(self, req: ValidatedCtlRequest, client: str) -> msgspec.Struct:
-        """Run one write synchronously on the writer connection; callers serialise via the server write lock."""
+    async def handle_write(self, req: ValidatedCtlRequest, client: str) -> msgspec.Struct:
+        """Run one write on the writer connection; callers serialise via the server write lock."""
         if client.startswith("qp-web") and not req.spec.web_allowed:
             raise CtlError(CtlCode.E_UNSUPPORTED, "action", "CLI-only action")
         try:
+            await self._pre_write(req, client)
             result, wres = self._write(req, client)
         except Exception as exc:
             raise map_exception(exc) from exc
@@ -232,6 +240,22 @@ class CtlService:
                 self.hook_errors += 1
                 self._bus.publish("module_changed", ("ctl.after_write",))
         return result
+
+    async def _pre_write(self, req: ValidatedCtlRequest, client: str) -> None:
+        """Broker evidence that needs I/O, gathered after the lifecycle gate and replay lookup (doc/02 §9.1).
+
+        `shutdown_verify`: two quiet paginated broker double scans on a live session; a replay of an already
+        committed request skips the scan and returns the first result.
+        """
+        if req.action != "shutdown_verify":
+            return
+        wr = self._write_request(req, client)
+        lifecycle.assert_write_allowed(self._journal.conn, wr)
+        if audit.lookup(self._journal.conn, wr.request_key) is not None:
+            return
+        blockers = await self._hooks.broker_quiet_blockers()
+        if blockers:
+            raise CtlError(CtlCode.E_CONFLICT, "broker_scan", "; ".join(blockers)[:256])
 
     # ------------------------------------------------------------------ reads
 
@@ -272,6 +296,14 @@ class CtlService:
             "operations": lambda p: lambda c: views.operations(c, active_only=_as(p, OperationsParams).active_only),
             "strategy_catalog": lambda p: lambda c: views.strategy_catalog(c, _as(p, StrategyOptParams).strategy_id),
             "strategy_generations": lambda p: self._generations_reader(_as(p, StrategyGenerationsParams)),
+            "book_ledger": lambda p: self._account_reader(p, views.book_ledger),
+            "open_intents": lambda p: self._account_reader(p, views.open_intents),
+            "ledger_detail": lambda p: lambda c: views.ledger_detail(c, _as(p, StrategyOptParams).strategy_id),
+            "baselines": lambda _p: views.baselines,
+            "target_detail": lambda p: lambda c: views.target_detail(c, _as(p, TargetDetailParams)),
+            "activity": lambda p: lambda c: views.activity(c, _as(p, ActivityParams)),
+            "data_subscribers": lambda p: self._subscribers_reader(_as(p, DataSubscribersParams)),
+            "env_refs": lambda p: lambda c: views.env_refs(c, _as(p, EnvRefsParams).env_id),
             "config_blob": lambda p: (
                 lambda c: views.config_blob(c, _as(p, ConfigBlobParams).kind, _as(p, ConfigBlobParams).sha256)
             ),
@@ -286,6 +318,15 @@ class CtlService:
                 views.account_gate_view(c, i.account_id, i.account_type, i.readiness, i.actor_ready) for i in infos
             )
         )
+
+    def _account_reader(self, p: msgspec.Struct, fn: Callable[[sqlite3.Connection, str], msgspec.Struct]) -> DbReader:
+        account_id = _as(p, AccountReqParams).account_id
+        if account_id not in {i.account_id for i in self._hooks.accounts()}:
+            raise CtlError(CtlCode.E_NOT_FOUND, "account_id")
+        return lambda c: fn(c, account_id)
+
+    def _subscribers_reader(self, _p: DataSubscribersParams) -> DbReader:
+        return lambda _c: views.data_subscribers()
 
     def _risk_reader(self) -> DbReader:
         queues, fee = self._hooks.queues(), self._hooks.fee_overflow_accounts()
@@ -353,11 +394,30 @@ class CtlService:
 
     def _w_resume(self, req: ValidatedCtlRequest, client: str) -> tuple[msgspec.Struct, WriteResult]:
         p = _as(req.params, ResumeParams)
-        kind = (p.require_kind or PauseKind.MANUAL).value
-        if client.startswith("qp-web") and kind != PauseKind.MANUAL.value:
+        web = client.startswith("qp-web")
+        if web and p.require_kind not in (None, PauseKind.MANUAL):
             raise CtlError(CtlCode.E_UNSUPPORTED, "require_kind", "only MANUAL pauses can be resumed from Web")
-        wr = self._write_request(req, client, target_ref=p.pause_id)
-        w = self._journal.resume(wr, p.pause_id, p.pause_ver, kind)
+        pinned = PauseKind.MANUAL.value if web else (None if p.require_kind is None else p.require_kind.value)
+
+        def body(uow: UnitOfWork) -> WriteBody:
+            kind = pinned
+            if kind is None:
+                current = pauses.get(uow.conn, p.pause_id)
+                if current is None:
+                    raise NotFoundError(f"pause {p.pause_id} not found")
+                kind = current.kind
+            released = pauses.release(uow, p.pause_id, p.pause_ver, kind)
+            after = {"pause_ver": released.pause_ver, "state": released.state}
+            return WriteBody(
+                AuditOutcome(
+                    "OK",
+                    {"pause_id": released.pause_id, "pause_ver": released.pause_ver, "state": released.state},
+                    before_state={"pause_ver": p.pause_ver, "state": "ACTIVE", "kind": kind},
+                    after_state=after,
+                )
+            )
+
+        w = self._journal.execute(self._write_request(req, client, target_ref=p.pause_id), body)
         return PauseResult(pause_id=p.pause_id, pause_ver=_i(w, "pause_ver"), audit_id=w.audit_id), w
 
     def _w_shutdown(self, req: ValidatedCtlRequest, client: str) -> tuple[msgspec.Struct, WriteResult]:
@@ -419,11 +479,15 @@ class CtlService:
 
     def _w_data_restart(self, req: ValidatedCtlRequest, client: str) -> tuple[msgspec.Struct, WriteResult]:
         p = _as(req.params, DataRestartParams)
-        if self._hooks.data_run_id() != p.run_id:
-            raise CtlError(CtlCode.E_CONFLICT, "run_id", "qp-data run_id mismatch")
-        outcome = AuditOutcome("OK", {"run_id": p.run_id})
+
+        def body(_uow: UnitOfWork) -> WriteBody:
+            # instance binding (CAS) runs after the journal's lifecycle gate and request_key replay
+            if self._hooks.data_run_id() != p.run_id:
+                raise CtlError(CtlCode.E_CONFLICT, "run_id", "qp-data run_id mismatch")
+            return WriteBody(AuditOutcome("OK", {"run_id": p.run_id}))
+
         wr = self._write_request(req, client, target_ref=p.run_id)
-        return OkResult(), self._journal.execute(wr, lambda _u: WriteBody(outcome))
+        return OkResult(), self._journal.execute(wr, body)
 
     def _pause_body(self, req: ValidatedCtlRequest, p: PauseParams) -> Callable[[UnitOfWork], WriteBody]:
         scope = _pause_scope(req.scope)
