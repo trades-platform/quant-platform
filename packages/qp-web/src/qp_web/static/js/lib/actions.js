@@ -96,3 +96,27 @@ export class ReceiptLedger {
     return this.list().find((r) => r.state === 'UNKNOWN' && r.action === action && r.scope_key === scopeKey) ?? null;
   }
 }
+
+/**
+ * What a receipt read means (§4.2). Only a 200 answer is evidence about the write; 501/503/409/other failures are
+ * "could not read", never "not committed". `retry` says whether a later attempt may help.
+ */
+export function receiptOutcome(status, body) {
+  if (status === 200) {
+    const o = body?.outcome;
+    if (o === 'COMMITTED') return { state: 'EXECUTED', note: '回执确认：已提交（首次结果）', done: true };
+    if (o === 'KEY_REUSED') return { state: 'CONFLICT', note: '该请求键已用于另一请求', done: true };
+    if (o === 'PRIOR_BOOT') return { state: 'UNKNOWN', note: '记录属于上一轮启动，仅展示', done: true };
+    if (o === 'NOT_FOUND') return { state: 'UNKNOWN', note: null, done: false, notFound: true };
+    return { state: 'UNKNOWN', note: '回执应答无法识别：结果仍未知', done: true };
+  }
+  const code = body?.code ?? null;
+  if (status === 501 || code === 'E_CAPABILITY') {
+    return { state: 'UNKNOWN', note: '此 L2 不支持回执查询：结果仍未知，请用主机 CLI 查询（qp admin operation）', done: true };
+  }
+  if (status === 503 || status === 0) {
+    return { state: 'UNKNOWN', note: `回执查询失败（${code ?? 'qp-web 不可达'}）：L2 或控制台不可达，结果仍未知`, done: false };
+  }
+  const what = code === null ? String(status) : `${status} ${code}`;
+  return { state: 'UNKNOWN', note: `回执查询失败（${what}）：结果仍未知`, done: status === 400 };
+}

@@ -4,7 +4,7 @@ import { CAPACITY_RETRY_MS, Watchdog, transportState } from './lib/sse.js';
 import { validateEvent, validateMeta, validateViewMeta } from './lib/guards.js';
 import { liveness } from './lib/liveness.js';
 import { isSubscribable, viewPath } from './lib/viewkey.js';
-import { ACCEPTED } from './lib/store.js';
+import { DROP_FENCE } from './lib/store.js';
 
 const META_POLL_MS = 5_000;
 const TICK_MS = 1_000;
@@ -35,6 +35,7 @@ export function createConnection({ store, now = () => performance.now() }) {
     });
     return {
       meta: st.meta, transport, live: lv.live, reason: lv.reason, l2AgeMs: wd.l2AgeMs(),
+      webNowUs: wd.estimatedWebNowUs()?.toString() ?? null,
       writesLocked: store.writesLocked, capabilities: new Set(st.meta?.l2?.connected?.capabilities ?? []),
       jobs: [...st.jobs.values()], instance: store.instance,
     };
@@ -78,7 +79,7 @@ export function createConnection({ store, now = () => performance.now() }) {
         ver: resp.headers.get('QP-View-Ver'),
         stale: resp.headers.get('QP-Stale') === 'true' ? true : resp.headers.get('QP-Stale') === 'false' ? false : null,
       });
-      if (ok !== ACCEPTED) setTimeout(() => fetchView(key), 200);
+      if (ok === DROP_FENCE) setTimeout(() => fetchView(key), 200);
     } else if (resp.status === 200) {
       let doc = null;
       try {
@@ -89,7 +90,7 @@ export function createConnection({ store, now = () => performance.now() }) {
       if (myEpoch !== epoch) return;
       if (!doc || !validateViewMeta(doc.meta) || doc.meta.key !== key) {
         store.markFailed(key);
-      } else if (store.accept(token, doc, resp.headers.get('ETag')) !== ACCEPTED) {
+      } else if (store.accept(token, doc, resp.headers.get('ETag')) === DROP_FENCE) {
         setTimeout(() => fetchView(key), 200);
       }
     } else {

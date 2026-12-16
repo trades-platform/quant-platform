@@ -32,7 +32,7 @@ class SseClient:
     def push(self, event: str, data: Any, slot: str | None = None) -> None:
         if self.closed:
             return
-        key = slot or f"{event}:{len(self.pending)}:{secrets.token_hex(4)}"
+        key = "stale" if event == "stale" else slot or f"{event}:{len(self.pending)}:{secrets.token_hex(4)}"
         if event == "stale" and "stale" in self.pending:
             _, prev = self.pending["stale"]
             if prev.get("all") or data.get("all"):
@@ -96,7 +96,7 @@ class SseHub:
             self.send_to(client_id, "upd", payload, f"upd:{key}")
 
     def stale(self, keys: list[str] | None) -> None:
-        self.broadcast("stale", {"all": True} if keys is None else {"keys": sorted(keys)})
+        self.broadcast("stale", {"all": True} if keys is None else {"keys": sorted(keys)}, "stale")
 
     def rehello(self) -> None:
         for cid in list(self.clients):

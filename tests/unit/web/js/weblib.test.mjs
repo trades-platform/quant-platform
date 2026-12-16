@@ -146,3 +146,95 @@ test('watchdog fails closed on a backwards clock; first stream is "connecting"; 
   assert.equal(sse.transportState({ streamAlive: false, metaOk: true, capacity: true, everConnected: false }), 'capacity');
   assert.equal(sse.transportState({ streamAlive: false, metaOk: false, capacity: false, everConnected: false }), 'console_down');
 });
+
+test('CLI templates follow the qp admin parser (argv shape)', async () => {
+  const c = await import(lib('cli.js'));
+  assert.equal(c.CLI_STATUS, 'qp admin status');
+  assert.equal(
+    c.cliBarrierClose({ scope_level: 'ACCOUNT', account_id: 'acc_a', symbol: null, barrier_id: '11', state_ver: '3' }),
+    'qp admin barrier-close --account acc_a --barrier-id 11 --barrier-ver 3 --evidence "<evidence-file>" --reason "<reason>"',
+  );
+  assert.equal(
+    c.cliBarrierClose({ scope_level: 'SYMBOL', account_id: 'acc_a', symbol: '600519.SH', barrier_id: '12', state_ver: '4' }),
+    'qp admin unfreeze --account acc_a --symbol 600519.SH --barrier-id 12 --barrier-ver 4 --evidence "<evidence-file>" --reason "<reason>"',
+  );
+  assert.equal(
+    c.cliResume({ pause_id: 'p-2', pause_ver: '3', kind: 'SHUTDOWN', verify_audit_id: '77', scope_key: 'BOOK:alpha_1:main' }),
+    'qp admin resume --pause-id p-2 --pause-ver 3 --kind SHUTDOWN --verify-audit-id 77 --scope BOOK --target alpha_1:main --reason "<reason>"',
+  );
+  assert.equal(c.cliScopeArgs('GLOBAL'), '--scope GLOBAL');
+  assert.equal(c.cliScopeArgs('ACCOUNT:acc_a'), '--scope ACCOUNT --target acc_a');
+  assert.equal(c.cliShutdownVerify({ pause_id: 'p-2', pause_ver: '3' }), 'qp admin shutdown-verify --pause-id p-2 --pause-ver 3 --reason "<reason>"');
+  for (const cmd of [c.cliResume({ pause_id: 'p', pause_ver: '1', kind: 'EMERGENCY', verify_audit_id: null, scope_key: 'GLOBAL' })]) {
+    assert.doesNotMatch(cmd, /qp ctl|--state-ver|--scope [A-Z]+:/);
+  }
+});
+
+test('receipt reads: only a 200 NOT_FOUND means "no committed record yet"; read failures stay distinct', () => {
+  const o = ac.receiptOutcome;
+  assert.equal(o(200, { outcome: 'COMMITTED' }).state, 'EXECUTED');
+  assert.deepEqual([o(200, { outcome: 'NOT_FOUND' }).notFound, o(200, { outcome: 'NOT_FOUND' }).done], [true, false]);
+  const cap = o(501, { origin: 'web', code: 'E_CAPABILITY', capability: 'audit_receipt' });
+  assert.equal(cap.done, true);
+  assert.match(cap.note, /不支持回执查询/);
+  const down = o(503, { code: 'E_L2_UNAVAILABLE' });
+  assert.equal(down.done, false);
+  assert.match(down.note, /E_L2_UNAVAILABLE/);
+  const conflict = o(409, { origin: 'l2', code: 'E_INTERNAL' });
+  assert.match(conflict.note, /409 E_INTERNAL/);
+  for (const r of [cap, down, conflict, o(0, null)]) {
+    assert.equal(r.state, 'UNKNOWN');
+    assert.equal(r.notFound, undefined);
+    assert.doesNotMatch(r.note, /未见已提交记录|未执行/);
+  }
+});
+
+const pv = await import(lib('preview.js'));
+const pause = { pause_id: 'p-1', kind: 'MANUAL', scope_key: 'GLOBAL', pause_ver: '2' };
+const view = (over = {}) => ({
+  pause, complete: true, evidence_digest: 'd'.repeat(64),
+  paths: [{ strategy_id: 's', book: 'main', may_trade: true }, { strategy_id: 't', book: 'main', may_trade: false }],
+  strategies: [
+    { strategy_id: 's', target: { book: 'main', abs_deadline_us: '9007199254740993000' } },
+    { strategy_id: 't', target: { book: 'main', abs_deadline_us: '5' } },
+  ],
+  ...over,
+});
+const vmeta = (over = {}) => ({ web_instance: 'w', cache_epoch: '3', boot_seq: '7', stale: false, ...over });
+const ok = () => ({ status: 200, body: { meta: vmeta(), view: view(), digest_ok: true } });
+const base = { shown: { meta: vmeta(), data: view() }, pause, webNowUs: '1', instance: vmeta(), ctx: { boot_seq: '7' } };
+
+test('resume confirm: instance, epoch, boot, four pause fields, digest and target deadline are all checked', () => {
+  assert.equal(pv.confirmCheck({ ...base, ...ok() }), null);
+  const bad = [
+    { status: 503, body: { code: 'E_L2_UNAVAILABLE' } },
+    { ...ok(), body: { ...ok().body, meta: vmeta({ web_instance: 'w2' }) } },
+    { ...ok(), body: { ...ok().body, meta: vmeta({ cache_epoch: '4' }) } },
+    { ...ok(), body: { ...ok().body, meta: vmeta({ boot_seq: '8' }) } },
+    { ...ok(), body: { ...ok().body, meta: vmeta({ stale: true }) } },
+    { ...ok(), body: { ...ok().body, digest_ok: false } },
+    { ...ok(), body: { ...ok().body, view: view({ evidence_digest: 'e'.repeat(64) }) } },
+    { ...ok(), body: { ...ok().body, view: view({ complete: false }) } },
+    ...['pause_id', 'kind', 'scope_key', 'pause_ver'].map((k) => ({ ...ok(), body: { ...ok().body, view: view({ pause: { ...pause, [k]: 'x' } }) } })),
+  ];
+  for (const b of bad) assert.notEqual(pv.confirmCheck({ ...base, ...b }), null, JSON.stringify(b).slice(0, 120));
+  assert.notEqual(pv.confirmCheck({ ...base, ...ok(), instance: vmeta({ cache_epoch: '9' }) }), null);
+  assert.notEqual(pv.confirmCheck({ ...base, ...ok(), ctx: { boot_seq: '8' } }), null);
+  assert.notEqual(pv.confirmCheck({ ...base, ...ok(), webNowUs: '9007199254740993000' }), null);
+});
+
+test('preview expiry uses only may_trade targets and exact decimal comparison', () => {
+  assert.equal(pv.previewDeadline(view()), '9007199254740993000');
+  assert.equal(pv.previewExpired(view(), '9007199254740992999'), null);
+  assert.match(pv.previewExpired(view(), '9007199254740993000'), /到期/);
+  assert.match(pv.previewExpired(view(), null), /时钟未知/);
+  assert.equal(pv.previewExpired(view({ paths: [] }), null), null);
+});
+
+test('deploy CAS expectations come from the live catalog; unknown catalog blocks', async () => {
+  const cas = await import(lib('cas.js'));
+  const live = { state: 'LIVE', data: { items: [{ strategy_id: 's', latest_generation: '4', active_generation: '3', book_ver: '9' }] } };
+  assert.deepEqual(cas.deployExpect(live, 's'), { block: null, latest: '4', active: '3', bookVer: '9' });
+  assert.deepEqual(cas.deployExpect(live, 'new_one'), { block: null, latest: null, active: null, bookVer: null });
+  for (const v of [{ state: 'STALE', data: live.data }, { state: 'NOT_LOADED' }, null]) assert.notEqual(cas.deployExpect(v, 's').block, null);
+});

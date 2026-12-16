@@ -89,13 +89,17 @@ def _has_str(t: mi.Type) -> bool:
     return False
 
 
-def _struct_of(t: mi.Type) -> mi.StructType | None:
+def _struct_of(t: mi.Type, value: dict[str, Any]) -> mi.StructType | None:
+    """The struct schema for a JSON object; tagged unions are resolved by the object's own tag value."""
     if isinstance(t, mi.StructType):
         return t
     if isinstance(t, mi.UnionType):
         structs = [x for x in t.types if isinstance(x, mi.StructType)]
         if len(structs) == 1:
             return structs[0]
+        for st in structs:
+            if st.tag_field is not None and value.get(st.tag_field) == st.tag:
+                return st
     return None
 
 
@@ -133,7 +137,7 @@ def _convert(value: Any, t: mi.Type, path: str) -> Any:
             return value
         return [_convert(v, item, f"{path}[{i}]") for i, v in enumerate(value)]
     if isinstance(value, dict):
-        st = _struct_of(t)
+        st = _struct_of(t, value)
         if st is not None:
             fields = {f.encode_name: f.type for f in st.fields}
             return {k: _convert(v, fields[k], f"{path}.{k}") if k in fields else v for k, v in value.items()}

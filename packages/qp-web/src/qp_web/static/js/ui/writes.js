@@ -1,5 +1,5 @@
 import { html, useEffect, useState } from '../lib/preact.js';
-import { ReceiptLedger, classify, errorText, newRequestKey } from '../lib/actions.js';
+import { ReceiptLedger, classify, errorText, newRequestKey, receiptOutcome } from '../lib/actions.js';
 import { postJson } from '../lib/http.js';
 import { StatusBadge } from './status.js';
 import { useSnapshot } from './context.js';
@@ -21,12 +21,15 @@ const RECOVERY_DELAYS_MS = [1_000, 3_000, 10_000];
 
 async function recover(receipt, attempt = 0) {
   const r = await postJson('/api/actions/audit-receipt', { route: receipt.route, ...receipt.body });
-  const outcome = r.body?.outcome;
-  if (outcome === 'COMMITTED') ledger.update(receipt.request_key, { state: 'EXECUTED', note: '回执确认：已提交（首次结果）', result: r.body.receipt });
-  else if (outcome === 'KEY_REUSED') ledger.update(receipt.request_key, { state: 'CONFLICT', note: '该请求键已用于另一请求' });
-  else if (outcome === 'PRIOR_BOOT') ledger.update(receipt.request_key, { state: 'UNKNOWN', note: '记录属于上一轮启动，仅展示' });
-  else if (attempt + 1 < RECOVERY_DELAYS_MS.length) setTimeout(() => recover(receipt, attempt + 1), RECOVERY_DELAYS_MS[attempt + 1]);
-  else ledger.update(receipt.request_key, { note: `截至 ${new Date().toLocaleTimeString()} 未见已提交记录（不等于未执行）` });
+  const out = receiptOutcome(r.status, r.body);
+  const last = attempt + 1 >= RECOVERY_DELAYS_MS.length;
+  if (out.done || last) {
+    const note = out.notFound ? `截至 ${new Date().toLocaleTimeString()} 未见已提交记录（不等于未执行）` : out.note;
+    ledger.update(receipt.request_key, { state: out.state, note, result: r.body?.receipt ?? null });
+  } else {
+    if (out.note) ledger.update(receipt.request_key, { note: out.note });
+    setTimeout(() => recover(receipt, attempt + 1), RECOVERY_DELAYS_MS[attempt + 1]);
+  }
   notify();
 }
 

@@ -96,6 +96,7 @@ class FakeL2:
     answer_pings: bool = True
     drop_on_write: bool = False
     port: int = 0
+    topic_vers: dict[str, int] = field(default_factory=dict)
     _server: asyncio.base_events.Server | None = None
     _conns: list[tuple[CtlServerConn, asyncio.StreamWriter]] = field(default_factory=list)
 
@@ -131,7 +132,7 @@ class FakeL2:
         if req.action == "watch":
             from qp_contracts.ctl.actions import WatchResult
 
-            return WatchResult(sub_id=1, topic_vers={})
+            return WatchResult(sub_id=1, topic_vers=dict(self.topic_vers))  # type: ignore[arg-type]
         if req.action == "account_gates":
             return gate_result()
         if req.action == "resume_preview":
@@ -178,9 +179,14 @@ class FakeL2:
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
 
-    async def emit(self, topic: str, keys: tuple[str, ...] = ()) -> None:
+    async def emit(
+        self, topic: str, keys: tuple[str, ...] = (), *, topic_ver: int | None = None, boot_seq: int | None = None
+    ) -> None:
+        ver = self.topic_vers.get(topic, 0) + 1 if topic_ver is None else topic_ver
+        self.topic_vers[topic] = max(self.topic_vers.get(topic, 0), ver)
+        boot = self.boot_seq if boot_seq is None else boot_seq
         for conn, writer in list(self._conns):
-            conn.queue_event(CtlEvent(sub_id=1, topic=topic, boot_seq=self.boot_seq, topic_ver=2, ts_us=1, keys=keys))  # type: ignore[arg-type]
+            conn.queue_event(CtlEvent(sub_id=1, topic=topic, boot_seq=boot, topic_ver=ver, ts_us=1, keys=keys))  # type: ignore[arg-type]
             writer.write(conn.data_to_send(now_us=1_800_000_000_000_000))
             with contextlib.suppress(ConnectionError):
                 await writer.drain()

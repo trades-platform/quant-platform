@@ -14,6 +14,7 @@ import { useSnapshot, useView } from '../ui/context.js';
 import { pageCtx, submitWrite } from '../ui/writes.js';
 import { cliResume } from '../lib/cli.js';
 import { prevDec } from '../lib/decimal.js';
+import { deployExpect } from '../lib/cas.js';
 import { ActionButton, NotWired, Page, ProcBadge, writeBlock } from './common.js';
 
 const TERMINAL = new Set(['SUCCEEDED', 'FAILED', 'TIMED_OUT', 'INTERRUPTED']);
@@ -306,6 +307,7 @@ function bookObject(text) {
 export function WizardPage({ strategyId = null }) {
   const snap = useSnapshot();
   const ri = useView('runtime_info');
+  const catalog = useView('strategy_catalog');
   const [step, setStep] = useState(0);
   const [sid, setSid] = useState(strategyId ?? '');
   const [code, setCode] = useState({ wheel_sha256: '', entry_point: '', env_id: '' });
@@ -315,6 +317,7 @@ export function WizardPage({ strategyId = null }) {
   const [out, setOut] = useState({});
   const say = (k, v) => setOut((o) => ({ ...o, [k]: v }));
   const idOk = STRATEGY_ID_RE.test(sid);
+  const cas = deployExpect(catalog, sid);
   const spec = { ...code, ...hashes };
   const field = (obj, set, k) => html`<label>${k} <input value=${obj[k]} onInput=${(e) => set({ ...obj, [k]: e.currentTarget.value })} /></label>`;
   const steps = [
@@ -336,12 +339,12 @@ export function WizardPage({ strategyId = null }) {
     html`<div><button type="button" onClick=${async () => say('validate', (await postJson('/api/validate/strategy-spec', { strategy_id: sid, spec, params_canonical: paramsText, book_config: bookObject(bookText) })).body)}>校验（无副作用）</button>
       ${out.validate?.result ? html`<p><${StatusBadge} kind=${out.validate.result.valid ? 'STALE' : 'MANUAL_HOLD'} text=${out.validate.result.valid ? '校验通过（未登记）' : '校验失败'} /></p>
         <${Grid} rows=${[...out.validate.result.errors.map((e) => ({ t: '错误', e })), ...out.validate.result.warnings.map((e) => ({ t: '警告', e }))]} cols=${[{ key: 't', label: '类别' }, { key: 'e', label: '内容' }]} />` : out.validate ? html`<p>${out.validate.code}</p>` : null}</div>`,
-    html`<div><${ActionButton} label="登记（strat_deploy）" block=${writeBlock(snap, ri) ?? (idOk ? null : 'strategy_id 无效')} onClick=${async () => {
-        const r = await submitWrite(snap, pageCtx(snap, ri), 'strat-deploy', `STRATEGY:${sid}`, { strategy_id: sid, expected_latest_generation: null, spec, params_canonical: paramsText, book_config: bookObject(bookText) }, `登记 ${sid}`);
+    html`<div><${ActionButton} label="登记（strat_deploy）" block=${writeBlock(snap, ri) ?? (idOk ? cas.block : 'strategy_id 无效')} onClick=${async () => {
+        const r = await submitWrite(snap, pageCtx(snap, ri), 'strat-deploy', `STRATEGY:${sid}`, { strategy_id: sid, expected_latest_generation: cas.latest, spec, params_canonical: paramsText, book_config: bookObject(bookText) }, `登记 ${sid}`);
         say('deploy', r.body?.result ?? r.body); }} />
       ${out.deploy?.generation ? html`<p><span class="qp-intent" data-intent="RUNNING">已登记 #${out.deploy.generation}</span></p>` : null}</div>`,
-    html`<div><${ActionButton} label="激活（strat_switch）" danger=${true} block=${writeBlock(snap, ri, { caps: ['scoped_writes', 'switch_cas'] }) ?? (out.deploy?.generation ? null : '先登记')} onClick=${async () => {
-        const r = await submitWrite(snap, pageCtx(snap, ri), 'strat-switch', `STRATEGY:${sid}`, { strategy_id: sid, target_generation: out.deploy.generation, expected_active_generation: null, expected_book_ver: null }, `激活 ${sid}`);
+    html`<div><${ActionButton} label="激活（strat_switch）" danger=${true} block=${writeBlock(snap, ri, { caps: ['scoped_writes', 'switch_cas'] }) ?? (out.deploy?.generation ? cas.block : '先登记')} onClick=${async () => {
+        const r = await submitWrite(snap, pageCtx(snap, ri), 'strat-switch', `STRATEGY:${sid}`, { strategy_id: sid, target_generation: out.deploy.generation, expected_active_generation: cas.active, expected_book_ver: cas.bookVer }, `激活 ${sid}`);
         say('switch', r.cls); }} /> <small>可稍后在策略详情页激活</small></div>`,
     html`<div><p>启动请在策略详情页确认（今日已过的定点触发不补）。</p><a role="button" class="secondary" href=${idOk ? strategyHref(sid) : '/strategies'}>前往策略详情</a></div>`,
   ];
