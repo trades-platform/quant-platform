@@ -201,3 +201,27 @@ def test_full_scenario_replays_bit_identically(kit: ModuleType) -> None:
 
     first, second = once(), once()
     assert first == second and len(first) > 20
+
+
+def test_resync_facts_take_fresh_stream_coordinates(kit: ModuleType) -> None:
+    env = kit.make_env()
+
+    async def scenario() -> None:
+        await env.open()
+        await env.broker.place(kit.buy(1), session=env.token())
+        await env.broker.drain()
+        env.broker.inject_visibility_changed(kit.ACC)
+        await env.broker.drain()
+        await env.broker.reconnect(epoch="changed")
+        await env.broker.place(kit.buy(2), session=env.token())
+        await env.broker.drain()
+
+    kit.run(scenario())
+    stream = [f for f in env.sink.facts if isinstance(f, (OrderFact, TradeFact, ResyncFact))]
+    coords = [(f.coord.segment, f.coord.seq) for f in stream]
+    assert len(coords) == len(set(coords))
+    resyncs = [f for f in stream if isinstance(f, ResyncFact)]
+    assert [r.reason for r in resyncs] == ["VISIBILITY_CHANGED", "SERVER_RESYNC"]
+    assert all(r.next_seq == r.coord.seq + 1 for r in resyncs)
+    seqs = [f.coord.seq for f in stream]
+    assert seqs == sorted(seqs) and seqs == list(range(1, len(seqs) + 1))

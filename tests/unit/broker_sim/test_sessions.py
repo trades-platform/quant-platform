@@ -6,11 +6,11 @@ from types import ModuleType
 
 import pytest
 
-from qp_broker_sim import SimBrokerPort, SimSessionError
-from qp_contracts.enums import OrderState
+from qp_broker_sim import SimAccountConfig, SimBrokerPort, SimSessionError
+from qp_contracts.enums import AccountType, OrderBiz, OrderState
 from qp_contracts.model.account import PageReq
 from qp_contracts.model.facts import BrokerFact, OrderFact, ReadinessFact, ReplayDoneFact, SessionFact
-from qp_contracts.model.order import CancelAck, NotSent, Placed
+from qp_contracts.model.order import CancelAck, NotSent, OrderRequest, Placed
 
 
 def test_auth_metadata_and_session_fact_precede_replay(kit: ModuleType) -> None:
@@ -148,5 +148,32 @@ def test_open_twice_and_unknown_account_refused(kit: ModuleType) -> None:
         orders = [f for f in env.sink.facts if isinstance(f, OrderFact)]
         assert orders == [] and env.broker.current_session() is not None
         assert all(o.state is not OrderState.UNKNOWN for o in orders)
+
+    kit.run(scenario())
+
+
+def test_account_view_reports_available_cash_and_credit_collateral(kit: ModuleType) -> None:
+    credit = SimAccountConfig(account_id="acc_c", cash_e4=kit.CASH, account_type=AccountType.CREDIT)
+    stock = SimAccountConfig(account_id=kit.ACC, cash_e4=kit.CASH)
+    env = kit.make_env(accounts=(stock, credit))
+
+    async def scenario() -> None:
+        await env.broker.open(env.sink, [kit.ACC, "acc_c"], "EARLIEST")
+        await env.broker.place(kit.buy(1), session=env.token())
+        req = OrderRequest(
+            cid=kit.cid(2), account_id="acc_c", biz=OrderBiz.COLLATERAL_BUY, symbol=kit.SYM, qty=100, price_e4=kit.PX
+        )
+        await env.broker.place(req, session=env.token())
+        frozen = 100 * kit.PX + 50_000
+        sv = (await env.broker.account_view(account_id=kit.ACC, max_age_ms=1000)).asset.value
+        cv = (await env.broker.account_view(account_id="acc_c", max_age_ms=1000)).asset.value
+        assert sv is not None and cv is not None
+        assert (sv.cash_e4, sv.frozen_cash_e4, sv.collateral_buy_available_e4) == (kit.CASH - frozen, frozen, None)
+        assert (cv.cash_e4, cv.frozen_cash_e4, cv.collateral_buy_available_e4) == (
+            kit.CASH - frozen,
+            None,
+            kit.CASH - frozen,
+        )
+        assert sv.cash_e4 == env.ex.available_cash_e4(kit.ACC)
 
     kit.run(scenario())
