@@ -90,7 +90,16 @@ class SimWindowFeed:
         self._delivered_upto = 0
         self._scheduled: set[int] = set()
         self._n_sub = 0
+        # Every bar sealed after this connection started is published under some feed_seq, whether or not a
+        # window subscription covers it, so schedule-only hosts still see a moving watermark and intraday bars.
+        self._unpublished: list[Bar] = sorted(
+            (b for b in source.dataset.bars if b.bar_end_us + self.allowed_lateness_us > self.start_us),
+            key=lambda b: (b.bar_end_us, b.symbol, b.period, b.bar_start_us),
+        )
+        self._next_unpublished = 0
+        self._published_keys: set[tuple[str, str, int]] = set()
         source.status_listeners.append(self._on_source_status)
+        self.schedule_day(_day_of(self.start_us))
 
     # ------------------------------------------------------------------ WindowFeed
 
@@ -172,7 +181,7 @@ class SimWindowFeed:
             self._seq += 1
             seq = self._seq
             for sl in slices:
-                self.published.extend((seq, b) for b in sl.bars)
+                self._publish(seq, sl.bars)
             batches.append(
                 (
                     sub,
@@ -190,13 +199,34 @@ class SimWindowFeed:
                     ),
                 )
             )
+        rest: list[Bar] = []
+        while self._next_unpublished < len(self._unpublished):
+            bar = self._unpublished[self._next_unpublished]
+            if bar.bar_end_us > end_us:
+                break
+            self._next_unpublished += 1
+            if (bar.symbol, bar.period, bar.bar_start_us) not in self._published_keys:
+                rest.append(self.source.effective_bar(bar))
+        if rest:
+            # Not addressed to any subscription on this connection: counts as delivered once published.
+            self._seq += 1
+            self._publish(self._seq, rest)
+            self._mark_sent(self._seq)
         if self.reorder_same_instant:
             batches.reverse()
         for sub, batch in batches:
-            self._sent.add(batch.feed_seq)
-            while self._delivered_upto + 1 in self._sent:
-                self._delivered_upto += 1
+            self._mark_sent(batch.feed_seq)
             await sub.on_close(_with_upto(batch, self._delivered_upto))
+
+    def _publish(self, seq: int, bars: Sequence[Bar]) -> None:
+        for bar in bars:
+            self._published_keys.add((bar.symbol, bar.period, bar.bar_start_us))
+            self.published.append((seq, bar))
+
+    def _mark_sent(self, seq: int) -> None:
+        self._sent.add(seq)
+        while self._delivered_upto + 1 in self._sent:
+            self._delivered_upto += 1
 
     def _slice(self, sub: _Sub, day: str, period: TriggerPeriod, end_us: int) -> PeriodSlice:
         start_us = next(s for s, e in bar_windows(day, period) if e == end_us)

@@ -909,11 +909,14 @@ class SimExchange:
             )
         frozen_cash = sum(o.reserved_cash_e4 for o in self._open_orders(account_id))
         debt_total = sum(d.remaining_amount_e4 or 0 for d in acct.debts)
+        available_cash = acct.cash_e4 - frozen_cash
+        credit = acct.account_type is AccountType.CREDIT
         asset = AssetView(
             account_type=acct.account_type,
             total_asset_e4=acct.cash_e4 + mv_total,
-            cash_e4=acct.cash_e4,
-            frozen_cash_e4=frozen_cash,
+            cash_e4=available_cash,  # broker-reported available cash (already net of open-order freezes)
+            frozen_cash_e4=None if credit else frozen_cash,
+            collateral_buy_available_e4=available_cash if credit else None,
             market_value_e4=mv_total,
             net_asset_e4=acct.cash_e4 + mv_total - debt_total,
             fin_debt_e4=debt_total if acct.debts else None,

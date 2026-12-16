@@ -285,3 +285,47 @@ def test_partial_start_subscription_and_session_calendar(kit: ModuleType) -> Non
     assert cal.prev_trading_day(kit.DAY) == "20261215" and not cal.is_trading_day("20261219")
     assert cal.sessions("20261219") == () and len(cal.windows(kit.DAY, "60m")) == 4
     assert cal.at_us(kit.DAY, "14:50:00") == kit.t("14:50:00")
+
+
+def test_reference_only_source_supports_quote_subscription(kit: ModuleType) -> None:
+    clock = SimClock(kit.t("09:30:00"))
+    quote = Quote(symbol=kit.SYM, exch_ts_ms=0, recv_us=kit.t("09:30:01"), last_e4=kit.PX, source="sim", src_gen=0)
+    src = SimMarketDataSource(_dataset(kit, quotes=(quote,)), clock, roles=frozenset({"REFERENCE"}))
+    got: list[Quote] = []
+
+    async def on_quote(q: Quote) -> None:
+        got.append(q)
+
+    async def scenario() -> None:
+        sub = await src.subscribe_quotes([kit.SYM], on_quote)
+        src.schedule_quotes()
+        await clock.run_until(kit.t("09:30:01"))
+        assert [q.symbol for q in got] == [kit.SYM]
+        sub.close()
+        with pytest.raises(SimDataError, match="E_ROLE"):
+            await src.history(HistoryRequest(symbols=(kit.SYM,), period="5m", start_us=0, end_us=1))
+
+    kit.run(scenario())
+
+
+def test_schedule_only_connection_sees_sealed_intraday_bars(kit: ModuleType) -> None:
+    clock = SimClock(kit.t("09:00:00"))
+    src = SimMarketDataSource(_dataset(kit), clock, allowed_lateness_us=LATE)
+    feed = SimWindowFeed(src, clock)  # no window subscription at all
+
+    async def scenario() -> None:
+        await clock.run_until(kit.t("14:50:00"))
+        upto = feed.delivered_upto()
+        assert upto > 0
+        snap = feed.snapshot(upto)
+        five = await snap.bars(symbol=kit.SYM, period="5m", count=200)
+        today = [e for e in five.columns["bar_end_us"] if e > kit.t("09:00:00")]
+        assert today[-1] == kit.t("14:45:00") and len(today) == 24 + 21  # 14:50 bar seals at 14:50:03
+        hist = await snap.history(
+            HistoryRequest(symbols=(kit.SYM2,), period="60m", start_us=kit.t("09:30:00"), end_us=kit.t("15:00:00"))
+        )
+        assert hist.columns["bar_end_us"] == (kit.t("10:30:00"), kit.t("11:30:00"), kit.t("14:00:00"))  # type: ignore[union-attr]
+        early = await feed.snapshot(1).bars(symbol=kit.SYM, period="5m", count=200)
+        assert [e for e in early.columns["bar_end_us"] if e > kit.t("09:00:00")] == [kit.t("09:35:00")]
+
+    kit.run(scenario())

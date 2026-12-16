@@ -162,9 +162,10 @@ class SessionPort:
         for acct in self._accounts:
             log = self._logs()[acct]
             if resync:
-                self._cursor[acct] = log.last_seq
-                q.append(_Out(account_id=acct, lazy=partial(self._resync_fact, acct, "SERVER_RESYNC")))
+                # Facts emitted while disconnected are not replayed; the resync itself takes a fresh seq.
                 start_cursor = log.last_seq
+                self._cursor[acct] = start_cursor
+                q.append(_Out(account_id=acct, entry=self._append_resync(acct, "SERVER_RESYNC")))
             else:
                 start_cursor = 0 if start == "EARLIEST" else self._cursor[acct]
                 self._cursor[acct] = start_cursor
@@ -183,13 +184,13 @@ class SessionPort:
         if self._state == "AUTHENTICATED":
             self._state = "LIVE"
 
-    def _resync_fact(self, account_id: str, reason: Literal["SERVER_RESYNC", "VISIBILITY_CHANGED"]) -> BrokerFact:
-        last = self._logs()[account_id].last_seq
-        return ResyncFact(
-            coord=self.coord(account_id, last, self._ex.epoch, self._ex.segment),
-            next_seq=last + 1,
-            reason=reason,
-        )
+    def _append_resync(self, account_id: str, reason: Literal["SERVER_RESYNC", "VISIBILITY_CHANGED"]) -> LogEntry:
+        """Append a resync marker as a stream entry so it owns a fresh, never-reused `(segment, seq)`."""
+
+        def build(coord: StreamCoord) -> BrokerFact:
+            return ResyncFact(coord=coord, next_seq=coord.seq + 1, reason=reason)
+
+        return self._logs()[account_id].append(self._ex.epoch, self._ex.segment, build)
 
     def _replay_done(self, account_id: str, start_cursor: int) -> BrokerFact:
         cursor = self._cursor[account_id]
@@ -273,9 +274,7 @@ class SessionPort:
 
     def inject_visibility_changed(self, account_id: str) -> None:
         if self._state != "CLOSED":
-            self._queue.append(
-                _Out(account_id=account_id, lazy=partial(self._resync_fact, account_id, "VISIBILITY_CHANGED"))
-            )
+            self._append_resync(account_id, "VISIBILITY_CHANGED")  # delivered via the log listener
 
     # ------------------------------------------------------------------ stream paging
 

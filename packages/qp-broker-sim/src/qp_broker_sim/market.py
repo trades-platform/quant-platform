@@ -242,11 +242,13 @@ class SimMarketDataSource:
             max_symbols_per_call=self.max_symbols_per_call,
         )
 
-    def _require(self, role: Role) -> None:
+    def _require(self, *roles: Role) -> None:
+        """Fail closed unless the source holds at least one of `roles`."""
         if self._closed:
             raise SimDataError("E_CLOSED", "data source closed")
-        if role not in self.roles:
-            raise SimDataError("E_ROLE", f"{role} method unavailable on a source with roles {sorted(self.roles)}")
+        if not self.roles.intersection(roles):
+            wanted = "/".join(roles)
+            raise SimDataError("E_ROLE", f"{wanted} method unavailable on a source with roles {sorted(self.roles)}")
 
     def visible_bars(self, symbol: str, period: str, *, as_of_us: int) -> list[Bar]:
         return [
@@ -275,7 +277,7 @@ class SimMarketDataSource:
         symbols: Sequence[str],
         on_quote: Callable[[Quote], Awaitable[None]],
     ) -> _QuoteSubscription:
-        self._require("SIGNAL")
+        self._require("SIGNAL", "REFERENCE")  # REFERENCE caches subscribe to quotes as well
         sub = _QuoteSubscription(self, frozenset(symbols), on_quote)
         self._subs.append(sub)
         return sub
