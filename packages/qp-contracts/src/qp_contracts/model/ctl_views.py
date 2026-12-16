@@ -38,6 +38,7 @@ from qp_contracts.ids import (
     PosI64,
     RequestKey,
     RunId,
+    ScopeKeyStr,
     Sha256Hex,
     ShortStr,
     SourceId,
@@ -333,6 +334,8 @@ class StrategyCatalogItem(QpStruct, frozen=True, kw_only=True):
     last_run: LastRunRef | None = None
     note: str = ""
     recent_generations: tuple[GenerationSummaryView, ...] = ()
+    # Producer sets this only with the switch_cas capability; None then means "no book row yet" (first activation).
+    book_ver: NonNegI64 | None = None
 
 
 class StrategyCatalogView(QpStruct, frozen=True, kw_only=True):
@@ -424,7 +427,7 @@ class AuditEntryView(QpStruct, frozen=True, kw_only=True):
     audit_id: PosI64
     request_key: RequestKey
     action: ShortStr
-    scope_key: ShortStr
+    scope_key: ScopeKeyStr
     target_ref: ShortStr = ""
     operation_id: ShortStr | None = None
     os_user: ShortStr
@@ -443,7 +446,7 @@ class LongOperationView(QpStruct, frozen=True, kw_only=True):
     request_key: RequestKey
     action: ShortStr
     strategy_id: StrategyId | None = None
-    scope_key: ShortStr
+    scope_key: ScopeKeyStr
     boot_seq: PosI64
     phase: ShortStr
     state: LongOpState
@@ -479,6 +482,15 @@ class StrategyProcessView(QpStruct, frozen=True, kw_only=True):
     exit_code: Int64 | None = None
 
 
+class CurrentTargetRef(QpStruct, frozen=True, kw_only=True):
+    book: BookId
+    generation: Generation
+    target_id: TargetId
+    state: TargetState
+    state_ver: PosI64
+    blocked: tuple[BlockedReason, ...] = ()
+
+
 class StrategySessionView(QpStruct, frozen=True, kw_only=True):
     strategy_id: StrategyId
     active_generation: Generation | None = None
@@ -492,6 +504,10 @@ class StrategySessionView(QpStruct, frozen=True, kw_only=True):
     plan_hash: Sha256Hex | None = None
     plan_summary: TriggerPlanSummary | None = None
     triggers: TriggerCounters | None = None
+    # With current_targets: one row per registered strategy and () means "no active target".
+    current_targets: tuple[CurrentTargetRef, ...] = ()
+    loop_lag_ms: NonNegI64 | None = None
+    data_lag_ms: NonNegI64 | None = None
 
 
 class StrategySessionsView(QpStruct, frozen=True, kw_only=True):
@@ -509,6 +525,9 @@ class BarrierRowView(QpStruct, frozen=True, kw_only=True):
     baseline_id: ShortStr | None = None
     created_us: Int64
     updated_us: Int64
+    # (domain, account_id, segment) is the comparison key against watermarks and replay marks; None means unknown.
+    domain: ExecDomain | None = None
+    segment: NonNegI64 | None = None
 
 
 class WatermarkRowView(QpStruct, frozen=True, kw_only=True):
@@ -520,6 +539,8 @@ class WatermarkRowView(QpStruct, frozen=True, kw_only=True):
     verified_seq: NonNegI64
     verified_by: ShortStr
     baseline_id: ShortStr | None = None
+    observe_all: bool | None = None
+    domain: ExecDomain | None = None
 
 
 class ReplayMarkRowView(QpStruct, frozen=True, kw_only=True):
@@ -530,6 +551,7 @@ class ReplayMarkRowView(QpStruct, frozen=True, kw_only=True):
     cursor_seq: NonNegI64
     trusted_origin: bool
     recorded_us: Int64
+    domain: ExecDomain | None = None
 
 
 class BarriersView(QpStruct, frozen=True, kw_only=True):
@@ -589,7 +611,7 @@ class LedgerDetailView(QpStruct, frozen=True, kw_only=True):
 class PauseRowView(QpStruct, frozen=True, kw_only=True):
     pause_id: ShortStr
     scope_type: Literal["GLOBAL", "ACCOUNT", "STRATEGY", "BOOK"]
-    scope_key: ShortStr
+    scope_key: ScopeKeyStr
     kind: PauseKind
     pause_ver: PosI64
     state: Literal["ACTIVE", "RELEASED"]
@@ -617,3 +639,161 @@ class RiskQueuesView(QpStruct, frozen=True, kw_only=True):
 class FreezeReasonMeta(QpStruct, frozen=True, kw_only=True):
     reason: FreezeReason
     summary: ShortStr
+
+
+# --- resume_preview: read-only impact preview for resuming one MANUAL pause ---
+
+PreviewBlocker = Literal[
+    "NO_LEASE",
+    "NO_ACTIVE_TARGET",
+    "TARGET_EXPIRED",
+    "GATEWAY_PAUSED",
+    "OTHER_PAUSE",
+    "ACCOUNT_BARRIER",
+    "ALL_LEGS_SYMBOL_HELD",
+    "SESSION_NOT_LIVE",
+    "ACCOUNT_UNKNOWN",
+]
+# Gates that only concern the current target; a new target is not blocked by them.
+PREVIEW_TARGET_ONLY_BLOCKERS: tuple[PreviewBlocker, ...] = (
+    "NO_ACTIVE_TARGET",
+    "TARGET_EXPIRED",
+    "ALL_LEGS_SYMBOL_HELD",
+)
+PreviewPartial = Literal["FEE_OVERFLOW_OPENING", "SOME_LEGS_SYMBOL_HELD"]
+# Reasons defined today for complete == false; the wire field stays ShortStr so new reasons still decode.
+PREVIEW_INCOMPLETE_REASONS: tuple[str, ...] = (
+    "PATHS_OVER_LIMIT",
+    "LEGS_OVER_LIMIT",
+    "BARRIERS_OVER_LIMIT",
+    "ACCOUNTS_OVER_LIMIT",
+    "STRATEGIES_OVER_LIMIT",
+    "PAUSES_OVER_LIMIT",
+    "INCONSISTENT",
+)
+
+PREVIEW_MAX_PAUSES = 64
+PREVIEW_MAX_ACCOUNTS = 64
+PREVIEW_MAX_STRATEGIES = 64
+PREVIEW_MAX_PATHS = 256
+PREVIEW_MAX_LEGS_TOTAL = 4096
+PREVIEW_MAX_ACCOUNT_BARRIERS = 32
+PREVIEW_MAX_SYMBOL_BARRIERS = 256
+
+
+class PreviewBarrierRef(QpStruct, frozen=True, kw_only=True):
+    barrier_id: PosI64
+    state_ver: PosI64
+    state: ShortStr
+    symbol: Symbol | None = None
+
+
+class PreviewPause(QpStruct, frozen=True, kw_only=True):
+    pause_id: ShortStr
+    kind: PauseKind
+    scope_key: ScopeKeyStr
+    pause_ver: PosI64
+
+
+class PreviewAccount(QpStruct, frozen=True, kw_only=True):
+    account_id: AccountId
+    readiness: Readiness
+    unknown_cnt: NonNegI64
+    account_barriers: tuple[PreviewBarrierRef, ...] = ()
+    symbol_barriers: tuple[PreviewBarrierRef, ...] = ()
+
+
+class PreviewLeg(QpStruct, frozen=True, kw_only=True):
+    symbol: Symbol
+    barrier_id: PosI64 | None = None
+    barrier_state_ver: PosI64 | None = None
+
+    def __post_init__(self) -> None:
+        if (self.barrier_id is None) != (self.barrier_state_ver is None):
+            raise ValueError("PreviewLeg.barrier_id and barrier_state_ver must be set together")
+
+
+class PreviewTarget(QpStruct, frozen=True, kw_only=True):
+    book: BookId
+    generation: Generation
+    target_id: TargetId
+    state: TargetState
+    state_ver: PosI64
+    abs_deadline_us: Int64 | None = None
+
+
+class PreviewStrategy(QpStruct, frozen=True, kw_only=True):
+    strategy_id: StrategyId
+    active_generation: Generation
+    desired_state: DesiredState
+    proc_state: ProcState
+    lease_live: bool
+    target: PreviewTarget | None = None
+
+
+class PreviewPath(QpStruct, frozen=True, kw_only=True):
+    strategy_id: StrategyId
+    book: BookId
+    account_id: AccountId
+    blockers: tuple[PreviewBlocker, ...] = ()
+    new_target_blockers: tuple[PreviewBlocker, ...] = ()
+    partial: tuple[PreviewPartial, ...] = ()
+    other_pause_ids: tuple[ShortStr, ...] = ()
+    legs: tuple[PreviewLeg, ...] = ()
+    legs_total: NonNegI64 = 0
+    may_trade: bool
+    open_for_new: bool
+
+    def __post_init__(self) -> None:
+        expected_new = tuple(b for b in self.blockers if b not in PREVIEW_TARGET_ONLY_BLOCKERS)
+        if self.new_target_blockers != expected_new:
+            raise ValueError("new_target_blockers must equal blockers minus PREVIEW_TARGET_ONLY_BLOCKERS")
+        if self.may_trade != (self.blockers == ()):
+            raise ValueError("may_trade must equal (blockers == ())")
+        if self.open_for_new != (self.new_target_blockers == ()):
+            raise ValueError("open_for_new must equal (new_target_blockers == ())")
+        if self.legs_total < len(self.legs):
+            raise ValueError("legs_total must be >= len(legs)")
+        if [leg.symbol for leg in self.legs] != sorted({leg.symbol for leg in self.legs}):
+            raise ValueError("legs must be unique and sorted by symbol")
+
+
+class ResumePreviewView(QpStruct, frozen=True, kw_only=True):
+    pause: PreviewPause
+    lifecycle_state: L2LifecycleState
+    l2_state: L2State
+    as_of_us: Int64
+    complete: bool
+    incomplete_reason: ShortStr | None = None
+    other_pauses: tuple[PreviewPause, ...] = ()
+    accounts: tuple[PreviewAccount, ...] = ()
+    strategies: tuple[PreviewStrategy, ...] = ()
+    paths: tuple[PreviewPath, ...] = ()
+    last_gate: bool
+    evidence_digest: Sha256Hex
+
+    def __post_init__(self) -> None:
+        if self.pause.kind != PauseKind.MANUAL:
+            raise ValueError("resume_preview is only defined for MANUAL pauses")
+        if self.complete != (self.incomplete_reason is None):
+            raise ValueError("incomplete_reason must be set exactly when complete is false")
+        if self.last_gate != any(p.may_trade or p.open_for_new for p in self.paths):
+            raise ValueError("last_gate must equal any(path.may_trade or path.open_for_new)")
+        if self.complete and any(p.legs_total != len(p.legs) for p in self.paths):
+            raise ValueError("a complete preview lists every leg")
+        _check_preview_limits(self)
+
+
+def _check_preview_limits(view: ResumePreviewView) -> None:
+    limits = (
+        (len(view.other_pauses), PREVIEW_MAX_PAUSES, "other_pauses"),
+        (len(view.accounts), PREVIEW_MAX_ACCOUNTS, "accounts"),
+        (len(view.strategies), PREVIEW_MAX_STRATEGIES, "strategies"),
+        (len(view.paths), PREVIEW_MAX_PATHS, "paths"),
+        (sum(len(p.legs) for p in view.paths), PREVIEW_MAX_LEGS_TOTAL, "legs"),
+        (max((len(a.account_barriers) for a in view.accounts), default=0), PREVIEW_MAX_ACCOUNT_BARRIERS, "barriers"),
+        (max((len(a.symbol_barriers) for a in view.accounts), default=0), PREVIEW_MAX_SYMBOL_BARRIERS, "barriers"),
+    )
+    for count, cap, name in limits:
+        if count > cap:
+            raise ValueError(f"resume_preview {name} over limit ({count} > {cap})")

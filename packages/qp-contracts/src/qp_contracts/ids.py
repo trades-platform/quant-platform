@@ -21,6 +21,9 @@ TRADING_DAY_PATTERN = r"^[0-9]{8}$"
 REPAY_SYMBOL_PATTERN = r"^[0-9A-Za-z._]{0,16}$"
 SOURCE_ID_PATTERN = r"^[a-z0-9_]{1,32}$"
 SHORT_STR_PATTERN = r"^[!-~](?:[ -~]{0,62}[!-~])?$"
+# Same shape as ShortStr with a 96-char ceiling: scope_key strings (BOOK:<64>:<16> is 86 chars). Scope syntax itself is
+# validated separately by qp_contracts.ctl.scope.parse_scope_key.
+SCOPE_KEY_STR_PATTERN = r"^[!-~](?:[ -~]{0,94}[!-~])?$"
 SHA256_HEX_PATTERN = r"^[0-9a-f]{64}$"
 HEX16_PATTERN = r"^[0-9a-f]{32}$"
 RUN_ID_PATTERN = r"^[1-9][0-9]{0,17}:[1-9][0-9]{0,17}$"
@@ -37,6 +40,7 @@ TradingDay = Annotated[str, Meta(pattern=TRADING_DAY_PATTERN)]
 RepaySymbol = Annotated[str, Meta(pattern=REPAY_SYMBOL_PATTERN)]
 SourceId = Annotated[str, Meta(pattern=SOURCE_ID_PATTERN)]
 ShortStr = Annotated[str, Meta(pattern=SHORT_STR_PATTERN)]
+ScopeKeyStr = Annotated[str, Meta(pattern=SCOPE_KEY_STR_PATTERN)]
 Sha256Hex = Annotated[str, Meta(pattern=SHA256_HEX_PATTERN)]
 Hex16 = Annotated[str, Meta(pattern=HEX16_PATTERN)]
 RunId = Annotated[str, Meta(pattern=RUN_ID_PATTERN)]

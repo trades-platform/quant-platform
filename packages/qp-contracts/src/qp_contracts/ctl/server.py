@@ -8,13 +8,23 @@ from typing import Literal
 
 import msgspec
 
-from qp_contracts.ctl.actions import ACTIONS, ActionSpec, CtlTopic, InstanceCtx
+from qp_contracts.ctl.actions import (
+    ACTIONS,
+    ActionSpec,
+    AuditReceiptParams,
+    CtlTopic,
+    InstanceCtx,
+    check_scope,
+    is_external_request_key,
+)
 from qp_contracts.ctl.canonical import ctl_params_digest
 from qp_contracts.ctl.errors import CtlCode, from_wire_code
 from qp_contracts.ctl.messages import (
+    CTL_CAPABILITIES,
     CTL_MESSAGES,
     CTL_PROTO_MINOR,
     CtlBye,
+    CtlErrDetail,
     CtlEvent,
     CtlHello,
     CtlLimits,
@@ -22,6 +32,7 @@ from qp_contracts.ctl.messages import (
     CtlReq,
     CtlResp,
     CtlWelcome,
+    negotiate_capabilities,
 )
 from qp_contracts.ctl.scope import Scope, parse_scope_key
 from qp_contracts.enums import L2LifecycleState
@@ -49,6 +60,13 @@ class CtlServerIdentity:
     l2_boot_id: str
     lifecycle_state: L2LifecycleState
     limits: CtlLimits = CtlLimits()
+    # Only the capability tokens the L2 really implements (passed in by the host process).
+    capabilities: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        unknown = sorted(set(self.capabilities) - set(CTL_CAPABILITIES))
+        if unknown:
+            raise ValueError(f"unknown qp-ctl capabilities: {unknown}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +97,19 @@ class CtlServerClosed:
 CtlServerEvent = CtlClientHello | ValidatedCtlRequest | CtlServerClosed
 
 
+def _decode_params(spec: ActionSpec, scope: Scope, raw: msgspec.Raw) -> msgspec.Struct | tuple[CtlCode, str]:
+    """Strictly decode params, then run the envelope checks that need them (reserved receipt keys, scope rule)."""
+    try:
+        params = _PARAM_DECS[spec.params_type].decode(raw)
+    except (msgspec.DecodeError, msgspec.ValidationError):
+        return CtlCode.E_INVALID_PARAMS, "params"
+    if isinstance(params, AuditReceiptParams) and not is_external_request_key(params.request_key):
+        return CtlCode.E_INVALID_PARAMS, "request_key"
+    if not check_scope(spec, scope, params):
+        return CtlCode.E_SCOPE, "scope_key"
+    return params
+
+
 class CtlServerConn:
     """Sans-IO server connection for loopback qp-ctl/1."""
 
@@ -92,6 +123,8 @@ class CtlServerConn:
         self.identity = identity
         self.state: CtlServerState = "AWAIT_HELLO"
         self.client_name: str | None = None
+        # Negotiated per connection (intersection of hello and identity); empty until hello is accepted.
+        self.capabilities: frozenset[str] = frozenset()
         self._max_frame_bytes = identity.limits.max_frame_bytes
         self._max_resp_pending = max_resp_pending
         self._max_keys_per_topic = max_keys_per_topic
@@ -99,8 +132,16 @@ class CtlServerConn:
         self._resp_queue: deque[bytes] = deque()
         self._topic_pending: dict[CtlTopic, CtlEvent] = {}
 
-    def _send_err(self, req_id: int, code: CtlCode, *, now_us: int, field: str | None = None) -> None:
-        resp = CtlResp(req_id=req_id, status="ERR", code=code, field=field)
+    def _send_err(
+        self,
+        req_id: int,
+        code: CtlCode,
+        *,
+        now_us: int,
+        field: str | None = None,
+        detail: CtlErrDetail | None = None,
+    ) -> None:
+        resp = CtlResp(req_id=req_id, status="ERR", code=code, field=field, detail=detail)
         self._resp_queue.append(encode_frame("resp", resp, ts_us=now_us, max_frame_bytes=self._max_frame_bytes))
 
     def send_result(self, req_id: int, result: msgspec.Struct, *, now_us: int) -> list[CtlServerEvent]:
@@ -113,13 +154,21 @@ class CtlServerConn:
         self._resp_queue.append(encode_frame("resp", resp, ts_us=now_us, max_frame_bytes=self._max_frame_bytes))
         return []
 
-    def send_error(self, req_id: int, code: CtlCode, *, now_us: int, field: str | None = None) -> list[CtlServerEvent]:
+    def send_error(
+        self,
+        req_id: int,
+        code: CtlCode,
+        *,
+        now_us: int,
+        field: str | None = None,
+        detail: CtlErrDetail | None = None,
+    ) -> list[CtlServerEvent]:
         if self.state != "OPEN":
             return []
         if len(self._resp_queue) >= self._max_resp_pending:
             self.close(CtlCode.E_BACKPRESSURE, "response queue full", now_us=now_us)
             return [CtlServerClosed(CtlCode.E_BACKPRESSURE, "response queue full")]
-        self._send_err(req_id, code, now_us=now_us, field=field)
+        self._send_err(req_id, code, now_us=now_us, field=field, detail=detail)
         return []
 
     def queue_event(self, event: CtlEvent) -> None:
@@ -183,6 +232,7 @@ class CtlServerConn:
             return [CtlServerClosed(CtlCode.E_MISMATCH, "client hello mismatch")]
 
         self.client_name = hello.client
+        self.capabilities = frozenset(negotiate_capabilities(hello.capabilities, ident.capabilities))
         welcome = CtlWelcome(
             env=ident.env,
             execution_group=ident.execution_group,
@@ -193,14 +243,17 @@ class CtlServerConn:
             lifecycle_state=ident.lifecycle_state,
             limits=ident.limits,
             server_us=now_us,
+            capabilities=tuple(sorted(self.capabilities)),
         )
         self._resp_queue.append(encode_frame("welcome", welcome, ts_us=now_us, max_frame_bytes=self._max_frame_bytes))
         self.state = "OPEN"
         return [CtlClientHello(hello)]
 
-    def _validate_write_ctx(self, req: CtlReq) -> CtlCode | None:
-        if req.ctx is None or not req.request_key:
-            return CtlCode.E_INVALID_PARAMS
+    def _validate_write_ctx(self, req: CtlReq) -> tuple[CtlCode, str] | None:
+        if req.ctx is None:
+            return CtlCode.E_INVALID_PARAMS, "ctx"
+        if not req.request_key or not is_external_request_key(req.request_key):
+            return CtlCode.E_INVALID_PARAMS, "request_key"
         ident = self.identity
         if (
             req.ctx.env != ident.env
@@ -208,7 +261,7 @@ class CtlServerConn:
             or req.ctx.db_id != ident.db_id
             or req.ctx.boot_seq != ident.boot_seq
         ):
-            return CtlCode.E_STALE_CONTEXT
+            return CtlCode.E_STALE_CONTEXT, "ctx"
         return None
 
     def _check_req_envelope(self, req: CtlReq) -> tuple[ActionSpec, Scope] | tuple[CtlCode, str]:
@@ -222,7 +275,7 @@ class CtlServerConn:
         if spec.kind == "write":
             ctx_err = self._validate_write_ctx(req)
             if ctx_err is not None:
-                return ctx_err, "ctx"
+                return ctx_err
         elif req.request_key is not None:
             return CtlCode.E_INVALID_PARAMS, "request_key"
         return spec, scope
@@ -247,11 +300,11 @@ class CtlServerConn:
             return []
         spec, scope = first, second
 
-        try:
-            params = _PARAM_DECS[spec.params_type].decode(req.params)
-        except (msgspec.DecodeError, msgspec.ValidationError):
-            self._send_err(req.req_id, CtlCode.E_INVALID_PARAMS, now_us=now_us, field="params")
+        decoded = _decode_params(spec, scope, req.params)
+        if isinstance(decoded, tuple):
+            self._send_err(req.req_id, decoded[0], now_us=now_us, field=decoded[1])
             return []
+        params = decoded
 
         canon, digest = ctl_params_digest(req.action, req.scope_key, params)
         return [

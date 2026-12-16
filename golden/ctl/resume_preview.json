@@ -1,0 +1,296 @@
+{
+  "cases": [
+    {
+      "evidence_digest": "7ae42f92c7a0f4ff8eb5d342c1cb94cd7ee371f198c2832fdd895c335f5d6b07",
+      "name": "base",
+      "view": {
+        "accounts": [
+          {
+            "account_id": "acct_1",
+            "readiness": "READY",
+            "symbol_barriers": [
+              {
+                "barrier_id": 11,
+                "state": "MANUAL_HOLD",
+                "state_ver": 1,
+                "symbol": "000001.SZ"
+              }
+            ],
+            "unknown_cnt": 0
+          }
+        ],
+        "as_of_us": 1760000000000000,
+        "complete": true,
+        "evidence_digest": "7ae42f92c7a0f4ff8eb5d342c1cb94cd7ee371f198c2832fdd895c335f5d6b07",
+        "l2_state": "READY",
+        "last_gate": true,
+        "lifecycle_state": "RUNNING",
+        "paths": [
+          {
+            "account_id": "acct_1",
+            "book": "main",
+            "legs": [
+              {
+                "barrier_id": 11,
+                "barrier_state_ver": 1,
+                "symbol": "000001.SZ"
+              },
+              {
+                "symbol": "600519.SH"
+              }
+            ],
+            "legs_total": 2,
+            "may_trade": true,
+            "open_for_new": true,
+            "partial": [
+              "SOME_LEGS_SYMBOL_HELD"
+            ],
+            "strategy_id": "alpha_1"
+          }
+        ],
+        "pause": {
+          "kind": "MANUAL",
+          "pause_id": "p-1",
+          "pause_ver": 2,
+          "scope_key": "GLOBAL"
+        },
+        "strategies": [
+          {
+            "active_generation": 2,
+            "desired_state": "RUNNING",
+            "lease_live": true,
+            "proc_state": "LIVE",
+            "strategy_id": "alpha_1",
+            "target": {
+              "abs_deadline_us": 1760000060000000,
+              "book": "main",
+              "generation": 2,
+              "state": "WORKING",
+              "state_ver": 4,
+              "target_id": 9
+            }
+          }
+        ]
+      }
+    },
+    {
+      "evidence_digest": "7ae42f92c7a0f4ff8eb5d342c1cb94cd7ee371f198c2832fdd895c335f5d6b07",
+      "name": "later_as_of",
+      "view": {
+        "accounts": [
+          {
+            "account_id": "acct_1",
+            "readiness": "READY",
+            "symbol_barriers": [
+              {
+                "barrier_id": 11,
+                "state": "MANUAL_HOLD",
+                "state_ver": 1,
+                "symbol": "000001.SZ"
+              }
+            ],
+            "unknown_cnt": 0
+          }
+        ],
+        "as_of_us": 1760000005000000,
+        "complete": true,
+        "evidence_digest": "7ae42f92c7a0f4ff8eb5d342c1cb94cd7ee371f198c2832fdd895c335f5d6b07",
+        "l2_state": "READY",
+        "last_gate": true,
+        "lifecycle_state": "RUNNING",
+        "paths": [
+          {
+            "account_id": "acct_1",
+            "book": "main",
+            "legs": [
+              {
+                "barrier_id": 11,
+                "barrier_state_ver": 1,
+                "symbol": "000001.SZ"
+              },
+              {
+                "symbol": "600519.SH"
+              }
+            ],
+            "legs_total": 2,
+            "may_trade": true,
+            "open_for_new": true,
+            "partial": [
+              "SOME_LEGS_SYMBOL_HELD"
+            ],
+            "strategy_id": "alpha_1"
+          }
+        ],
+        "pause": {
+          "kind": "MANUAL",
+          "pause_id": "p-1",
+          "pause_ver": 2,
+          "scope_key": "GLOBAL"
+        },
+        "strategies": [
+          {
+            "active_generation": 2,
+            "desired_state": "RUNNING",
+            "lease_live": true,
+            "proc_state": "LIVE",
+            "strategy_id": "alpha_1",
+            "target": {
+              "abs_deadline_us": 1760000060000000,
+              "book": "main",
+              "generation": 2,
+              "state": "WORKING",
+              "state_ver": 4,
+              "target_id": 9
+            }
+          }
+        ]
+      }
+    },
+    {
+      "evidence_digest": "08ddb98ff1ace913e7c23da1748e98165487abc7bd18cee3ea9c4c3e8b80f4bc",
+      "name": "hold_moved_to_other_leg",
+      "view": {
+        "accounts": [
+          {
+            "account_id": "acct_1",
+            "readiness": "READY",
+            "symbol_barriers": [
+              {
+                "barrier_id": 11,
+                "state": "MANUAL_HOLD",
+                "state_ver": 1,
+                "symbol": "600519.SH"
+              }
+            ],
+            "unknown_cnt": 0
+          }
+        ],
+        "as_of_us": 1760000000000000,
+        "complete": true,
+        "evidence_digest": "08ddb98ff1ace913e7c23da1748e98165487abc7bd18cee3ea9c4c3e8b80f4bc",
+        "l2_state": "READY",
+        "last_gate": true,
+        "lifecycle_state": "RUNNING",
+        "paths": [
+          {
+            "account_id": "acct_1",
+            "book": "main",
+            "legs": [
+              {
+                "symbol": "000001.SZ"
+              },
+              {
+                "barrier_id": 11,
+                "barrier_state_ver": 1,
+                "symbol": "600519.SH"
+              }
+            ],
+            "legs_total": 2,
+            "may_trade": true,
+            "open_for_new": true,
+            "partial": [
+              "SOME_LEGS_SYMBOL_HELD"
+            ],
+            "strategy_id": "alpha_1"
+          }
+        ],
+        "pause": {
+          "kind": "MANUAL",
+          "pause_id": "p-1",
+          "pause_ver": 2,
+          "scope_key": "GLOBAL"
+        },
+        "strategies": [
+          {
+            "active_generation": 2,
+            "desired_state": "RUNNING",
+            "lease_live": true,
+            "proc_state": "LIVE",
+            "strategy_id": "alpha_1",
+            "target": {
+              "abs_deadline_us": 1760000060000000,
+              "book": "main",
+              "generation": 2,
+              "state": "WORKING",
+              "state_ver": 4,
+              "target_id": 9
+            }
+          }
+        ]
+      }
+    },
+    {
+      "evidence_digest": "3b983bb3153a6da93f97cd9ed491b7831b52ee82aee65e0928d2eb7d014fbbeb",
+      "name": "hold_state_ver_bumped",
+      "view": {
+        "accounts": [
+          {
+            "account_id": "acct_1",
+            "readiness": "READY",
+            "symbol_barriers": [
+              {
+                "barrier_id": 11,
+                "state": "MANUAL_HOLD",
+                "state_ver": 2,
+                "symbol": "000001.SZ"
+              }
+            ],
+            "unknown_cnt": 0
+          }
+        ],
+        "as_of_us": 1760000000000000,
+        "complete": true,
+        "evidence_digest": "3b983bb3153a6da93f97cd9ed491b7831b52ee82aee65e0928d2eb7d014fbbeb",
+        "l2_state": "READY",
+        "last_gate": true,
+        "lifecycle_state": "RUNNING",
+        "paths": [
+          {
+            "account_id": "acct_1",
+            "book": "main",
+            "legs": [
+              {
+                "barrier_id": 11,
+                "barrier_state_ver": 2,
+                "symbol": "000001.SZ"
+              },
+              {
+                "symbol": "600519.SH"
+              }
+            ],
+            "legs_total": 2,
+            "may_trade": true,
+            "open_for_new": true,
+            "partial": [
+              "SOME_LEGS_SYMBOL_HELD"
+            ],
+            "strategy_id": "alpha_1"
+          }
+        ],
+        "pause": {
+          "kind": "MANUAL",
+          "pause_id": "p-1",
+          "pause_ver": 2,
+          "scope_key": "GLOBAL"
+        },
+        "strategies": [
+          {
+            "active_generation": 2,
+            "desired_state": "RUNNING",
+            "lease_live": true,
+            "proc_state": "LIVE",
+            "strategy_id": "alpha_1",
+            "target": {
+              "abs_deadline_us": 1760000060000000,
+              "book": "main",
+              "generation": 2,
+              "state": "WORKING",
+              "state_ver": 4,
+              "target_id": 9
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

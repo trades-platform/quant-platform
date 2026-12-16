@@ -1,4 +1,4 @@
-"""Complete canonical parameter encoding and SHA-256 digest D for qp-ctl/1 (doc/02 §9.1)."""
+"""Complete canonical parameter encoding, digest D, and the resume_preview evidence digest for qp-ctl/1 (doc/02 §9)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Any
 import msgspec
 
 from qp_contracts.canonical import sha256_hex
-from qp_contracts.model.ctl_views import EvidenceBlob
+from qp_contracts.model.ctl_views import EvidenceBlob, ResumePreviewView
 
 _SORTED_JSON = msgspec.json.Encoder(order="sorted")
 
@@ -51,3 +51,23 @@ def ctl_params_digest(action: str, scope_key: str, params: msgspec.Struct) -> tu
     """Return `(canonical_json_bytes, sha256_hex_digest)` for audit_log.request_key deduplication."""
     canon = ctl_params_canonical(action, scope_key, params)
     return canon, sha256_hex(canon)
+
+
+_PREVIEW_DIGEST_EXCLUDED = ("as_of_us", "evidence_digest")
+
+
+def resume_preview_digest(view: ResumePreviewView) -> str:
+    """SHA-256 of the complete sorted-key JSON of the view without `as_of_us` and `evidence_digest`.
+
+    Covers every ordered leg with its matched (barrier_id, barrier_state_ver), every account/symbol barrier
+    (barrier_id, state_ver, state), the other pauses, target keys with state_ver, and both blocker lists.
+    """
+    expanded = _expand_for_digest(view)
+    for key in _PREVIEW_DIGEST_EXCLUDED:
+        del expanded[key]
+    return sha256_hex(_SORTED_JSON.encode(expanded))
+
+
+def with_resume_preview_digest(view: ResumePreviewView) -> ResumePreviewView:
+    """Return `view` with `evidence_digest` set to `resume_preview_digest(view)` (the field itself is not hashed)."""
+    return msgspec.structs.replace(view, evidence_digest=resume_preview_digest(view))

@@ -161,6 +161,18 @@ class PauseKind(StrEnum):
     EMERGENCY = "EMERGENCY"
 
 
+class BarrierState(StrEnum):
+    """Recognised resync_barriers.state values. Views keep the wire field as ShortStr; unknown strings count as open."""
+
+    OPEN = "OPEN"
+    SCANNED_1 = "SCANNED_1"
+    SCANNED_STABLE = "SCANNED_STABLE"
+    VIEW_CHECKED = "VIEW_CHECKED"
+    VERIFIED = "VERIFIED"
+    MANUAL_HOLD = "MANUAL_HOLD"
+    FAILED = "FAILED"
+
+
 class L2LifecycleState(StrEnum):
     RUNNING = "RUNNING"
     DRAINING = "DRAINING"

@@ -1,0 +1,526 @@
+{
+  "writes": [
+    {
+      "action": "pause",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "GLOBAL"
+        },
+        {
+          "accepted": true,
+          "scope_key": "ACCOUNT:acct_1"
+        },
+        {
+          "accepted": true,
+          "scope_key": "STRATEGY:alpha_1"
+        },
+        {
+          "accepted": true,
+          "scope_key": "BOOK:alpha_1:main"
+        },
+        {
+          "accepted": false,
+          "scope_key": "SYMBOL:acct_1:600519.SH"
+        }
+      ],
+      "expected_scope_key": null,
+      "params": {
+        "cancel_open": true,
+        "reason": "manual pause"
+      },
+      "scope_kinds": [
+        "ACCOUNT",
+        "BOOK",
+        "GLOBAL",
+        "STRATEGY"
+      ],
+      "scope_source": "CHOSEN"
+    },
+    {
+      "action": "freeze",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "ACCOUNT:acct_1"
+        },
+        {
+          "accepted": false,
+          "scope_key": "ACCOUNT:acct_2"
+        },
+        {
+          "accepted": false,
+          "scope_key": "GLOBAL"
+        }
+      ],
+      "expected_scope_key": "ACCOUNT:acct_1",
+      "params": {
+        "account_id": "acct_1",
+        "reason": "OPERATOR"
+      },
+      "scope_kinds": [
+        "ACCOUNT",
+        "SYMBOL"
+      ],
+      "scope_source": "PARAMS"
+    },
+    {
+      "action": "freeze",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "SYMBOL:acct_1:600519.SH"
+        },
+        {
+          "accepted": false,
+          "scope_key": "ACCOUNT:acct_1"
+        },
+        {
+          "accepted": false,
+          "scope_key": "SYMBOL:acct_1:000001.SZ"
+        }
+      ],
+      "expected_scope_key": "SYMBOL:acct_1:600519.SH",
+      "params": {
+        "account_id": "acct_1",
+        "reason": "OPERATOR",
+        "symbol": "600519.SH"
+      },
+      "scope_kinds": [
+        "ACCOUNT",
+        "SYMBOL"
+      ],
+      "scope_source": "PARAMS"
+    },
+    {
+      "action": "resume",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "GLOBAL"
+        },
+        {
+          "accepted": true,
+          "scope_key": "ACCOUNT:acct_1"
+        },
+        {
+          "accepted": true,
+          "scope_key": "STRATEGY:alpha_1"
+        },
+        {
+          "accepted": true,
+          "scope_key": "BOOK:alpha_1:main"
+        },
+        {
+          "accepted": false,
+          "scope_key": "SYMBOL:acct_1:600519.SH"
+        }
+      ],
+      "expected_scope_key": null,
+      "params": {
+        "pause_id": "p-1",
+        "pause_ver": 2,
+        "reason": "resume",
+        "require_kind": "MANUAL"
+      },
+      "scope_kinds": [
+        "ACCOUNT",
+        "BOOK",
+        "GLOBAL",
+        "STRATEGY"
+      ],
+      "scope_source": "DB"
+    },
+    {
+      "action": "shutdown_verify",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "GLOBAL"
+        },
+        {
+          "accepted": true,
+          "scope_key": "ACCOUNT:acct_1"
+        },
+        {
+          "accepted": true,
+          "scope_key": "STRATEGY:alpha_1"
+        },
+        {
+          "accepted": true,
+          "scope_key": "BOOK:alpha_1:main"
+        },
+        {
+          "accepted": false,
+          "scope_key": "SYMBOL:acct_1:600519.SH"
+        }
+      ],
+      "expected_scope_key": null,
+      "params": {
+        "pause_id": "p-2",
+        "pause_ver": 1,
+        "reason": "verified"
+      },
+      "scope_kinds": [
+        "ACCOUNT",
+        "BOOK",
+        "GLOBAL",
+        "STRATEGY"
+      ],
+      "scope_source": "DB"
+    },
+    {
+      "action": "barrier_close",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "ACCOUNT:acct_1"
+        },
+        {
+          "accepted": false,
+          "scope_key": "SYMBOL:acct_1:600519.SH"
+        },
+        {
+          "accepted": false,
+          "scope_key": "GLOBAL"
+        }
+      ],
+      "expected_scope_key": null,
+      "params": {
+        "barrier_id": 7,
+        "barrier_state_ver": 3,
+        "evidence": {
+          "captured_us": 1760000000000000,
+          "content": "symbol,qty\n600519.SH,0\n",
+          "media_type": "text/csv",
+          "source_ref": "broker-export"
+        },
+        "reason": "verified with broker"
+      },
+      "scope_kinds": [
+        "ACCOUNT"
+      ],
+      "scope_source": "DB"
+    },
+    {
+      "action": "unfreeze",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "SYMBOL:acct_1:600519.SH"
+        },
+        {
+          "accepted": false,
+          "scope_key": "ACCOUNT:acct_1"
+        }
+      ],
+      "expected_scope_key": null,
+      "params": {
+        "barrier_id": 7,
+        "barrier_state_ver": 3,
+        "evidence": {
+          "captured_us": 1760000000000000,
+          "content": "symbol,qty\n600519.SH,0\n",
+          "media_type": "text/csv",
+          "source_ref": "broker-export"
+        },
+        "reason": "verified with broker"
+      },
+      "scope_kinds": [
+        "SYMBOL"
+      ],
+      "scope_source": "DB"
+    },
+    {
+      "action": "strat_deploy",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "STRATEGY:alpha_1"
+        },
+        {
+          "accepted": false,
+          "scope_key": "STRATEGY:beta_1"
+        },
+        {
+          "accepted": false,
+          "scope_key": "GLOBAL"
+        },
+        {
+          "accepted": false,
+          "scope_key": "BOOK:alpha_1:main"
+        }
+      ],
+      "expected_scope_key": "STRATEGY:alpha_1",
+      "params": {
+        "book_config": {
+          "book": "main",
+          "capital_e4": 10000000000,
+          "enabled_biz": [
+            "BUY",
+            "SELL"
+          ],
+          "exec_allowed": {
+            "default": {
+              "algo": "DirectLimit"
+            }
+          },
+          "exec_default": {
+            "name": "default",
+            "params": {
+              "algo": "DirectLimit"
+            }
+          },
+          "max_cancels_per_min": 60,
+          "max_daily_buy_e4": 5000000000,
+          "max_gross_e4": 10000000000,
+          "max_name_e4": 2000000000,
+          "max_open_orders": 100,
+          "max_orders_per_min": 60,
+          "max_signal_age_ms": 5000,
+          "max_ttl_ms": 300000,
+          "routes": [
+            {
+              "account_id": "acct_1",
+              "allocation_e4": 10000000000,
+              "share_e8": 100000000
+            }
+          ],
+          "universe": {}
+        },
+        "params_canonical": "{\"lookback\":20}",
+        "spec": {
+          "book_cfg_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "entry_point": "alpha_1",
+          "env_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "params_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "wheel_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "strategy_id": "alpha_1"
+      },
+      "scope_kinds": [
+        "STRATEGY"
+      ],
+      "scope_source": "PARAMS"
+    },
+    {
+      "action": "strat_switch",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "STRATEGY:alpha_1"
+        },
+        {
+          "accepted": false,
+          "scope_key": "STRATEGY:beta_1"
+        },
+        {
+          "accepted": false,
+          "scope_key": "GLOBAL"
+        },
+        {
+          "accepted": false,
+          "scope_key": "BOOK:alpha_1:main"
+        }
+      ],
+      "expected_scope_key": "STRATEGY:alpha_1",
+      "params": {
+        "strategy_id": "alpha_1",
+        "target_generation": 2
+      },
+      "scope_kinds": [
+        "STRATEGY"
+      ],
+      "scope_source": "PARAMS"
+    },
+    {
+      "action": "strat_start",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "STRATEGY:alpha_1"
+        },
+        {
+          "accepted": false,
+          "scope_key": "STRATEGY:beta_1"
+        },
+        {
+          "accepted": false,
+          "scope_key": "GLOBAL"
+        },
+        {
+          "accepted": false,
+          "scope_key": "BOOK:alpha_1:main"
+        }
+      ],
+      "expected_scope_key": "STRATEGY:alpha_1",
+      "params": {
+        "expected_desired_ver": 4,
+        "generation": 2,
+        "strategy_id": "alpha_1"
+      },
+      "scope_kinds": [
+        "STRATEGY"
+      ],
+      "scope_source": "PARAMS"
+    },
+    {
+      "action": "strat_stop",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "STRATEGY:alpha_1"
+        },
+        {
+          "accepted": false,
+          "scope_key": "STRATEGY:beta_1"
+        },
+        {
+          "accepted": false,
+          "scope_key": "GLOBAL"
+        },
+        {
+          "accepted": false,
+          "scope_key": "BOOK:alpha_1:main"
+        }
+      ],
+      "expected_scope_key": "STRATEGY:alpha_1",
+      "params": {
+        "expected_desired_ver": 5,
+        "generation": 2,
+        "run_id": "3:1",
+        "strategy_id": "alpha_1"
+      },
+      "scope_kinds": [
+        "STRATEGY"
+      ],
+      "scope_source": "PARAMS"
+    },
+    {
+      "action": "strat_restart",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "STRATEGY:alpha_1"
+        },
+        {
+          "accepted": false,
+          "scope_key": "STRATEGY:beta_1"
+        },
+        {
+          "accepted": false,
+          "scope_key": "GLOBAL"
+        },
+        {
+          "accepted": false,
+          "scope_key": "BOOK:alpha_1:main"
+        }
+      ],
+      "expected_scope_key": "STRATEGY:alpha_1",
+      "params": {
+        "expected_desired_ver": 5,
+        "generation": 2,
+        "run_id": "3:1",
+        "strategy_id": "alpha_1"
+      },
+      "scope_kinds": [
+        "STRATEGY"
+      ],
+      "scope_source": "PARAMS"
+    },
+    {
+      "action": "withdraw",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "BOOK:alpha_1:main"
+        },
+        {
+          "accepted": false,
+          "scope_key": "BOOK:alpha_1:other"
+        },
+        {
+          "accepted": false,
+          "scope_key": "STRATEGY:alpha_1"
+        }
+      ],
+      "expected_scope_key": "BOOK:alpha_1:main",
+      "params": {
+        "book": "main",
+        "generation": 2,
+        "reason": "withdraw",
+        "strategy_id": "alpha_1",
+        "target_id": 9
+      },
+      "scope_kinds": [
+        "BOOK"
+      ],
+      "scope_source": "PARAMS"
+    },
+    {
+      "action": "data_restart",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "GLOBAL"
+        },
+        {
+          "accepted": false,
+          "scope_key": "ACCOUNT:acct_1"
+        }
+      ],
+      "expected_scope_key": "GLOBAL",
+      "params": {
+        "reason": "restart",
+        "run_id": "3:2"
+      },
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL"
+    },
+    {
+      "action": "shutdown",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "GLOBAL"
+        },
+        {
+          "accepted": false,
+          "scope_key": "ACCOUNT:acct_1"
+        }
+      ],
+      "expected_scope_key": "GLOBAL",
+      "params": {
+        "reason": "eod"
+      },
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL"
+    },
+    {
+      "action": "shutdown_abort",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "GLOBAL"
+        },
+        {
+          "accepted": false,
+          "scope_key": "ACCOUNT:acct_1"
+        }
+      ],
+      "expected_scope_key": "GLOBAL",
+      "params": {
+        "reason": "abort",
+        "shutdown_attempt": 1
+      },
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL"
+    }
+  ]
+}
