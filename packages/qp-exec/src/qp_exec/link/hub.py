@@ -1,7 +1,7 @@
-"""L2-side qp-link/1 session hub over inherited stdio pipes (doc/02 §8, doc/03 §3.1 gate 3).
+"""Exec-side qp-link/1 session hub over inherited stdio pipes (doc/02 §8, doc/03 §3.1 gate 3).
 
 The hub owns the in-memory `conn_gen` lease table (`qp_contracts.link.lease.LeaseTable`) and one session per
-spawned L3 child. Handshake is L2-initiated (`init -> hello -> welcome`): `hello` is compared field by field with
+spawned L3 child. Handshake is exec-initiated (`init -> hello -> welcome`): `hello` is compared field by field with
 the spawn registration before the lease is acquired. Business frames are handed to a `TargetHandler`; on any
 disconnect the lease is released first and the handler is told so it can run P1 cleanup.
 """
@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from qp_contracts.enums import ControlOp, HostState, L2State
+from qp_contracts.enums import ControlOp, ExecState, HostState
 from qp_contracts.link.connection import (
     ConnectionClosed,
     HeartbeatDue,
@@ -46,7 +46,7 @@ from qp_contracts.model.trigger import TriggerCounters, TriggerPlanSummary
 
 @dataclass(frozen=True, slots=True)
 class SpawnRegistration:
-    """What L2 recorded when it spawned the child; `hello` must match it exactly (doc/02 §8.1 step 3)."""
+    """What qp-exec recorded when it spawned the child; `hello` must match it exactly (doc/02 §8.1 step 3)."""
 
     boot_seq: int
     strategy_id: str
@@ -74,7 +74,7 @@ class WelcomeState:
     active_generation: int
     last_target_id: int
     book_ver: int
-    l2_state: L2State
+    exec_state: ExecState
 
 
 class TargetHandler(Protocol):
@@ -82,7 +82,7 @@ class TargetHandler(Protocol):
 
     def welcome_state(self, reg: SpawnRegistration) -> WelcomeState: ...
 
-    def l2_state(self) -> L2State: ...
+    def exec_state(self) -> ExecState: ...
 
     async def on_target(self, info: LinkSessionInfo, target: StrategyTarget) -> TargetAck: ...
 
@@ -154,7 +154,7 @@ def hello_mismatch(reg: SpawnRegistration, hello: Hello) -> str | None:
 
 
 class LinkHub:
-    """All qp-link/1 sessions of this L2 instance, keyed by `strategy_id` (at most one live session each)."""
+    """All qp-link/1 sessions of this qp-exec instance, keyed by `strategy_id` (at most one live session each)."""
 
     def __init__(
         self,
@@ -271,7 +271,7 @@ class LinkHub:
 
     def close_all(self, code: LinkCode = LinkCode.E_SHUTDOWN) -> None:
         for sid in list(self._sessions):
-            self.fence(sid, code, "l2 shutdown")
+            self.fence(sid, code, "exec shutdown")
 
     # ------------------------------------------------------------------ session driver
 
@@ -374,8 +374,8 @@ class LinkHub:
             )
         elif isinstance(ev, HeartbeatDue):
             if s.conn.state == "OPEN":
-                state = self._handler.l2_state()
-                self._send(s, ServerHeartbeat(server_us=now, l2_state=state, active_generation=s.reg.generation))
+                state = self._handler.exec_state()
+                self._send(s, ServerHeartbeat(server_us=now, exec_state=state, active_generation=s.reg.generation))
         elif isinstance(ev, ConnectionClosed):
             await self._closed(s, ev.code, ev.detail)
 
@@ -413,7 +413,7 @@ class LinkHub:
                 hb_interval_ms=self._cfg.hb_interval_ms,
                 hb_timeout_ms=self._cfg.hb_timeout_ms,
                 limits=self._cfg.limits,
-                l2_state=ws.l2_state,
+                exec_state=ws.exec_state,
             ),
             now_us=now,
         )

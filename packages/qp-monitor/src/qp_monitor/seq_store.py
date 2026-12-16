@@ -1,6 +1,6 @@
 """Independent SQLite sequence/watermark store dedicated to qpm-<execution_group> (doc/05 §3.1).
 
-Strictly separate from L2's exec.db: qp_monitor owns and updates only its own seq_store.
+Strictly separate from qp-exec's exec.db: qp_monitor owns and updates only its own seq_store.
 """
 
 from __future__ import annotations

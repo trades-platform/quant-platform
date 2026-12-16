@@ -1,8 +1,8 @@
 """`qp deploy ...`: wheelhouse listing, immutable environment build, job status/cancel, read-only gc, check-params.
 
-Web and CLI both run this tool as a subprocess; L2 never builds environments. In production (`env != sim`),
-while L2 runs with any account gate OPEN or any open intent, building a *new* environment is refused (reuse of
-an already-sealed environment is always allowed); if L2 is alive but its state cannot be read, the build is
+Web and CLI both run this tool as a subprocess; qp-exec never builds environments. In production (`env != sim`),
+while qp-exec runs with any account gate OPEN or any open intent, building a *new* environment is refused (reuse of
+an already-sealed environment is always allowed); if qp-exec is alive but its state cannot be read, the build is
 refused as well (doc/06 §5.2).
 """
 
@@ -24,7 +24,7 @@ from qp_cli.deploy.jobs import read_job, request_cancel
 from qp_cli.deploy.wheelhouse import scan_wheelhouse
 from qp_cli.output import emit, note
 from qp_cli.procs import lower_priority_background
-from qp_cli.runstate import L2StatusFile
+from qp_cli.runstate import ExecStatusFile
 from qp_contracts.ctl.actions import AccountOptParams, AccountReqParams, EnvRefsParams
 
 
@@ -48,19 +48,19 @@ def production_guard(cfg: PlatformConfig) -> str | None:
     """None = building allowed; otherwise the refusal reason."""
     if cfg.is_sim:
         return None
-    status = L2StatusFile.load(cfg.status_path)
+    status = ExecStatusFile.load(cfg.status_path)
     if status is None or not status.process_alive():
         return None
     if status.ctl_addr is None:
-        return "L2 is starting and its trading state is unknown"
+        return "qp-exec is starting and its trading state is unknown"
     try:
         return asyncio.run(_trading_activity(cfg, status.ctl_addr))
     except (CtlUnavailable, CtlCallError, OSError, TimeoutError) as exc:
-        return f"L2 is running but its trading state is unreadable ({type(exc).__name__})"
+        return f"qp-exec is running but its trading state is unreadable ({type(exc).__name__})"
 
 
 def lower_io_priority() -> None:
-    """Best effort: build in the background so L2's FULL commits keep the disk."""
+    """Best effort: build in the background so qp-exec's FULL commits keep the disk."""
     lower_priority_background()
 
 
@@ -75,7 +75,7 @@ def _resolve_wheel(cfg: PlatformConfig, name: str) -> Path:
 
 
 async def _env_refs(cfg: PlatformConfig) -> dict[str, tuple[str, ...]] | None:
-    status = L2StatusFile.load(cfg.status_path)
+    status = ExecStatusFile.load(cfg.status_path)
     if status is None or status.ctl_addr is None or not status.process_alive():
         return None
     try:

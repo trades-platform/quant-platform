@@ -294,14 +294,14 @@ def test_meta_skeleton_shape(call: Caller, web_app: Any) -> None:
     assert web["build_id"] == web_app.state.assets.build_id
     assert re.fullmatch(r"[0-9a-f]{64}", web["build_id"])
     assert re.fullmatch(r"[0-9a-f]{32}", web["web_instance"])
-    for key in ("started_us", "server_us", "sse_clients", "sse_clients_max", "cache_entries", "l2_reconnects"):
+    for key in ("started_us", "server_us", "sse_clients", "sse_clients_max", "cache_entries", "exec_reconnects"):
         assert DEC.fullmatch(web[key]), key
     assert web["sse_clients_max"] == "4"
     assert meta["expected"] == {"env": "sim", "execution_group": "g1", "db_id": "ab" * 16}
-    l2 = meta["l2"]
-    assert l2["state"] == "connecting"
-    assert l2["start"] == {"allowed": False, "reason": "CONNECTING"}
-    assert l2["connected"] is None and l2["last_known"] is None and l2["observed_boot_seq"] is None
+    meta_exec = meta["exec"]
+    assert meta_exec["state"] == "connecting"
+    assert meta_exec["start"] == {"allowed": False, "reason": "CONNECTING"}
+    assert meta_exec["connected"] is None and meta_exec["last_known"] is None and meta_exec["observed_boot_seq"] is None
     assert meta["launch"] is None
 
 

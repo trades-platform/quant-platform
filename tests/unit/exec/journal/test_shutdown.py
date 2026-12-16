@@ -43,7 +43,7 @@ def test_begin_shutdown_enters_draining(journal: Journal) -> None:
     assert res.result_code == "ACCEPTED"
     assert res.result["boot_seq"] == 1 and res.result["shutdown_attempt"] == 1
     meta = journal.meta_snapshot()
-    assert (meta["l2_lifecycle_state"], meta["shutdown_attempt"]) == ("DRAINING", "1")
+    assert (meta["exec_lifecycle_state"], meta["shutdown_attempt"]) == ("DRAINING", "1")
     op = long_ops.get(journal.conn, str(res.result["operation_id"]))
     assert op is not None and (op.action, op.phase, op.state) == ("shutdown", "CANCELLING", "ACCEPTED")
     pause = _shutdown_pause(journal)
@@ -71,7 +71,7 @@ def test_draining_allow_list(journal: Journal) -> None:
 def test_abort_keeps_pause_and_reuse_bumps_version(journal: Journal) -> None:
     first = journal.shutdown(_sd("rk-1"))
     aborted = journal.shutdown_abort(_abort("rk-a1", 1))
-    assert aborted.result["l2_lifecycle_state"] == "RUNNING"
+    assert aborted.result["exec_lifecycle_state"] == "RUNNING"
     op = long_ops.get(journal.conn, str(first.result["operation_id"]))
     assert op is not None and (op.state, op.reason) == ("FAILED", "SHUTDOWN_ABORTED")
     assert _shutdown_pause(journal).pause_ver == 1
@@ -91,7 +91,7 @@ def test_stale_attempt_and_stale_boot_callbacks_are_discarded(journal: Journal) 
     stale_boot = journal.commit_drain(DrainCheck(0, 2, session_unchanged=True, mailbox_empty=True))
     assert stale_attempt.status == stale_boot.status == "DISCARDED"
     assert _audit_count(journal) == before
-    assert journal.meta_snapshot()["l2_lifecycle_state"] == "DRAINING"
+    assert journal.meta_snapshot()["exec_lifecycle_state"] == "DRAINING"
 
 
 def test_drain_commit_point_rechecks_everything(journal: Journal, kit) -> None:
@@ -136,7 +136,7 @@ def test_stopping_rejects_every_write_then_finishes_clean(opener) -> None:
     assert j.commit_drain(DrainCheck(1, 1, True, True)).status == "DISCARDED"
     j.finish_clean()
     meta = j.meta_snapshot()
-    assert (meta["l2_lifecycle_state"], meta["clean_shutdown"]) == ("STOPPED_CLEAN", "1")
+    assert (meta["exec_lifecycle_state"], meta["clean_shutdown"]) == ("STOPPED_CLEAN", "1")
     op = long_ops.get(j.conn, str(first.result["operation_id"]))
     assert op is not None and op.state == "SUCCEEDED" and op.finish_audit_id is not None
     with pytest.raises(LifecycleRejectedError):
@@ -168,7 +168,7 @@ def test_unverified_shutdown_pause_needs_cli_verify(opener, fresh_db) -> None:
     j1 = opener()
     j1.close()
     conn = sqlite3.connect(fresh_db, isolation_level=None)
-    conn.execute("UPDATE exec_meta SET value = 'STOPPING' WHERE key = 'l2_lifecycle_state'")
+    conn.execute("UPDATE exec_meta SET value = 'STOPPING' WHERE key = 'exec_lifecycle_state'")
     conn.execute("UPDATE exec_meta SET value = '0' WHERE key = 'clean_shutdown'")
     conn.close()
     j2 = opener()
@@ -196,5 +196,5 @@ def test_replayed_request_keys_cannot_bypass_lifecycle_gate(journal: Journal) ->
     for req in (_abort("rk-ab1", 1), _sd("rk-2"), WriteRequest("rk-p", "pause", "GLOBAL")):
         with pytest.raises(LifecycleRejectedError):
             journal.execute(req, lambda _u: WriteBody(AuditOutcome("OK")))
-    assert journal.meta_snapshot()["l2_lifecycle_state"] == "STOPPING"
+    assert journal.meta_snapshot()["exec_lifecycle_state"] == "STOPPING"
     assert _audit_count(journal) == before

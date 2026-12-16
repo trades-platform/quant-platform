@@ -1,1 +1,1 @@
-"""qp_exec — L2 execution core."""
+"""qp_exec — execution core (the qp-exec process)."""

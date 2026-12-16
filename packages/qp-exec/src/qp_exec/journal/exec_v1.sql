@@ -1,6 +1,6 @@
 PRAGMA foreign_keys = ON;
 
--- 0) 元数据与身份绑定（全新库初始化写入 boot_seq='0', l2_lifecycle_state='STOPPED_CLEAN', clean_shutdown='1', shutdown_attempt='0'）
+-- 0) 元数据与身份绑定（全新库初始化写入 boot_seq='0', exec_lifecycle_state='STOPPED_CLEAN', clean_shutdown='1', shutdown_attempt='0'）
 CREATE TABLE exec_meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -9,7 +9,7 @@ CREATE TABLE exec_meta (
 --   db_id (128-bit hex), broker_id, gateway_id, exec_identity (qpx-<execution_group>),
 --   boot_seq (持久单调整数字符串), current_trading_day, schema_version ('1'),
 --   clean_shutdown ('0'|'1', 启动置 '0', 仅正常 STOPPING 收尾写 '1'),
---   l2_lifecycle_state ('RUNNING'|'DRAINING'|'STOPPING'|'STOPPED_CLEAN'),
+--   exec_lifecycle_state ('RUNNING'|'DRAINING'|'STOPPING'|'STOPPED_CLEAN'),
 --   shutdown_attempt (当前 boot_seq 内单调排空轮次，启动归 '0')
 
 -- 1) 不可变配置正文（参数与 BookConfig 按 (kind, sha256) 内容寻址）
@@ -600,7 +600,7 @@ CREATE TABLE audit_log (
   params_canonical  TEXT    NOT NULL,
   digest            TEXT    NOT NULL CHECK (length(digest) = 64), -- 服务端重算规范参数摘要 D
   operation_id      TEXT,                      -- 长动作受理与终结关联键
-  os_user           TEXT    NOT NULL,          -- 仅审计（或 'system:l2'）
+  os_user           TEXT    NOT NULL,          -- 仅审计（或 'system:exec'）
   peer_pid          INTEGER NOT NULL DEFAULT 0,
   evidence_sha256   TEXT,
   before_state_json TEXT,

@@ -27,7 +27,7 @@ from qp_cli import exitcodes
 from qp_cli.config import PlatformConfig
 from qp_cli.ctlclient import CtlCallError, CtlSession, CtlTimeout, CtlUnavailable, new_request_key
 from qp_cli.output import emit, note
-from qp_cli.runstate import L2StatusFile, classify_l2
+from qp_cli.runstate import ExecStatusFile, classify_exec
 from qp_contracts.ctl.actions import (
     BarrierCloseParams,
     EmptyParams,
@@ -201,14 +201,14 @@ def check_barrier_target(view: BarriersView, req: AdminRequest) -> None:
         raise AdminUsageError(f"barrier {row.barrier_id} is for {row.symbol}, not {scope.symbol}")
 
 
-def ctl_target(cfg: PlatformConfig, override: str | None) -> tuple[str | None, L2StatusFile | None]:
-    status = L2StatusFile.load(cfg.status_path)
+def ctl_target(cfg: PlatformConfig, override: str | None) -> tuple[str | None, ExecStatusFile | None]:
+    status = ExecStatusFile.load(cfg.status_path)
     if override:
         return override, status
     return (status.ctl_addr if status is not None else None), status
 
 
-async def open_session(cfg: PlatformConfig, override: str | None) -> tuple[CtlSession | None, L2StatusFile | None]:
+async def open_session(cfg: PlatformConfig, override: str | None) -> tuple[CtlSession | None, ExecStatusFile | None]:
     addr, status = ctl_target(cfg, override)
     if addr is None:
         return None, status
@@ -219,11 +219,11 @@ async def open_session(cfg: PlatformConfig, override: str | None) -> tuple[CtlSe
     return sess, status
 
 
-def report_offline(status: L2StatusFile | None) -> int:
-    view = classify_l2(status, ctl_ok=False)
+def report_offline(status: ExecStatusFile | None) -> int:
+    view = classify_exec(status, ctl_ok=False)
     emit(
         {
-            "l2": view,
+            "exec": view,
             "last_known": None
             if status is None
             else {
@@ -236,7 +236,7 @@ def report_offline(status: L2StatusFile | None) -> int:
         }
     )
     if view == "UNREACHABLE":
-        note("L2 process is alive but qp-ctl is not answering: investigate; never delete exec.db.lock")
+        note("qp-exec process is alive but qp-ctl is not answering: investigate; never delete exec.db.lock")
     return exitcodes.UNREACHABLE
 
 
@@ -254,7 +254,7 @@ async def write_action(sess: CtlSession, req: AdminRequest, *, request_key: str 
     except CtlCallError as exc:
         emit({"ok": False, "action": req.action, "request_key": rk, "code": exc.code, "field": exc.field})
         if exc.code is CtlCode.E_STALE_CONTEXT:
-            note("L2 instance changed since it was observed: re-read `qp admin status`; nothing was applied")
+            note("qp-exec instance changed since it was observed: re-read `qp admin status`; nothing was applied")
         return exitcodes.REFUSED
     emit({"ok": True, "action": req.action, "request_key": rk, "result": result})
     return exitcodes.OK
@@ -268,7 +268,7 @@ async def run_admin(cfg: PlatformConfig, args: argparse.Namespace) -> int:
         if args.admin_cmd == "status":
             info = await sess.read("runtime_info", EmptyParams())
             barriers = await sess.read("barriers", EmptyParams())
-            emit({"l2": "LIVE", "runtime_info": info, "barriers": barriers})
+            emit({"exec": "LIVE", "runtime_info": info, "barriers": barriers})
             return exitcodes.OK
         if args.admin_cmd == "barriers":
             emit(await sess.read("barriers", EmptyParams()))
@@ -282,7 +282,7 @@ async def run_admin(cfg: PlatformConfig, args: argparse.Namespace) -> int:
         rc = await write_action(sess, req, request_key=args.request_key)
         if rc == exitcodes.OK and req.action == "shutdown" and args.wait:
             closed = await sess.wait_closed(args.wait)
-            note("L2 stopped" if closed else "shutdown accepted; L2 still draining")
+            note("qp-exec stopped" if closed else "shutdown accepted; qp-exec still draining")
         return rc
     except AdminUsageError as exc:
         note(f"refused locally: {exc}")
@@ -296,10 +296,10 @@ async def run_admin(cfg: PlatformConfig, args: argparse.Namespace) -> int:
 
 def add_parser(sub: Any) -> None:
     p = sub.add_parser("admin", help="operator actions over qp-ctl/1")
-    p.add_argument("--ctl", default=None, help="qp-ctl address 127.0.0.1:<port> (default: from l2.status.json)")
+    p.add_argument("--ctl", default=None, help="qp-ctl address 127.0.0.1:<port> (default: from exec.status.json)")
     p.add_argument("--request-key", default=None, help="reuse a request key (safe idempotent retry)")
     a = p.add_subparsers(dest="admin_cmd", required=True)
-    a.add_parser("status", help="runtime_info + barriers (or last-known state when L2 is offline)")
+    a.add_parser("status", help="runtime_info + barriers (or last-known state when qp-exec is offline)")
     a.add_parser("barriers", help="list barriers")
     op = a.add_parser("operation", help="query a long operation / request outcome")
     op.add_argument("--operation-id", default=None)
@@ -339,9 +339,9 @@ def add_parser(sub: Any) -> None:
         bc.add_argument("--captured-us", type=int, default=None)
         bc.add_argument("--reason", required=True)
 
-    sd = a.add_parser("shutdown", help="drain and stop L2 (state-idempotent)")
+    sd = a.add_parser("shutdown", help="drain and stop qp-exec (state-idempotent)")
     sd.add_argument("--reason", default="operator shutdown")
-    sd.add_argument("--wait", type=float, default=0.0, help="seconds to wait for L2 to stop")
+    sd.add_argument("--wait", type=float, default=0.0, help="seconds to wait for qp-exec to stop")
     sa = a.add_parser("shutdown-abort", help="abort a DRAINING shutdown attempt")
     sa.add_argument("--attempt", type=int, required=True)
     sa.add_argument("--reason", required=True)

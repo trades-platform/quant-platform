@@ -21,9 +21,9 @@ def test_five_step_order_and_tiebreaks(kit: ModuleType) -> None:
     ts = kit.t("10:05:00")
     out: list[str] = []
     plan = [
-        (Phase.L2_ENQUEUE, TieBreak("acc_b"), (0, 0, ""), "l2-b"),
-        (Phase.L2_ENQUEUE, TieBreak("acc_a", "s1", "main", kit.SYM, "c2"), (0, 0, ""), "l2-a-c2"),
-        (Phase.L2_ENQUEUE, TieBreak("acc_a", "s1", "main", kit.SYM, "c1"), (0, 0, ""), "l2-a-c1"),
+        (Phase.EXEC_ENQUEUE, TieBreak("acc_b"), (0, 0, ""), "exec-b"),
+        (Phase.EXEC_ENQUEUE, TieBreak("acc_a", "s1", "main", kit.SYM, "c2"), (0, 0, ""), "exec-a-c2"),
+        (Phase.EXEC_ENQUEUE, TieBreak("acc_a", "s1", "main", kit.SYM, "c1"), (0, 0, ""), "exec-a-c1"),
         (
             Phase.STRATEGY,
             TieBreak(),
@@ -57,9 +57,9 @@ def test_five_step_order_and_tiebreaks(kit: ModuleType) -> None:
         "sched-b",
         "bar5",
         "bar60",
-        "l2-a-c1",
-        "l2-a-c2",
-        "l2-b",
+        "exec-a-c1",
+        "exec-a-c2",
+        "exec-b",
     ]
     assert clock.now_us() == ts
 
@@ -72,11 +72,11 @@ def test_no_past_or_earlier_phase_scheduling(kit: ModuleType) -> None:
     async def strategy_step() -> None:
         with pytest.raises(ValueError, match="earlier phase"):
             clock.schedule(ts, Phase.MARKET, _noop_recorder(errors, "x"), label="late-market")
-        clock.schedule(ts, Phase.L2_ENQUEUE, _noop_recorder(errors, "l2"), label="l2")
+        clock.schedule(ts, Phase.EXEC_ENQUEUE, _noop_recorder(errors, "exec"), label="exec")
 
     clock.schedule(ts, Phase.STRATEGY, strategy_step, label="strategy")
     kit.run(clock.run_until(ts))
-    assert errors == ["l2"]
+    assert errors == ["exec"]
     with pytest.raises(ValueError, match="past"):
         clock.schedule(ts - 1, Phase.MARKET, _noop_recorder(errors, "y"), label="past")
 

@@ -31,12 +31,12 @@ export function createConnection({ store, now = () => performance.now() }) {
   const snapshot = () => {
     const transport = transportState(st);
     const lv = liveness({
-      meta: st.meta, transport, streamDead: wd.streamDead(), l2AgeMs: wd.l2AgeMs(), subsAccepted: st.subsAccepted,
+      meta: st.meta, transport, streamDead: wd.streamDead(), execAgeMs: wd.execAgeMs(), subsAccepted: st.subsAccepted,
     });
     return {
-      meta: st.meta, transport, live: lv.live, reason: lv.reason, l2AgeMs: wd.l2AgeMs(),
+      meta: st.meta, transport, live: lv.live, reason: lv.reason, execAgeMs: wd.execAgeMs(),
       webNowUs: wd.estimatedWebNowUs()?.toString() ?? null,
-      writesLocked: store.writesLocked, capabilities: new Set(st.meta?.l2?.connected?.capabilities ?? []),
+      writesLocked: store.writesLocked, capabilities: new Set(st.meta?.exec?.connected?.capabilities ?? []),
       jobs: [...st.jobs.values()], instance: store.instance,
     };
   };

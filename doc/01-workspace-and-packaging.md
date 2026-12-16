@@ -12,11 +12,11 @@ quant-platform/
   uv.lock                     # 单一锁文件；开发：uv sync --locked --all-packages
   packages/
     qp-contracts/   src/qp_contracts/   # 纯契约：模型、定点数、规则、端口、wire、link、ctl、lifecycle
-    qp-exec/        src/qp_exec/        # L2：app、link、ctl、router、actor、algo、reserve、ledger、risk、ref、journal
+    qp-exec/        src/qp_exec/        # 执行核心：app、link、ctl、router、actor、algo、reserve、ledger、risk、ref、journal
     qp-broker-qmt/  src/qp_broker_qmt/  # 全仓唯一直接 import qmt_gateway 的包
     qp-broker-sim/  src/qp_broker_sim/  # 同构仿真 BrokerPort
     qp-data/        src/qp_data/        # client、service、sources.<name>、store(M2)
-    qp-monitor/     src/qp_monitor/     # 对账器库（M1 装配进 qp-l2 进程内运行；R1 保证只依赖端口）
+    qp-monitor/     src/qp_monitor/     # 对账器库（M1 装配进 qp-exec 进程内运行；R1 保证只依赖端口）
     qp-strategies/  src/qp_strategies/  # 策略包（发布期打成静态 wheel + 锁文件；内部模块结构待后续设计）
     qp-cli/         src/qp_cli/         # 唯一服务组装根 + CLI（qp）+ host + deploy + winsvc(H2)
     qp-web/         src/qp_web/         # M1 本地可视化与操作台（对等进程，独立入口，不依赖 qp-cli）
@@ -28,20 +28,20 @@ quant-platform/
   .vendor/                    # 本地联调用的 SDK wheel（已 gitignore，禁止提交）
 ```
 
-分发名 = 目录名（`qp-xxx`），导入名 = `qp_xxx`。**包边界与进程边界解耦**：`qp-monitor` 是独立包，但在 M1 由 `qp_cli` 装配进 `qp-l2` 进程内运行。
+分发名 = 目录名（`qp-xxx`），导入名 = `qp_xxx`。**包边界与进程边界解耦**：`qp-monitor` 是独立包，但在 M1 由 `qp_cli` 装配进 `qp-exec` 进程内运行。
 
 ### 1.2 包职责与依赖矩阵
 
 | 包（导入名） | 职责 | 运行时依赖 | 禁止 |
 |---|---|---|---|
 | `qp-contracts`（`qp_contracts`） | 领域模型、定点数、规则表、全部 Port（`ports/__init__.py` 严格零字节不做聚合导出）、`ExecAlgo` 接口、统一策略接口、`wire` 共享严格帧、`link`、`ctl`、`lifecycle` | `msgspec>=0.18.6` + 标准库 | 任何其他第三方库；`qmt_gateway`；进程级副作用 |
-| `qp-exec`（`qp_exec`） | L2 执行核心：`app`、`link`、`ctl`、`router`、`actor`、`algo`、`reserve`、`ledger`、`risk`、`ref`（`RefCache`）、`journal`（标准库 `sqlite3`） | `qp-contracts` | 科学计算栈、`zmq`、`qmt_gateway`、Web 框架、其他 `qp_*` |
-| `qp-broker-qmt`（`qp_broker_qmt`） | 唯一 SDK 适配器：实现 `BrokerPort`（`qpx`，同时提供 L2 参考行情）、`MarketDataSource`（`qpd`）、`MonitorEventPort`（`qpm`） | `qp-contracts`、`qmt-gateway-sdk==<锁版本>`；extra `split`：`pyzmq>=26` | 其他 `qp_*` |
+| `qp-exec`（`qp_exec`） | 执行核心：`app`、`link`、`ctl`、`router`、`actor`、`algo`、`reserve`、`ledger`、`risk`、`ref`（`RefCache`）、`journal`（标准库 `sqlite3`） | `qp-contracts` | 科学计算栈、`zmq`、`qmt_gateway`、Web 框架、其他 `qp_*` |
+| `qp-broker-qmt`（`qp_broker_qmt`） | 唯一 SDK 适配器：实现 `BrokerPort`（`qpx`，同时提供 qp-exec 参考行情）、`MarketDataSource`（`qpd`）、`MonitorEventPort`（`qpm`） | `qp-contracts`、`qmt-gateway-sdk==<锁版本>`；extra `split`：`pyzmq>=26` | 其他 `qp_*` |
 | `qp-broker-sim`（`qp_broker_sim`） | `BrokerPort` 仿真实现：确定性撮合、`SimClock`、故障注入 | `qp-contracts` | `qmt_gateway`、`zmq`、其他 `qp_*` |
 | `qp-data`（`qp_data`） | 信号数据中台：`client`（轻量，L3 用）、`service`（`SourceRouter` + 唯一 Bar 聚合 + 回环 TCP `DataFeed`）、`sources.<name>`（外部 `SIGNAL` 适配器如 `tickflow`）、`store`（M2 Parquet/DuckDB） | `qp-contracts`；extra `tickflow` 等每外部源一个；M2 extra `service`: `pyzmq`、`store`: `pyarrow`/`duckdb` | `qmt_gateway`；`qp_data.client` 不得导入 `service`/`store`/`sources`/`pyarrow`/`duckdb` |
 | `qp-monitor`（`qp_monitor`） | 旁路对账器：消费独立 `qpm` 会话与 `LedgerReadPort`，发现越权/外部差额/强平/可卖侵占时仅调用 `ExecControlPort.freeze` | `qp-contracts` | `qmt_gateway`、`BrokerPort`、解冻逻辑、任何写交易代码 |
 | `qp-strategies`（`qp_strategies`） | 策略实现包，遵循统一策略接口（02 §5）；发布期打成静态 wheel + `<wheel>.lock.txt` 放进 `<qp_home>/wheelhouse/` | `qp-contracts`（策略可按需声明 `numpy`/`polars` 等依赖） | 见 §3 ruff 禁用清单与 R5；进入 `venv-qp` 或服务进程搜索路径 |
-| `qp-cli`（`qp_cli`） | 服务组装根与命令行入口（`qp`）：`up`/`down`/`status`/`logs`、`l2 run`、`data run`、`strat host`、`deploy`、`ctl ...`、`backtest`；含轻量宿主 `qp_cli.host` | `qp-contracts`、`qp-exec`、`qp-broker-qmt`、`qp-broker-sim`、`qp-data`、`qp-monitor`（**不含 `qp-strategies` 与 `qp-web`**） | `qp_cli.host` 仅允许导入 `qp_contracts` 与 `qp_data.client`；`qp-cli` 禁止依赖 `qp-strategies`（防策略进入服务环境）与 `qp-web`（防 Web 框架进入写者环境） |
+| `qp-cli`（`qp_cli`） | 服务组装根与命令行入口（`qp`）：`up`/`down`/`status`/`logs`、`exec run`、`data run`、`strat host`、`deploy`、`ctl ...`、`backtest`；含轻量宿主 `qp_cli.host` | `qp-contracts`、`qp-exec`、`qp-broker-qmt`、`qp-broker-sim`、`qp-data`、`qp-monitor`（**不含 `qp-strategies` 与 `qp-web`**） | `qp_cli.host` 仅允许导入 `qp_contracts` 与 `qp_data.client`；`qp-cli` 禁止依赖 `qp-strategies`（防策略进入服务环境）与 `qp-web`（防 Web 框架进入写者环境） |
 | `qp-web`（`qp_web`） | M1 本机可视化与操作台（对等独立进程）：通过 `qp-ctl/1` 读写状态、经子进程调用 `qp_cli.deploy`、提供 HTTP/SSE 与零构建前端 | `qp-contracts`；extra `server`：`starlette`、`uvicorn`（纯 h11/asyncio，不含 `standard`） | `qp_cli`、`qmt_gateway`、`zmq`、`sqlite3`、`qp_contracts.link`、`qp_contracts.ports.*`、其他功能包 |
 
 **唯一 SDK 入口**：全仓只有 `qp_broker_qmt` 允许直接 `import qmt_gateway`。`qp-data` 与 `qp-monitor` 所需网关端口由 `qp_cli` 装配注入；`tools/` 与 `tests/` 由 `ci_gates` 静态扫描禁止直接导入 `qmt_gateway`（仅 `qp-broker-qmt` 测试边界与显式离线对拍脚本除外）。
@@ -66,7 +66,7 @@ flowchart TB
     BQ["qp-broker-qmt<br/>R2 唯一 SDK 入口"]
     BS["qp-broker-sim<br/>同构仿真"]
     DATA["qp-data<br/>client(R6轻) / service / sources / store"]
-    MON["qp-monitor<br/>对账库 (M1 装配进 L2)"]
+    MON["qp-monitor<br/>对账库 (M1 装配进 qp-exec)"]
     STRAT["qp-strategies<br/>R5 禁网络/存储 + 46项 ruff"]
     WEB["qp-web (extra: server)<br/>Starlette + uvicorn"]
   end
@@ -132,7 +132,7 @@ forbidden_modules = [
   "requests", "httpx", "aiohttp", "websockets",
 ]
 
-# R4：L2 精简确定（纯整数运算与标准库 sqlite3）
+# R4：qp-exec 精简确定（纯整数运算与标准库 sqlite3）
 [[tool.importlinter.contracts]]
 name = "R4-exec-lean-deterministic"
 type = "forbidden"
@@ -223,7 +223,7 @@ forbidden_modules = ["qp_web", "starlette", "uvicorn", "h11", "anyio"]
 |---|---|---|
 | 墙钟/休眠（13） | `time.time`、`time.time_ns`、`time.monotonic`、`time.monotonic_ns`、`time.perf_counter`、`time.perf_counter_ns`、`time.sleep`、`time.localtime`、`time.gmtime`、`datetime.datetime.now`、`datetime.datetime.utcnow`、`datetime.datetime.today`、`datetime.date.today` | `ctx.clock` |
 | 随机（2） | `random`、`numpy.random` | `ctx.rng`（`ctx.rng.numpy()`） |
-| 环境/进程（13） | `os.environ`、`os.getenv`、`os.putenv`、`os.system`、`os.popen`、`os.fork`、`os.kill`、`subprocess`、`multiprocessing`、`threading`、`concurrent.futures`、`signal`、`ctypes` | `ctx.params`；进程由 L2 托管 |
+| 环境/进程（13） | `os.environ`、`os.getenv`、`os.putenv`、`os.system`、`os.popen`、`os.fork`、`os.kill`、`subprocess`、`multiprocessing`、`threading`、`concurrent.futures`、`signal`、`ctypes` | `ctx.params`；进程由 qp-exec 托管 |
 | 网络/IPC（11） | `socket`、`ssl`、`http`、`urllib`、`asyncio.open_connection`、`asyncio.open_unix_connection`、`asyncio.start_server`、`asyncio.create_subprocess_exec`、`asyncio.create_subprocess_shell`、`zmq`、`qmt_gateway` | `ctx.submit()`、`ctx.data` |
 | 持久化/反序列化（4） | `sqlite3`、`shelve`、`pickle`、`marshal` | `ctx.state`（有界键值快照） |
 | 动态导入（3） | `importlib.import_module`、`importlib.util`、`builtins.__import__` | `quant_platform.strategies` entry point 静态注册 |
@@ -236,7 +236,7 @@ forbidden_modules = ["qp_web", "starlette", "uvicorn", "h11", "anyio"]
 
 | 环境 | 路径形态 | 内容 | 用途与约束 |
 |---|---|---|---|
-| **不可变版本化 `venv-qp`** | `<qp_home>/app/<ver>/` | `qp-contracts`、`qp-exec`、`qp-broker-qmt`（含锁定 `qmt-gateway-sdk`）、`qp-data`（含 `tickflow` extra）、`qp-monitor`、`qp-cli`、`qp-web[server]`（以及按需的 `qp-broker-sim`） | 运行 `qp-web`、`qp-l2`、`qp-data` 与部署工具本体；**不含 `qp-strategies` 及任何 `quant_platform.strategies` 入口**。运行期间永不原地 sync/升级；升级 Web 或平台 = 新装 `<qp_home>/app/<new_ver>/`，通过 `qp-ctl` `hello` 协议次版本核对兼容性 |
+| **不可变版本化 `venv-qp`** | `<qp_home>/app/<ver>/` | `qp-contracts`、`qp-exec`、`qp-broker-qmt`（含锁定 `qmt-gateway-sdk`）、`qp-data`（含 `tickflow` extra）、`qp-monitor`、`qp-cli`、`qp-web[server]`（以及按需的 `qp-broker-sim`） | 运行 `qp-web`、`qp-exec`、`qp-data` 与部署工具本体；**不含 `qp-strategies` 及任何 `quant_platform.strategies` 入口**。运行期间永不原地 sync/升级；升级 Web 或平台 = 新装 `<qp_home>/app/<new_ver>/`，通过 `qp-ctl` `hello` 协议次版本核对兼容性 |
 | **不可变封存策略环境 `envs/<env_id>/`** | `<qp_home>/envs/<env_id>/` | 宿主运行时（`qp-contracts` + 无 extra `qp-data` + `--no-deps` 安装的 `qp-cli`）+ 静态策略 wheel 及其 `<wheel>.lock.txt` 完整锁定依赖 | 仅供 `describe`、`check-params` 与 L3 宿主使用；**不含 `qmt-gateway-sdk`、`qp-exec`、`qp-broker-*`、`qp-monitor`、`qp-web`、外部数据源 SDK**。按完整输入摘要寻址，运行中永不修改（构建流程见 06 §5） |
 | **`venv-gw`**（仅 G4） | 独立测试路径 | 完整 `qmt-gateway` + 模拟 Agent，不含任何 `qp_*` 或 SDK | 仅由集成测试经 `QP_GW_PYTHON` 启动 L0 子进程 |
 
@@ -266,21 +266,21 @@ flowchart LR
   end
 
   P_WEB["qp-web (不解秘钥)"]
-  P_L2["qp-l2 (唯一写者)"]
+  P_EXEC["qp-exec (唯一写者)"]
   P_DATA["qp-data (信号中台)"]
   P_L3["L3 宿主 / describe / check-params (不解秘钥)"]
 
   BASE -->|"--root app:ver (互不叠加)"| APP
   BASE -->|"--root env:env_id (互不叠加)"| ENV
-  APP --> P_WEB & P_L2 & P_DATA
+  APP --> P_WEB & P_EXEC & P_DATA
   ENV --> P_L3
-  S_EXEC -->|"仅 L2 按需解密"| P_L2
+  S_EXEC -->|"仅 qp-exec 按需解密"| P_EXEC
   S_DATA -->|"仅 qp-data 按需解密"| P_DATA
 ```
 
 硬规则：
 1. **单一加载根，绝不叠加**：
-   - `qp-web`、`qp-l2`、`qp-data`、部署工具本体 → **只挂载** `app:<ver>`，绝不挂载任何策略环境；
+   - `qp-web`、`qp-exec`、`qp-data`、部署工具本体 → **只挂载** `app:<ver>`，绝不挂载任何策略环境；
    - `describe`、`check-params`、L3 宿主 → **只挂载**对应的 `env:<env_id>`（或构建中已执行 `SEAL_RUNTIME` 的临时根），绝不预先或追加挂载 `app:<ver>`，保证 `describe` 生成 Schema 与 L3 实际运行使用同一份宿主与依赖。
 2. **执行顺序**：① 检查 `sys.flags.isolated` 与 `sys.flags.no_site` 为真；② 若为 L3 宿主，**先隔离继承 stdio**（复制原始 stdin/stdout 为私有二进制协议流，将标准 stdin 指向空设备、stdout 指向日志），防止任何第三方包导入副作用污染帧流；③ 配置 stderr → `crash.log` 并调用 `faulthandler.enable`；④ 调用 `site.addsitedir` 挂载选定根的 `site-packages`；⑤ **核对模块来源与 `manifest.json`**（入口模块、`qp_contracts`、`qp_cli` 等关键包的实际文件路径必须在选定根内，分发名与版本与该根 `manifest.json` 一致；缺清单或不一致以专用退出码 B5 退出）；⑥ 调用目标入口。
 3. M1 不做 `.pth` 逐文件哈希门禁或外置发布公钥验签，仅依靠不可变目录、禁止 editable、锁定哈希安装与 `manifest.json` 来源核对。
@@ -298,11 +298,11 @@ flowchart LR
 | **G1 静态** | 每个 PR（`ubuntu-latest` / `windows-latest` × py 3.11 / 3.12） | `ruff check .`；`ruff check --ignore-noqa packages/qp-strategies`；`mypy`（核心包 strict、`qp_strategies` `check-untyped-defs`）；`lint-imports`（R1–R9）；`tools/ci_gates.py --all`（`meta`, `policy`, `closure` 含 `qp_contracts` 白名单 + `ports/__init__.py` 零字节 + `qp_web` R8 直接导入白名单 + 根外 `qmt_gateway` 扫描, `strategies-ast`, `lock`, `secrets` 零秘钥回显, `drift` `schemas/` & `golden/` 零漂移）；前端 `static/vendor/MANIFEST.json` SHA-256 核对 | ✔ |
 | **G2 单元/属性/契约** | 每个 PR（四格矩阵） | 定点数与规则表黄金向量及 Hypothesis 属性测试（含 `fee_upper_bound_e4` 任意拆单上界）；`wire`/`qp-link/1`（含 `init → hello → welcome`）与 `qp-ctl/1` 状态机及模糊测试；**真实 v1 SQLite 临时库（含关库重开）**的 `request_key` 去重、CAS、共享配额竞争、长动作、无票据停机与冷启动测试；`qp-web` 后端对 `FakeCtlServer` 的缓存/SSE/重连/HTTP 防护/禁止路由 404/`>2⁵³` 整数测试；部署工具空缓存离线 6 阶段构建 + `qp_boot.py` 单加载根来源核对；1 条阻断性 Playwright 无头浏览器 E2E 测试；测试会话断言 `qmt-gateway` 服务端未混装 | ✔ |
 | **G3 仿真与故障注入** | 改动执行/契约/仿真/策略/Web 的 PR；每晚 | `qp-broker-sim` 全 8 组故障注入矩阵（05 §4.3）+ B1–B5 崩溃点 + 双策略同账户同名 book 全生命周期（经 `qp-ctl`）+ 同输入双跑规范化意图日志与期末账本等价 | ✔ |
-| **G4 跨进程与 Windows Home 实机** | 改动适配器/执行/契约/部署的 PR；发布前必跑 | 锁定版真实 Gateway + 模拟 Agent：G-SDK-1/2/3、C1–C9 恢复与屏障；对等进程生死隔离（杀 Web/关终端 L2 存活、杀 L2 Web 离线显示）；外层 Job 拒启与 L2 Job 子树回收；真实继承 stdio 握手；分块当前用户 DPAPI 按需解密；安装后 wheel 与 `qp_boot.py` 启动；防锁轮转日志、独立 `crash.log` 与 WAL 写错 fail-closed；带 W0-07 预算的性能对照（无 Web vs Web+5 标签+构建+行情峰值） | ✔（发布） |
+| **G4 跨进程与 Windows Home 实机** | 改动适配器/执行/契约/部署的 PR；发布前必跑 | 锁定版真实 Gateway + 模拟 Agent：G-SDK-1/2/3、C1–C9 恢复与屏障；对等进程生死隔离（杀 Web/关终端 qp-exec 存活、杀 qp-exec Web 离线显示）；外层 Job 拒启与 qp-exec Job 子树回收；真实继承 stdio 握手；分块当前用户 DPAPI 按需解密；安装后 wheel 与 `qp_boot.py` 启动；防锁轮转日志、独立 `crash.log` 与 WAL 写错 fail-closed；带 W0-07 预算的性能对照（无 Web vs Web+5 标签+构建+行情峰值） | ✔（发布） |
 
 **Step 0 · W0 Windows Home 真机前置探针（仅剩 2 项，优先执行）**：
 - **W0-07（最高优先级）**：在目标 Windows Home 实机 NTFS + Defender 开启下，实测 SQLite WAL `synchronous=FULL` 各类提交的 P50/P99、并发构建磁盘影响、防锁轮转日志与 `crash.log` 延迟及 WAL 写错 fail-closed，产出容许延迟预算。
-- **W0-03**：实测 `IsProcessInJob` 对无 Job / 直接 Job / 嵌套外层带标志内层不带 / 查询失败的判定、L2 自建 `KILL_ON_JOB_CLOSE` Job 继承与父崩零孤儿回收、关闭终端与杀 `qp-web` 后 `qp-l2` 存活。（若选择备选宿主 H2，另补单 SCM 服务的精简 `winsvc` 与关机宽限探针。）
+- **W0-03**：实测 `IsProcessInJob` 对无 Job / 直接 Job / 嵌套外层带标志内层不带 / 查询失败的判定、qp-exec 自建 `KILL_ON_JOB_CLOSE` Job 继承与父崩零孤儿回收、关闭终端与杀 `qp-web` 后 `qp-exec` 存活。（若选择备选宿主 H2，另补单 SCM 服务的精简 `winsvc` 与关机宽限探针。）
 
 ## 6. 秘钥存储与进程/Job 托管
 
@@ -312,7 +312,7 @@ P0 下取消所有内部运维/管理令牌，仅保留 L0 券商北向口令与
 
 ```toml
 # 配置文件（qp.toml）中只写 secret://<section>/<name> 引用，严禁写明文。
-[exec]     # 仅 qp-l2 启动时解密
+[exec]     # 仅 qp-exec 启动时解密
 qpx_password_dpapi = "<base64(CryptProtectData(utf8, entropy='qp/exec/qpx'))>"
 qpm_password_dpapi = "<base64(CryptProtectData(utf8, entropy='qp/exec/qpm'))>"
 
@@ -321,14 +321,14 @@ qpd_password_dpapi = "<base64(CryptProtectData(utf8, entropy='qp/data/qpd'))>"
 tickflow_token_dpapi = "<base64(CryptProtectData(utf8, entropy='qp/data/tickflow'))>"
 ```
 
-- **按段按需解密**：H1 下所有进程运行在同一登录用户身份下，调用经典当前用户 DPAPI（`CryptProtectData` / `CryptUnprotectData`）加密写入即可，零部署仪式且防备份/云盘误同步明文泄漏。`qp-l2` 只解 `[exec]`，`qp-data` 只解 `[data]`，`qp-web` 与 L3 **绝不解析 `secrets.toml`**。
+- **按段按需解密**：H1 下所有进程运行在同一登录用户身份下，调用经典当前用户 DPAPI（`CryptProtectData` / `CryptUnprotectData`）加密写入即可，零部署仪式且防备份/云盘误同步明文泄漏。`qp-exec` 只解 `[exec]`，`qp-data` 只解 `[data]`，`qp-web` 与 L3 **绝不解析 `secrets.toml`**。
 - **硬卫生红线**：秘钥绝不进入 git、CI、命令行参数、环境变量、日志、异常栈、审计表或 IPC 消息；解密失败按 B5 拒启，绝不自动回退明文。`SecretResolver` 抽象保留，若采用 H2 单服务账户则由该账户身份封存，未来跨机/多用户时可无痛替换后端。
 
 ### 6.2 进程托管、Job 防孤儿与日志
 
 - **进程树与 Job（00 §4.3）**：
-  - `qp-web` 与 `qp-l2` 对等运行；`qp-web` 脱离拉起 `qp-l2`；
-  - `qp-l2` 启动先过 `IsProcessInJob` 外层检查，再创建并加入自持 `KILL_ON_JOB_CLOSE` Job（禁 breakaway，句柄不可继承，仅根持有最后句柄）；派生的 `qp-data` 与各 L3 自动继承成员身份，L2 崩溃或退出时整棵交易子树被 OS 原子回收，零孤儿；子进程内存/进程数限额可通过嵌套 Job 补设。
+  - `qp-web` 与 `qp-exec` 对等运行；`qp-web` 脱离拉起 `qp-exec`；
+  - `qp-exec` 启动先过 `IsProcessInJob` 外层检查，再创建并加入自持 `KILL_ON_JOB_CLOSE` Job（禁 breakaway，句柄不可继承，仅根持有最后句柄）；派生的 `qp-data` 与各 L3 自动继承成员身份，qp-exec 崩溃或退出时整棵交易子树被 OS 原子回收，零孤儿；子进程内存/进程数限额可通过嵌套 Job 补设。
 - **日志与崩溃出口**：
   - 业务日志采用进程内防锁轮转处理器 `WinSafeRotatingFileHandler`（按日 + 50 MiB 轮转，遇文件共享锁冲突自动切分片不中断业务，写入走有界队列 + 独立后台线程绝不阻塞 Actor，队列满丢弃低级别并计数，构造时脱敏）；
   - 早期崩溃与解释器级未捕获异常写入受限独立持久化 `crash.log`（`faulthandler.enable`），不与业务日志混写；L3 宿主的协议通道与 stdout 严格隔离（§4.2）。

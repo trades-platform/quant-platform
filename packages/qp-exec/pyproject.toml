@@ -1,7 +1,7 @@
 [project]
 name = "qp-exec"
 version = "0.1.0.dev0"
-description = "L2 execution core: link server, router, account actors, reservation, ExecAlgo, ledger, journal."
+description = "Execution core (qp-exec): link server, router, account actors, reservation, ExecAlgo, ledger, journal."
 requires-python = ">=3.11,<3.13"
 dependencies = ["qp-contracts"]
 

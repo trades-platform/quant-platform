@@ -99,7 +99,7 @@ DbReader = Callable[[sqlite3.Connection], msgspec.Struct]
 WriteHandler = Callable[[ValidatedCtlRequest, str], WriteResult]
 Caps = frozenset[str]
 
-# Every capability token this L2 build implements (and therefore offers in `welcome`).
+# Every capability token this qp-exec build implements (and therefore offers in `welcome`).
 CTL_SERVER_CAPABILITIES: tuple[str, ...] = tuple(sorted(CTL_CAPABILITIES))
 LONG_SCOPE_MAX = 64
 MONITOR_OS_USER = "system:qpm"
@@ -146,7 +146,7 @@ class CommittedWrite:
 
 
 class RuntimeHooks(Protocol):
-    """Live runtime facts and post-commit side effects provided by the L2 app (`qp_exec.app`)."""
+    """Live runtime facts and post-commit side effects provided by the qp-exec app (`qp_exec.app`)."""
 
     def runtime_info(self) -> RuntimeInfoView: ...
 

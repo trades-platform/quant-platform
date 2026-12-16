@@ -10,12 +10,12 @@ from qp_contracts.enums import (
     CancelState,
     DesiredState,
     DispatchState,
+    ExecLifecycleState,
+    ExecState,
     FreezeReason,
     GenerationState,
     HostState,
     InstrumentClass,
-    L2LifecycleState,
-    L2State,
     LongOpState,
     ObsState,
     OrderBiz,
@@ -97,7 +97,7 @@ class RuntimeConfigView(QpStruct, frozen=True, kw_only=True):
 
 
 class RuntimeLifecycleView(QpStruct, frozen=True, kw_only=True):
-    state: L2LifecycleState
+    state: ExecLifecycleState
     shutdown_attempt: NonNegI64
     phase: ShortStr | None = None
     open_orders_left: NonNegI64 = 0
@@ -207,8 +207,8 @@ class RuntimeInfoView(QpStruct, frozen=True, kw_only=True):
     execution_group: ShortStr
     db_id: Hex16
     boot_seq: PosI64
-    l2_boot_id: Hex16
-    l2_state: L2State
+    exec_boot_id: Hex16
+    exec_state: ExecState
     exec_domains: tuple[ExecDomain, ...]
     config: RuntimeConfigView
     lifecycle: RuntimeLifecycleView
@@ -760,8 +760,8 @@ class PreviewPath(QpStruct, frozen=True, kw_only=True):
 
 class ResumePreviewView(QpStruct, frozen=True, kw_only=True):
     pause: PreviewPause
-    lifecycle_state: L2LifecycleState
-    l2_state: L2State
+    lifecycle_state: ExecLifecycleState
+    exec_state: ExecState
     as_of_us: Int64
     complete: bool
     incomplete_reason: ShortStr | None = None

@@ -14,16 +14,16 @@ export const STATUS_KINDS = Object.freeze({
 export const PLACEHOLDER_KINDS = Object.freeze({
   NOT_WIRED: '未接入（M1）',
   NOT_LOADED: '未加载',
-  NOT_NEGOTIATED: '此 L2 未声明该能力',
+  NOT_NEGOTIATED: '此 qp-exec 未声明该能力',
   TRUNCATED: '部分（已截断）',
 });
 
-/** Map an L2 `obs.state` to a badge kind. Anything unrecognised is never shown as OK. */
+/** Map a qp-exec `obs.state` to a badge kind. Anything unrecognised is never shown as OK. */
 export function obsKind(state) {
   return state === 'OK' || state === 'STALE' || state === 'DISABLED' || state === 'UNOBSERVED' ? state : 'UNOBSERVED';
 }
 
-export const L2_STATE_LABELS = Object.freeze({
+export const EXEC_LINK_STATE_LABELS = Object.freeze({
   connecting: '连接中',
   live: '实时',
   unresponsive: '实时·无响应',

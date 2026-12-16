@@ -63,7 +63,7 @@ def classify(prev_state: str | None, prev_clean: str | None) -> str:
 
 
 def lifecycle_state(conn: sqlite3.Connection) -> str:
-    return meta.require(conn, "l2_lifecycle_state")
+    return meta.require(conn, "exec_lifecycle_state")
 
 
 def _hold_all_accounts(uow: UnitOfWork, branch: str) -> list[str]:
@@ -86,7 +86,7 @@ def _hold_all_accounts(uow: UnitOfWork, branch: str) -> list[str]:
 def cold_start(uow: UnitOfWork) -> ColdStartReport:
     """Single startup transaction executed after open and before serving any request (doc/04 §6.1)."""
     conn = uow.conn
-    prev_state = meta.get(conn, "l2_lifecycle_state")
+    prev_state = meta.get(conn, "exec_lifecycle_state")
     prev_clean = meta.get(conn, "clean_shutdown")
     prev_boot = meta.require_int(conn, "boot_seq")
     branch = classify(prev_state, prev_clean)
@@ -96,7 +96,7 @@ def cold_start(uow: UnitOfWork) -> ColdStartReport:
         ("boot_seq", str(boot)),
         ("shutdown_attempt", "0"),
         ("clean_shutdown", "0"),
-        ("l2_lifecycle_state", RUNNING),
+        ("exec_lifecycle_state", RUNNING),
     ):
         meta.put(conn, key, value)
     summary: dict[str, object] = {"branch": branch, "prev_state": prev_state, "prev_clean": prev_clean}
@@ -109,7 +109,7 @@ def cold_start(uow: UnitOfWork) -> ColdStartReport:
     )
     interrupted = long_ops.interrupt_unfinished(uow)
     reset = strategies.reset_running_for_restart(uow, prev_boot, CLEAN if branch == CLEAN else UNCLEAN)
-    aborted_targets = orders.abort_active_targets(uow, "L2_RESTART")
+    aborted_targets = orders.abort_active_targets(uow, "EXEC_RESTART")
     aborted, unknown = orders.recover_inflight(uow)
     added: str | None = None
     held: list[str] = []
@@ -175,7 +175,7 @@ def begin_shutdown(uow: UnitOfWork, req: WriteRequest) -> WriteBody:
     long_ops.ensure_not_busy(conn, spec)
     attempt = meta.require_int(conn, "shutdown_attempt") + 1
     meta.put(conn, "shutdown_attempt", str(attempt))
-    meta.put(conn, "l2_lifecycle_state", DRAINING)
+    meta.put(conn, "exec_lifecycle_state", DRAINING)
 
     def finalize(u: UnitOfWork, audit_id: int) -> None:
         long_ops.accept(u, spec, audit_id)
@@ -189,8 +189,8 @@ def begin_shutdown(uow: UnitOfWork, req: WriteRequest) -> WriteBody:
         "ACCEPTED",
         _ticket(uow, operation_id, attempt),
         operation_id=operation_id,
-        before_state={"l2_lifecycle_state": RUNNING},
-        after_state={"l2_lifecycle_state": DRAINING, "shutdown_attempt": attempt},
+        before_state={"exec_lifecycle_state": RUNNING},
+        after_state={"exec_lifecycle_state": DRAINING, "shutdown_attempt": attempt},
     )
     return WriteBody(outcome, finalize)
 
@@ -203,7 +203,7 @@ def abort_shutdown(uow: UnitOfWork, req: WriteRequest) -> WriteBody:
     op = long_ops.active_shutdown(conn)
     if op is None:
         raise NotFoundError("DRAINING without an active shutdown operation")
-    meta.put(conn, "l2_lifecycle_state", RUNNING)
+    meta.put(conn, "exec_lifecycle_state", RUNNING)
 
     def finalize(u: UnitOfWork, audit_id: int) -> None:
         long_ops.finish(u, op.operation_id, "FAILED", "SHUTDOWN_ABORTED", audit_id)
@@ -211,10 +211,10 @@ def abort_shutdown(uow: UnitOfWork, req: WriteRequest) -> WriteBody:
     return WriteBody(
         AuditOutcome(
             "OK",
-            {"operation_id": op.operation_id, "l2_lifecycle_state": RUNNING},
+            {"operation_id": op.operation_id, "exec_lifecycle_state": RUNNING},
             operation_id=op.operation_id,
-            before_state={"l2_lifecycle_state": DRAINING},
-            after_state={"l2_lifecycle_state": RUNNING},
+            before_state={"exec_lifecycle_state": DRAINING},
+            after_state={"exec_lifecycle_state": RUNNING},
         ),
         finalize,
     )
@@ -251,7 +251,7 @@ def commit_drain(uow: UnitOfWork, check: DrainCheck) -> DrainOutcome:
     )
     pause, _ = pauses.ensure_active(uow, PauseSpec(PauseScope.global_(), "SHUTDOWN", "shutdown"), audit_id)
     pauses.bump(uow, pause.pause_id, pause.pause_ver, audit_id)
-    meta.put(conn, "l2_lifecycle_state", STOPPING)
+    meta.put(conn, "exec_lifecycle_state", STOPPING)
     long_ops.advance(uow, op.operation_id, "STOPPING")
     return DrainOutcome("STOPPING", (), audit_id)
 
@@ -266,7 +266,7 @@ def finish_clean(uow: UnitOfWork) -> int:
     audit_id = audit.append_system(
         conn, req, AuditOutcome("OK", {}, None if op is None else op.operation_id), uow.now_us
     )
-    meta.put(conn, "l2_lifecycle_state", STOPPED_CLEAN)
+    meta.put(conn, "exec_lifecycle_state", STOPPED_CLEAN)
     meta.put(conn, "clean_shutdown", "1")
     if op is not None:
         long_ops.finish(uow, op.operation_id, "SUCCEEDED", None, audit_id)

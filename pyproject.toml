@@ -109,7 +109,7 @@ forbidden_modules = [
   "requests", "httpx", "aiohttp", "websockets",
 ]
 
-# R4：L2 精简确定（纯整数运算与标准库 sqlite3）
+# R4：qp-exec 精简确定（纯整数运算与标准库 sqlite3）
 [[tool.importlinter.contracts]]
 name = "R4-exec-lean-deterministic"
 type = "forbidden"

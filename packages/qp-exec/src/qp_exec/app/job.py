@@ -1,8 +1,8 @@
 """Process-tree root guards: refuse an outer Job, own a KILL_ON_JOB_CLOSE Job (doc/06 §1.1, doc/03 §1).
 
-Windows: `IsProcessInJob` must be false (we are never launched inside someone else's Job), then L2 creates its
+Windows: `IsProcessInJob` must be false (we are never launched inside someone else's Job), then qp-exec creates its
 own Job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and assigns itself, so `qp-data` and every L3 child inherit
-it and die with L2. POSIX has no Job objects: the guard is a no-op and children are reaped explicitly.
+it and die with qp-exec. POSIX has no Job objects: the guard is a no-op and children are reaped explicitly.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from typing import Any
 
 
 class OuterJobError(RuntimeError):
-    """L2 was started inside a foreign Job object (refuse to run as the process-tree root)."""
+    """qp-exec was started inside a foreign Job object (refuse to run as the process-tree root)."""
 
 
 def kernel32_signatures() -> dict[str, tuple[tuple[Any, ...], Any]]:
@@ -97,7 +97,7 @@ if sys.platform == "win32":
         if not ok or not _k32.AssignProcessToJobObject(handle, _k32.GetCurrentProcess()):
             err = ctypes.get_last_error()
             _k32.CloseHandle(handle)
-            raise OSError(err, "configuring the L2 Job object failed")
+            raise OSError(err, "configuring the qp-exec Job object failed")
         return int(handle)
 
     def _close_handle(handle: int) -> None:
@@ -142,7 +142,7 @@ else:
 
 
 class JobGuard:
-    """Holds L2's own KILL_ON_JOB_CLOSE Job handle for the whole lifetime of the process tree."""
+    """Holds qp-exec's own KILL_ON_JOB_CLOSE Job handle for the whole lifetime of the process tree."""
 
     def __init__(self, handle: int) -> None:
         self._handle = handle
@@ -154,11 +154,11 @@ class JobGuard:
     @classmethod
     def establish(cls, *, refuse_outer: bool = True) -> JobGuard:
         if refuse_outer and in_outer_job():
-            raise OuterJobError("qp l2 run must not start inside an outer Job object")
+            raise OuterJobError("qp exec run must not start inside an outer Job object")
         return cls(_create_kill_on_close_job())
 
     def release(self) -> None:
-        """Close the Job handle. On Windows this kills every process still in the Job, L2 included."""
+        """Close the Job handle. On Windows this kills every process still in the Job, qp-exec included."""
         if self._handle:
             _close_handle(self._handle)
             self._handle = 0

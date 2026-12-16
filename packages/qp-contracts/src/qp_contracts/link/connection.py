@@ -117,7 +117,7 @@ class LinkConfig:
 
 
 class LinkConnection:
-    """Sans-IO qp-link/1 state machine supporting both L2 server and L3 host roles."""
+    """Sans-IO qp-link/1 state machine supporting both qp-exec server and L3 host roles."""
 
     def __init__(
         self,
@@ -160,7 +160,7 @@ class LinkConnection:
         return True
 
     def start_init(self, init: Init, *, now_us: int) -> None:
-        """Server (L2) initiates handshake by sending Init."""
+        """Server (qp-exec) initiates handshake by sending Init."""
         if self.role != "server" or self.state != "AWAIT_INIT":
             raise ValueError(f"start_init invalid for role={self.role} state={self.state}")
         raw = encode_frame("init", init, ts_us=now_us, max_frame_bytes=self._max_frame_bytes)
@@ -178,7 +178,7 @@ class LinkConnection:
         self._last_rx_us = now_us
 
     def accept(self, welcome: Welcome, *, now_us: int) -> None:
-        """Server (L2) accepts Hello and enters OPEN."""
+        """Server (qp-exec) accepts Hello and enters OPEN."""
         if self.role != "server" or self.state != "HELLO_RECEIVED":
             raise ValueError(f"accept invalid for role={self.role} state={self.state}")
         self._hb_interval_us = welcome.hb_interval_ms * 1000
@@ -197,7 +197,7 @@ class LinkConnection:
         feature: str | None = None,
         ref_id: int | None = None,
     ) -> None:
-        """Server (L2) sends Reject (closes session if still in handshake)."""
+        """Server (qp-exec) sends Reject (closes session if still in handshake)."""
         if self.role != "server" or self.state == "CLOSED":
             raise ValueError(f"reject invalid for role={self.role} state={self.state}")
         msg = Reject(code=code, field=field, feature=feature, ref_id=ref_id)

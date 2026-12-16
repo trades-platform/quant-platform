@@ -28,7 +28,7 @@ def _has_option(parser: argparse.ArgumentParser, flag: str) -> bool:
 
 
 def propagate_option(parser: argparse.ArgumentParser, flag: str, **kw: Any) -> None:
-    """Accept `flag` on every nested subcommand too (`qp l2 run --config X`, `qp admin operation --request-key K`).
+    """Accept `flag` on every nested subcommand too (`qp exec run --config X`, `qp admin operation --request-key K`).
 
     Leaves use `default=SUPPRESS`, so the value given at any level wins and the top-level default is kept
     when the option is omitted (argparse would otherwise let a leaf default clobber a parent value).
@@ -66,14 +66,14 @@ def build_parser() -> argparse.ArgumentParser:
     admin.add_parser(wrapped)
     deploy.add_parser(wrapped)
 
-    l2 = wrapped.add_parser("l2", help="L2 execution process")
-    l2s = l2.add_subparsers(dest="l2_cmd", required=True)
-    l2s.add_parser("run", help="run L2 in the foreground (normally launched detached by `qp up`)")
-    l2s.add_parser("init", help="create a fresh exec.db once (never implicit on boot)")
+    exec_p = wrapped.add_parser("exec", help="execution process (qp-exec)")
+    exec_sub = exec_p.add_subparsers(dest="exec_cmd", required=True)
+    exec_sub.add_parser("run", help="run qp-exec in the foreground (normally launched detached by `qp up`)")
+    exec_sub.add_parser("init", help="create a fresh exec.db once (never implicit on boot)")
 
     data = wrapped.add_parser("data", help="qp-data process")
     ds = data.add_subparsers(dest="data_cmd", required=True)
-    ds.add_parser("run", help="run qp-data (normally spawned by L2; stdout is its control channel)")
+    ds.add_parser("run", help="run qp-data (normally spawned by qp-exec; stdout is its control channel)")
 
     sec = wrapped.add_parser("secrets", help="manage secrets.toml entries (value read from stdin, never argv)")
     ss = sec.add_subparsers(dest="secrets_cmd", required=True)
@@ -91,7 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     strat = sub.add_parser("strat", help="strategy process helpers")
     sts = strat.add_subparsers(dest="strat_cmd", required=True)
-    sts.add_parser("host", help="L3 strategy host (spawned by L2 over inherited stdio)")
+    sts.add_parser("host", help="L3 strategy host (spawned by qp-exec over inherited stdio)")
     return parser
 
 
@@ -155,10 +155,10 @@ def main(argv: list[str] | None = None) -> int:
         from qp_cli.commands.deploy import run_deploy
 
         return run_deploy(cfg, args)
-    if args.cmd == "l2":
-        from qp_cli.commands import l2
+    if args.cmd == "exec":
+        from qp_cli.commands import exec as exec_commands
 
-        return l2.init_db(cfg) if args.l2_cmd == "init" else l2.main_run(cfg)
+        return exec_commands.init_db(cfg) if args.exec_cmd == "init" else exec_commands.main_run(cfg)
     if args.cmd == "data":
         from qp_cli.commands import data
 

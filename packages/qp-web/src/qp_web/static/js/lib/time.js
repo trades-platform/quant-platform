@@ -74,7 +74,7 @@ export function ageMsBetween(laterUs, earlierUs) {
   return diffUsToMs(laterUs, earlierUs);
 }
 
-/** Wall-clock now in microseconds as a decimal string (for ages relative to L2 timestamps on the same host). */
+/** Wall-clock now in microseconds as a decimal string (for ages relative to qp-exec timestamps on the same host). */
 export function nowUsDec() {
   return (BigInt(Date.now()) * 1000n).toString();
 }

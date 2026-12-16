@@ -2,7 +2,7 @@
 
 Coalescing keeps one pending `upd` per key, one `fresh`, one `link` and one `job` per job id; `stale` events merge
 their key sets. A client whose queue exceeds `queue_max` distinct entries is disconnected (it reconnects and
-re-fetches everything) so a slow browser never back-pressures qp-web or L2.
+re-fetches everything) so a slow browser never back-pressures qp-web or qp-exec.
 """
 
 from __future__ import annotations

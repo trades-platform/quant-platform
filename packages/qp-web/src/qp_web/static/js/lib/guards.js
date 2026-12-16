@@ -2,7 +2,7 @@
 // UNOBSERVED/STALE instead of guessing a legal-looking state.
 import { isDecStr } from './decimal.js';
 
-export const L2_STATES = Object.freeze(['connecting', 'live', 'unresponsive', 'lost', 'stopped_clean', 'not_running']);
+export const EXEC_LINK_STATES = Object.freeze(['connecting', 'live', 'unresponsive', 'lost', 'stopped_clean', 'not_running']);
 const HEX32 = /^[0-9a-f]{32}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -12,27 +12,27 @@ const strOrNull = (v) => v === null || typeof v === 'string';
 const boolOrNull = (v) => v === null || typeof v === 'boolean';
 
 export function validateMeta(raw) {
-  if (!isObj(raw) || !isObj(raw.web) || !isObj(raw.expected) || !isObj(raw.l2)) return null;
-  const { web, expected, l2 } = raw;
+  if (!isObj(raw) || !isObj(raw.web) || !isObj(raw.expected) || !isObj(raw.exec)) return null;
+  const { web, expected, exec: execMeta } = raw;
   if (!HEX32.test(web.web_instance) || !HEX64.test(web.build_id)) return null;
-  for (const k of ['started_us', 'server_us', 'sse_clients', 'sse_clients_max', 'cache_entries', 'l2_reconnects']) {
+  for (const k of ['started_us', 'server_us', 'sse_clients', 'sse_clients_max', 'cache_entries', 'exec_reconnects']) {
     if (!isDecStr(web[k])) return null;
   }
   if (typeof expected.env !== 'string' || typeof expected.execution_group !== 'string') return null;
   if (!(expected.db_id === null || HEX32.test(expected.db_id))) return null;
-  if (!L2_STATES.includes(l2.state)) return null;
-  if (!isDecStr(l2.cache_epoch) || !decOrNull(l2.l2_fresh_us) || !decOrNull(l2.observed_boot_seq)) return null;
-  if (!isObj(l2.start) || typeof l2.start.allowed !== 'boolean' || !strOrNull(l2.start.reason)) return null;
-  if (l2.connected !== null) {
-    const c = l2.connected;
+  if (!EXEC_LINK_STATES.includes(execMeta.state)) return null;
+  if (!isDecStr(execMeta.cache_epoch) || !decOrNull(execMeta.exec_fresh_us) || !decOrNull(execMeta.observed_boot_seq)) return null;
+  if (!isObj(execMeta.start) || typeof execMeta.start.allowed !== 'boolean' || !strOrNull(execMeta.start.reason)) return null;
+  if (execMeta.connected !== null) {
+    const c = execMeta.connected;
     if (!isObj(c) || !isDecStr(c.boot_seq) || !Array.isArray(c.capabilities)) return null;
     if (c.capabilities.some((x) => typeof x !== 'string')) return null;
     if (c.env !== expected.env || c.execution_group !== expected.execution_group) return null;
     if (expected.db_id !== null && c.db_id !== expected.db_id) return null;
-    if (!['live', 'unresponsive'].includes(l2.state)) return null;
+    if (!['live', 'unresponsive'].includes(execMeta.state)) return null;
   }
-  if (l2.last_known !== null) {
-    const k = l2.last_known;
+  if (execMeta.last_known !== null) {
+    const k = execMeta.last_known;
     if (!isObj(k) || !decOrNull(k.boot_seq) || !decOrNull(k.sampled_us) || !boolOrNull(k.process_alive)) return null;
   }
   if (raw.launch !== null && raw.launch !== undefined) {
@@ -48,9 +48,9 @@ const EVENT_GUARDS = Object.freeze({
     isDecStr(d.cache_epoch) && decOrNull(d.boot_seq),
   upd: (d) => typeof d.key === 'string' && isDecStr(d.ver) && isDecStr(d.cache_epoch),
   stale: (d) => d.all === true || (Array.isArray(d.keys) && d.keys.every((k) => typeof k === 'string')),
-  fresh: (d) => isDecStr(d.web_now_us) && decOrNull(d.l2_fresh_us),
-  ping: (d) => isDecStr(d.web_now_us) && decOrNull(d.l2_fresh_us),
-  link: (d) => L2_STATES.includes(d.state) && isDecStr(d.cache_epoch) && decOrNull(d.l2_fresh_us) && decOrNull(d.boot_seq),
+  fresh: (d) => isDecStr(d.web_now_us) && decOrNull(d.exec_fresh_us),
+  ping: (d) => isDecStr(d.web_now_us) && decOrNull(d.exec_fresh_us),
+  link: (d) => EXEC_LINK_STATES.includes(d.state) && isDecStr(d.cache_epoch) && decOrNull(d.exec_fresh_us) && decOrNull(d.boot_seq),
   job: (d) => typeof d.job_id === 'string' && typeof d.state === 'string',
   capacity: (d) => isDecStr(d.max_clients),
 });

@@ -12,7 +12,7 @@ class JournalError(Exception):
 
 
 class BootRefusedError(JournalError):
-    """B5: L2 must refuse to start (never delete or replace the lock, never degrade)."""
+    """B5: qp-exec must refuse to start (never delete or replace the lock, never degrade)."""
 
     exit_code = B5_EXIT_CODE
 

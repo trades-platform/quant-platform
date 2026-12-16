@@ -18,7 +18,7 @@ from qp_cli.host.runtime import HostOptions, StrategyHost
 from qp_cli.host.transport import StreamTransport
 from qp_cli.host.triggers import Counters, ScheduleBook
 from qp_contracts.canonical import sha256_hex
-from qp_contracts.enums import L2State, TargetState
+from qp_contracts.enums import ExecState, TargetState
 from qp_contracts.link.connection import (
     ConnectionClosed,
     HelloReceived,
@@ -71,7 +71,7 @@ WELCOME = Welcome(
     hb_interval_ms=1000,
     hb_timeout_ms=60_000,
     limits=LinkLimits(),
-    l2_state=L2State.READY,
+    exec_state=ExecState.READY,
 )
 
 
@@ -200,7 +200,7 @@ def test_capability_check_rejects_window_plan_without_feed_but_on_stop_runs(
         await srv.start(make_init({"out": str(out), "window_symbols": ["600519.SH"]}))
         await srv.welcome()
         await _wait_log(out, "start")
-        await srv.send(ServerHeartbeat(server_us=_now(), l2_state=L2State.READY, active_generation=1))
+        await srv.send(ServerHeartbeat(server_us=_now(), exec_state=ExecState.READY, active_generation=1))
         await asyncio.sleep(0.1)
         assert host.state.value == "DEGRADED"
         srv.conn.close(LinkCode.E_NORMAL, "bye", now_us=_now())

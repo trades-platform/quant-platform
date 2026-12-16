@@ -1,4 +1,4 @@
-"""Full-stack simulation E2E: real L2 (`qp l2 run` assembly: SimBrokerPort + SimClock + RefCache + qp_monitor
+"""Full-stack simulation E2E: real qp-exec (`qp exec run` assembly: SimBrokerPort + SimClock + RefCache + qp_monitor
 reconciler/watchdog + qp-data child) + a real `qp_cli.host` strategy child + qp-web served by uvicorn over real
 HTTP/SSE against the live qp-ctl port + the `qp admin` CLI as a subprocess.
 
@@ -26,9 +26,9 @@ import pytest
 
 from qp_broker_sim import SimBrokerPort
 from qp_cli import exitcodes
-from qp_cli.commands.l2 import init_db, run_l2
+from qp_cli.commands.exec import init_db, run_exec
 from qp_cli.config import PlatformConfig, load_config
-from qp_cli.runstate import L2StatusFile
+from qp_cli.runstate import ExecStatusFile
 from qp_contracts.ctl.actions import AccountReqParams, ActivityParams, StrategyOptParams
 from qp_contracts.enums import OrderBiz
 from qp_contracts.model.market import Bar
@@ -41,7 +41,7 @@ from qp_contracts.model.target import (
     UniverseConfig,
 )
 from qp_contracts.money import E4, E8
-from qp_exec.app import L2Runtime, LaunchSpec
+from qp_exec.app import ExecRuntime, LaunchSpec
 from qp_exec.ctl import book_config_body
 from qp_exec.journal import strategies
 from qp_exec.link import SpawnRegistration
@@ -264,7 +264,7 @@ class Web:
         return (await self.get(f"/api/views/{key}", **headers))["data"]
 
     async def ctx(self) -> dict[str, str]:
-        c = (await self.get("/api/meta"))["l2"]["connected"]
+        c = (await self.get("/api/meta"))["exec"]["connected"]
         return {k: c[k] for k in ("env", "execution_group", "db_id", "boot_seq")}
 
     async def write(self, route: str, key: str, scope: str, params: dict[str, Any]) -> tuple[int, Any]:
@@ -321,8 +321,8 @@ class Sse:
 @dataclass
 class Stack:
     cfg: PlatformConfig
-    rt: L2Runtime
-    l2: asyncio.Task[int]
+    rt: ExecRuntime
+    exec_task: asyncio.Task[int]
     web: Web
     server: Any
     serve: asyncio.Task[None]
@@ -368,14 +368,14 @@ async def full_stack(tmp: Path) -> AsyncIterator[Stack]:
     (info / "METADATA").write_text("Metadata-Version: 2.1\nName: qp_e2e_strat\nVersion: 0.1.0\n", encoding="utf-8")
     (info / "entry_points.txt").write_text("[quant_platform.strategies]\ne2e = qp_e2e_strat:ENTRY\n", encoding="utf-8")
     (info / "RECORD").write_text("", encoding="utf-8")
-    started: list[L2Runtime] = []
-    l2 = asyncio.get_running_loop().create_task(
-        run_l2(cfg, launcher=HostLauncher(site, tmp / "logs"), stop=asyncio.Event(), on_started=started.append)
+    started: list[ExecRuntime] = []
+    exec_task = asyncio.get_running_loop().create_task(
+        run_exec(cfg, launcher=HostLauncher(site, tmp / "logs"), stop=asyncio.Event(), on_started=started.append)
     )
-    await until(lambda: started or l2.done(), "L2 start")
-    assert started, f"L2 exited early rc={l2.result() if l2.done() else None}"
+    await until(lambda: started or exec_task.done(), "qp-exec start")
+    assert started, f"qp-exec exited early rc={exec_task.result() if exec_task.done() else None}"
     rt = started[0]
-    status = await until(lambda: L2StatusFile.load(cfg.status_path), "status file")
+    status = await until(lambda: ExecStatusFile.load(cfg.status_path), "status file")
     ctl_port = int(str(status.ctl_addr).rsplit(":", 1)[1])
     port = _free_port()
     expected = Expected(env="sim", execution_group="g1", db_id=rt.journal.db_id)
@@ -385,23 +385,23 @@ async def full_stack(tmp: Path) -> AsyncIterator[Stack]:
     )
     serve = asyncio.get_running_loop().create_task(server.serve())
     await until(lambda: server.started, "uvicorn")
-    st = Stack(cfg, rt, l2, Web(port), server, serve, tmp / "strategy.jsonl")
+    st = Stack(cfg, rt, exec_task, Web(port), server, serve, tmp / "strategy.jsonl")
     try:
         await until(_link_live(st.web), "qp-web link live")
         yield st
     finally:
         await st.stop_web()
-        if not l2.done():
+        if not exec_task.done():
             await rt.close()
             with contextlib.suppress(BaseException):
-                await asyncio.wait_for(l2, 30)
+                await asyncio.wait_for(exec_task, 30)
 
 
 def _link_live(web: Web) -> Callable[[], Awaitable[bool]]:
     async def check() -> bool:
         meta = await web.get("/api/meta")
-        conn = meta["l2"]["connected"]
-        return meta["l2"]["state"] == "live" and conn is not None and "resume_preview" in conn["capabilities"]
+        conn = meta["exec"]["connected"]
+        return meta["exec"]["state"] == "live" and conn is not None and "resume_preview" in conn["capabilities"]
 
     return check
 
@@ -449,8 +449,8 @@ def _fill_bar(st: Stack) -> None:
 async def _shutdown_clean(st: Stack) -> None:
     status, body = await st.web.write("shutdown", "e2e-shutdown-1", "GLOBAL", {"reason": "eod"})
     assert status == 200 and body["result"]["status"] == "ACCEPTED", body
-    assert await asyncio.wait_for(st.l2, 60) == exitcodes.OK
-    final = L2StatusFile.load(st.cfg.status_path)
+    assert await asyncio.wait_for(st.exec_task, 60) == exitcodes.OK
+    final = ExecStatusFile.load(st.cfg.status_path)
     assert final is not None and final.lifecycle_state == "STOPPED_CLEAN"
 
 
@@ -479,7 +479,7 @@ def test_strategy_fill_live_view_pause_preview_resume_and_drained_shutdown(tmp_p
                 "STRATEGY:s1",
                 {"strategy_id": "s1", "generation": "1", "expected_desired_ver": desired_ver},
             )
-            assert status == 200 and body["origin"] == "l2", body
+            assert status == 200 and body["origin"] == "exec", body
             await until(lambda: any(r["kind"] == "ack" for r in st.records()), "strategy ack", 60)
             assert [r["status"] for r in st.records() if r["kind"] == "ack"] == ["ACCEPTED"]
             await until(lambda: any(o.symbol == SYM for o in st.sim.exchange.orders.values()), "order at broker")

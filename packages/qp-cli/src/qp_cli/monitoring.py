@@ -1,7 +1,7 @@
-"""Out-of-band monitor assembly for `qp l2 run`: `MonitorReconciler` + `DeadManWatchdog` on the L2 seams.
+"""Out-of-band monitor assembly for `qp exec run`: `MonitorReconciler` + `DeadManWatchdog` on the qp-exec seams.
 
 The reconciler runs on its own observe-all `qpm` session and may only call `ExecControlPort.freeze` (the
-runtime's audited MANUAL_HOLD barrier). The watchdog combines loop / actor / qpm liveness into the L2
+runtime's audited MANUAL_HOLD barrier). The watchdog combines loop / actor / qpm liveness into the qp-exec
 heartbeat predicate (`recon_health`) and freezes every account when qpm goes inactive -- but only after the
 first verification or the start-up grace period, so a cold start is not mistaken for a qpm outage.
 """
@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from qp_contracts.model.ctl_views import RuntimeReconView
 from qp_contracts.ports.monitor import MonitorEventPort
-from qp_exec.app import ExecControlAdapter, Health, L2Runtime, LedgerReadAdapter
+from qp_exec.app import ExecControlAdapter, ExecRuntime, Health, LedgerReadAdapter
 from qp_monitor import (
     ActorHealthSample,
     AlertConfig,
@@ -49,7 +49,7 @@ class MonitorWiring:
 
     def __init__(
         self,
-        rt: L2Runtime,
+        rt: ExecRuntime,
         port: MonitorEventPort,
         options: MonitorOptions,
         *,

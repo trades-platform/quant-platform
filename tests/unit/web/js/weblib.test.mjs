@@ -30,9 +30,9 @@ test('isSubscribable mirrors the server registry', () => {
 });
 
 const meta = (over = {}) => ({
-  web: { web_instance: H32, build_id: H64, started_us: '1', server_us: '2', sse_clients: '0', sse_clients_max: '4', cache_entries: '0', l2_reconnects: '0' },
+  web: { web_instance: H32, build_id: H64, started_us: '1', server_us: '2', sse_clients: '0', sse_clients_max: '4', cache_entries: '0', exec_reconnects: '0' },
   expected: { env: 'sim', execution_group: 'g', db_id: null },
-  l2: { state: 'live', cache_epoch: '1', l2_fresh_us: '2', observed_boot_seq: '3', start: { allowed: false, reason: 'RUNNING' },
+  exec: { state: 'live', cache_epoch: '1', exec_fresh_us: '2', observed_boot_seq: '3', start: { allowed: false, reason: 'RUNNING' },
     connected: { env: 'sim', execution_group: 'g', db_id: H32, boot_seq: '3', capabilities: ['scoped_writes'] }, last_known: null },
   launch: null,
   ...over,
@@ -42,11 +42,11 @@ test('validateMeta rejects numbers in int positions, identity mismatch and impos
   assert.notEqual(g.validateMeta(meta()), null);
   const m1 = meta(); m1.web.sse_clients = 0;
   assert.equal(g.validateMeta(m1), null);
-  const m2 = meta(); m2.l2.connected.env = 'prod';
+  const m2 = meta(); m2.exec.connected.env = 'prod';
   assert.equal(g.validateMeta(m2), null);
-  const m3 = meta(); m3.l2.state = 'lost';
+  const m3 = meta(); m3.exec.state = 'lost';
   assert.equal(g.validateMeta(m3), null, 'connected identity with a lost link is contradictory');
-  const m4 = meta(); m4.l2.state = 'weird';
+  const m4 = meta(); m4.exec.state = 'weird';
   assert.equal(g.validateMeta(m4), null);
 });
 
@@ -54,32 +54,32 @@ test('validateEvent: unknown names and malformed payloads are dropped', () => {
   assert.equal(g.validateEvent('nope', {}), null);
   assert.equal(g.validateEvent('upd', { key: 'k', ver: 1, cache_epoch: '1' }), null);
   assert.notEqual(g.validateEvent('upd', { key: 'k', ver: '1', cache_epoch: '1' }), null);
-  assert.equal(g.validateEvent('fresh', { web_now_us: '-0', l2_fresh_us: null }), null);
+  assert.equal(g.validateEvent('fresh', { web_now_us: '-0', exec_fresh_us: null }), null);
   assert.notEqual(g.validateEvent('stale', { all: true }), null);
   assert.equal(g.validateEvent('stale', { keys: [1] }), null);
   assert.equal(g.validateViewMeta({ key: 'k', web_instance: H32, cache_epoch: '1', ver: '1', as_of_us: null, age_ms: null, stale: 'no', stale_reason: null }), false);
 });
 
-test('liveness: green only with stream + live L2 + fresh <= 5 s + accepted subscriptions', () => {
-  const ok = { meta: meta(), transport: 'stream', streamDead: false, l2AgeMs: 100, subsAccepted: true };
+test('liveness: green only with stream + live qp-exec + fresh <= 5 s + accepted subscriptions', () => {
+  const ok = { meta: meta(), transport: 'stream', streamDead: false, execAgeMs: 100, subsAccepted: true };
   assert.deepEqual(lv.liveness(ok), { live: true, reason: null });
-  assert.equal(lv.liveness({ ...ok, l2AgeMs: null }).reason, 'FRESHNESS_UNKNOWN');
-  assert.equal(lv.liveness({ ...ok, l2AgeMs: 5001 }).reason, 'L2_STALE');
+  assert.equal(lv.liveness({ ...ok, execAgeMs: null }).reason, 'FRESHNESS_UNKNOWN');
+  assert.equal(lv.liveness({ ...ok, execAgeMs: 5001 }).reason, 'EXEC_STALE');
   assert.equal(lv.liveness({ ...ok, subsAccepted: false }).reason, 'SUBS_PENDING');
   assert.equal(lv.liveness({ ...ok, streamDead: true }).reason, 'STREAM_DEAD');
   assert.equal(lv.liveness({ ...ok, transport: 'capacity' }).reason, 'CAPACITY');
-  const m = meta(); m.l2.state = 'unresponsive';
-  assert.equal(lv.liveness({ ...ok, meta: m }).reason, 'L2_UNRESPONSIVE');
-  for (const r of ['CONSOLE_DOWN', 'CAPACITY', 'CONNECTING', 'NO_STREAM', 'STREAM_DEAD', 'L2_UNRESPONSIVE', 'L2_LOST', 'FRESHNESS_UNKNOWN', 'L2_STALE', 'SUBS_PENDING']) {
+  const m = meta(); m.exec.state = 'unresponsive';
+  assert.equal(lv.liveness({ ...ok, meta: m }).reason, 'EXEC_UNRESPONSIVE');
+  for (const r of ['CONSOLE_DOWN', 'CAPACITY', 'CONNECTING', 'NO_STREAM', 'STREAM_DEAD', 'EXEC_UNRESPONSIVE', 'EXEC_LOST', 'FRESHNESS_UNKNOWN', 'EXEC_STALE', 'SUBS_PENDING']) {
     assert.equal(typeof lv.LIVENESS_TEXT[r], 'string', r);
   }
 });
 
 test('classify: delivery-unknown and E_INTERNAL are never shown as rejected', () => {
-  assert.equal(ac.classify(200, { origin: 'l2', status: 'OK' }), 'EXECUTED');
+  assert.equal(ac.classify(200, { origin: 'exec', status: 'OK' }), 'EXECUTED');
   assert.equal(ac.classify(503, { origin: 'web', forwarded: false, code: 'E_CAPABILITY' }), 'REJECTED');
-  assert.equal(ac.classify(409, { origin: 'l2', status: 'ERR', code: 'E_CONFLICT' }), 'REJECTED');
-  assert.equal(ac.classify(502, { origin: 'l2', status: 'ERR', code: 'E_INTERNAL' }), 'UNKNOWN');
+  assert.equal(ac.classify(409, { origin: 'exec', status: 'ERR', code: 'E_CONFLICT' }), 'REJECTED');
+  assert.equal(ac.classify(502, { origin: 'exec', status: 'ERR', code: 'E_INTERNAL' }), 'UNKNOWN');
   assert.equal(ac.classify(502, { origin: 'web', forwarded: true, code: 'E_DELIVERY_UNKNOWN' }), 'UNKNOWN');
   assert.equal(ac.classify(0, null), 'UNKNOWN');
   assert.match(ac.newRequestKey(() => 'u-1'), /^web\.u-1$/);
@@ -135,11 +135,11 @@ test('watchdog fails closed on a backwards clock; first stream is "connecting"; 
   let t = 1000;
   const wd = new sse.Watchdog(() => t);
   assert.equal(wd.streamDead(), true);
-  wd.feed('fresh', { web_now_us: '1000000', l2_fresh_us: '1000000' });
+  wd.feed('fresh', { web_now_us: '1000000', exec_fresh_us: '1000000' });
   assert.equal(wd.streamDead(), false);
   t = 500;
   assert.equal(wd.streamDead(), true);
-  assert.equal(wd.l2AgeMs(), null);
+  assert.equal(wd.execAgeMs(), null);
   wd.reset();
   assert.equal(wd.streamDead(), true);
   assert.equal(sse.transportState({ streamAlive: false, metaOk: null, capacity: false, everConnected: false }), 'connecting');
@@ -177,10 +177,10 @@ test('receipt reads: only a 200 NOT_FOUND means "no committed record yet"; read 
   const cap = o(501, { origin: 'web', code: 'E_CAPABILITY', capability: 'audit_receipt' });
   assert.equal(cap.done, true);
   assert.match(cap.note, /不支持回执查询/);
-  const down = o(503, { code: 'E_L2_UNAVAILABLE' });
+  const down = o(503, { code: 'E_EXEC_UNAVAILABLE' });
   assert.equal(down.done, false);
-  assert.match(down.note, /E_L2_UNAVAILABLE/);
-  const conflict = o(409, { origin: 'l2', code: 'E_INTERNAL' });
+  assert.match(down.note, /E_EXEC_UNAVAILABLE/);
+  const conflict = o(409, { origin: 'exec', code: 'E_INTERNAL' });
   assert.match(conflict.note, /409 E_INTERNAL/);
   for (const r of [cap, down, conflict, o(0, null)]) {
     assert.equal(r.state, 'UNKNOWN');
@@ -207,7 +207,7 @@ const base = { shown: { meta: vmeta(), data: view() }, pause, webNowUs: '1', ins
 test('resume confirm: instance, epoch, boot, four pause fields, digest and target deadline are all checked', () => {
   assert.equal(pv.confirmCheck({ ...base, ...ok() }), null);
   const bad = [
-    { status: 503, body: { code: 'E_L2_UNAVAILABLE' } },
+    { status: 503, body: { code: 'E_EXEC_UNAVAILABLE' } },
     { ...ok(), body: { ...ok().body, meta: vmeta({ web_instance: 'w2' }) } },
     { ...ok(), body: { ...ok().body, meta: vmeta({ cache_epoch: '4' }) } },
     { ...ok(), body: { ...ok().body, meta: vmeta({ boot_seq: '8' }) } },

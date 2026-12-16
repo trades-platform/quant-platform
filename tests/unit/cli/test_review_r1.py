@@ -13,16 +13,16 @@ from typing import Any
 
 from qp_cli import exitcodes
 from qp_cli.commands.admin import load_evidence
-from qp_cli.commands.l2 import data_launch_spec, init_db, run_l2
-from qp_cli.commands.up import l2_argv, request_l2_start, run_down
+from qp_cli.commands.exec import data_launch_spec, init_db, run_exec
+from qp_cli.commands.up import exec_argv, request_exec_start, run_down
 from qp_cli.config import load_config
 from qp_cli.ctlclient import CtlSession
 from qp_cli.host.runtime import HostOptions, StrategyHost
 from qp_cli.host.transport import StreamTransport
 from qp_cli.main import build_parser, main
-from qp_cli.runstate import L2StatusFile
+from qp_cli.runstate import ExecStatusFile
 from qp_contracts.canonical import sha256_hex
-from qp_contracts.enums import L2State
+from qp_contracts.enums import ExecState
 from qp_contracts.link.connection import HelloReceived, LinkConfig, LinkConnection, LinkEvent, MessageReceived
 from qp_contracts.link.errors import LinkCode
 from qp_contracts.link.messages import (
@@ -54,7 +54,7 @@ def _wall() -> int:
 def test_options_parse_at_leaf_level_including_internal_launch_argv(tmp_path: Path, write_sim_config: Any) -> None:
     cfg = load_config(write_sim_config(tmp_path))
     parser = build_parser()
-    for argv in (l2_argv(cfg), list(data_launch_spec(cfg).argv)):
+    for argv in (exec_argv(cfg), list(data_launch_spec(cfg).argv)):
         ns = parser.parse_args(argv[argv.index("qp_cli") + 1 :])
         assert ns.config == cfg.path
     ns = parser.parse_args(["admin", "operation", "--request-key", "cli-k", "--ctl", "127.0.0.1:9", "--config", "c"])
@@ -62,19 +62,19 @@ def test_options_parse_at_leaf_level_including_internal_launch_argv(tmp_path: Pa
     ns = parser.parse_args(["admin", "--config", "p", "--request-key", "k2", "pause", "--scope", "GLOBAL",
                             "--reason", "r"])
     assert (str(ns.config), ns.request_key) == ("p", "k2")
-    assert str(parser.parse_args(["l2", "init"]).config) == "qp.toml"
+    assert str(parser.parse_args(["exec", "init"]).config) == "qp.toml"
     assert str(parser.parse_args(["deploy", "gc", "--list", "--config", "g"]).config) == "g"
 
 
-def test_qp_up_launches_l2_which_launches_qp_data_then_down_stops_clean(
+def test_qp_up_launches_exec_which_launches_qp_data_then_down_stops_clean(
     tmp_path: Path, write_sim_config: Any
 ) -> None:
     path = write_sim_config(tmp_path / "home")
     path.write_text(path.read_text() + DATA_TOML.format(day=DAY))
     cfg = load_config(path)
     assert init_db(cfg) == exitcodes.OK
-    assert request_l2_start(cfg, wait_s=30) == exitcodes.OK
-    status = L2StatusFile.load(cfg.status_path)
+    assert request_exec_start(cfg, wait_s=30) == exitcodes.OK
+    status = ExecStatusFile.load(cfg.status_path)
     assert status is not None and status.ctl_addr is not None
 
     async def data_live() -> Any:
@@ -99,14 +99,14 @@ def test_qp_up_launches_l2_which_launches_qp_data_then_down_stops_clean(
 
         rc = run_down(cfg, argparse.Namespace(web=False, wait=30.0, reason="test"))
     assert rc == exitcodes.OK
-    final = L2StatusFile.load(cfg.status_path)
+    final = ExecStatusFile.load(cfg.status_path)
     assert final is not None and final.lifecycle_state == "STOPPED_CLEAN"
 
 
 # ---------------------------------------------------------------------------- evidence over a live qp-ctl
 
 
-def test_multiline_csv_and_formatted_json_evidence_close_barriers_on_live_l2(
+def test_multiline_csv_and_formatted_json_evidence_close_barriers_on_live_exec(
     tmp_path: Path, write_sim_config: Any, capsys: Any
 ) -> None:
     cfg_path = write_sim_config(tmp_path / "home")
@@ -125,15 +125,15 @@ def test_multiline_csv_and_formatted_json_evidence_close_barriers_on_live_l2(
     stop: list[Any] = []
     result: list[int] = []
 
-    def l2_thread() -> None:
+    def exec_thread() -> None:
         async def run() -> None:
             ev = asyncio.Event()
             stop.append((asyncio.get_running_loop(), ev))
-            result.append(await run_l2(cfg, stop=ev, on_started=lambda rt: ready.set()))
+            result.append(await run_exec(cfg, stop=ev, on_started=lambda rt: ready.set()))
 
         asyncio.run(run())
 
-    th = threading.Thread(target=l2_thread, daemon=True)
+    th = threading.Thread(target=exec_thread, daemon=True)
     th.start()
     assert ready.wait(30)
 
@@ -210,7 +210,7 @@ def _init(params: dict[str, Any]) -> Init:
 def _welcome(hb_ms: int) -> Welcome:
     return Welcome(session_id="s", conn_gen="b:1", active_generation=1,
                    book=WelcomeBook(book="main", last_target_id=0, book_ver=0), hb_interval_ms=hb_ms,
-                   hb_timeout_ms=60_000, limits=LinkLimits(), l2_state=L2State.READY)
+                   hb_timeout_ms=60_000, limits=LinkLimits(), exec_state=ExecState.READY)
 
 
 async def _pair(**host_kw: Any) -> tuple[StrategyHost, asyncio.Task[int], Server, asyncio.StreamWriter]:
@@ -225,7 +225,7 @@ def _records(path: Path) -> list[dict[str, Any]]:
     return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
 
 
-def test_host_clock_follows_historical_l2_time_and_keeps_heartbeating(strategy_site: Any, tmp_path: Path) -> None:
+def test_host_clock_follows_historical_exec_time_and_keeps_heartbeating(strategy_site: Any, tmp_path: Path) -> None:
     out = tmp_path / "out.jsonl"
     sim0 = at_us(DAY, "09:30:00")
 
@@ -244,7 +244,7 @@ def test_host_clock_follows_historical_l2_time_and_keeps_heartbeating(strategy_s
 
         async def heartbeats() -> None:
             while True:
-                srv.conn.send(ServerHeartbeat(server_us=sim_now(), l2_state=L2State.READY, active_generation=1),
+                srv.conn.send(ServerHeartbeat(server_us=sim_now(), exec_state=ExecState.READY, active_generation=1),
                               now_us=_wall())
                 await srv.flush()
                 await asyncio.sleep(0.1)

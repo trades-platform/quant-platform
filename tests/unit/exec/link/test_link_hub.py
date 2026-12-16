@@ -1,4 +1,4 @@
-"""L2-side qp-link/1 hub: L2-initiated handshake, hello verification, leases, target round trip, fencing."""
+"""Exec-side qp-link/1 hub: exec-initiated handshake, hello verification, leases, target round trip, fencing."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import socket
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
-from qp_contracts.enums import HostState, L2State
+from qp_contracts.enums import ExecState, HostState
 from qp_contracts.link.connection import (
     ConnectionClosed,
     Established,
@@ -63,10 +63,10 @@ class Handler:
     established: list[LinkSessionInfo] = field(default_factory=list)
 
     def welcome_state(self, reg: SpawnRegistration) -> WelcomeState:
-        return WelcomeState(active_generation=reg.generation, last_target_id=7, book_ver=4, l2_state=L2State.READY)
+        return WelcomeState(active_generation=reg.generation, last_target_id=7, book_ver=4, exec_state=ExecState.READY)
 
-    def l2_state(self) -> L2State:
-        return L2State.READY
+    def exec_state(self) -> ExecState:
+        return ExecState.READY
 
     async def on_target(self, info: LinkSessionInfo, target: StrategyTarget) -> TargetAck:
         self.targets.append(target)
@@ -170,10 +170,10 @@ def _run(scenario: Scenario, *, config: LinkHubConfig | None = None) -> tuple[Li
             config=config or LinkHubConfig(tick_ms=10),
         )
         a, b = socket.socketpair()
-        l2_reader, l2_writer = await asyncio.open_connection(sock=a)
+        exec_reader, exec_writer = await asyncio.open_connection(sock=a)
         h_reader, h_writer = await asyncio.open_connection(sock=b)
         host = Host(h_reader, h_writer, clock)
-        serve = asyncio.ensure_future(hub.serve(REG, l2_reader, l2_writer))
+        serve = asyncio.ensure_future(hub.serve(REG, exec_reader, exec_writer))
         try:
             await scenario(hub, handler, host, clock)
             code = await asyncio.wait_for(serve, 3.0)

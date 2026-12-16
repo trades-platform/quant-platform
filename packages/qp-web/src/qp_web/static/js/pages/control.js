@@ -15,8 +15,8 @@ import { ActionButton, Page, pauseBlock, writeBlock } from './common.js';
 
 /** Why the resume confirmation is unavailable, or null. Mirrors ARCH §3.4 conditions. */
 export function resumeBlock({ snap, pv, shown }) {
-  if (!snap.capabilities.has('resume_preview')) return '此 L2 未声明 resume_preview：请用主机 CLI';
-  if (!snap.capabilities.has('scoped_writes')) return '此 L2 未声明 scoped_writes：请用主机 CLI';
+  if (!snap.capabilities.has('resume_preview')) return '此 qp-exec 未声明 resume_preview：请用主机 CLI';
+  if (!snap.capabilities.has('scoped_writes')) return '此 qp-exec 未声明 scoped_writes：请用主机 CLI';
   if (pv.state !== 'LIVE' || shown === null) return '预览未加载或已过期：等待新鲜预览';
   if (!pv.data.complete) return `预览不完整（${pv.data.incomplete_reason ?? '—'}）：只能经 CLI 解除`;
   if (pv.data.pause.kind !== 'MANUAL') return '只能解除 MANUAL 暂停';
@@ -98,7 +98,7 @@ function NewPauseDialog({ views, onClose }) {
     <label>范围 <input value=${scope} onInput=${(e) => setScope(e.currentTarget.value.trim())} /></label>
     <label><input type="checkbox" checked=${cancel} onChange=${(e) => setCancel(e.currentTarget.checked)}
       disabled=${!snap.capabilities.has('pause_cancel_open')} /> 同时撤销范围内全部挂单（P1）
-      ${snap.capabilities.has('pause_cancel_open') ? null : html`<small class="qp-why">此 L2 未声明 pause_cancel_open</small>`}</label>
+      ${snap.capabilities.has('pause_cancel_open') ? null : html`<small class="qp-why">此 qp-exec 未声明 pause_cancel_open</small>`}</label>
   </${ConfirmDialog}>`;
 }
 
@@ -161,7 +161,7 @@ export function ControlPage() {
     <${Panel} title="部署任务（磁盘状态）"><${Jobs} /></${Panel}>
     ${dlg?.resume ? html`<${ResumeDialog} pause=${dlg.resume} ri=${ri} onClose=${() => setDlg(null)} />` : null}
     ${dlg?.newPause ? html`<${NewPauseDialog} views=${views} onClose=${() => setDlg(null)} />` : null}
-    ${dlg?.shutdown ? html`<${ConfirmDialog} title="停机" blockedWhy=${writeBlock(snap, ri, { views })} ack="排空后 L2 自停；策略不会自动恢复" onClose=${() => setDlg(null)}
+    ${dlg?.shutdown ? html`<${ConfirmDialog} title="停机" blockedWhy=${writeBlock(snap, ri, { views })} ack="排空后 qp-exec 自停；策略不会自动恢复" onClose=${() => setDlg(null)}
         onConfirm=${async (reason) => { await submitWrite(snap, pageCtx(snap, ri), 'shutdown', 'GLOBAL', { reason }, '停机'); setDlg(null); }}><p>范围 GLOBAL</p></${ConfirmDialog}>` : null}
     ${dlg?.abort ? html`<${ConfirmDialog} title=${`中止停机（第 ${dlg.abort} 轮）`} blockedWhy=${writeBlock(snap, ri, { allowDraining: true, views })} onClose=${() => setDlg(null)}
         onConfirm=${async (reason) => { await submitWrite(snap, pageCtx(snap, ri), 'shutdown-abort', 'GLOBAL', { shutdown_attempt: dlg.abort, reason }, '中止停机'); setDlg(null); }}>

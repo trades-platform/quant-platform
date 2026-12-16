@@ -3,7 +3,7 @@
 One file outside the repository, `<qp_home>/secrets.toml`, holds broker passwords and data-source tokens in
 per-process sections:
 
-    [exec]   # decrypted only by qp-l2
+    [exec]   # decrypted only by qp-exec
     qpx_password_dpapi = "<base64(CryptProtectData(utf8, entropy='qp/exec/qpx'))>"
     [data]   # decrypted only by qp-data
     tickflow_token_dpapi = "<base64(CryptProtectData(utf8, entropy='qp/data/tickflow'))>"

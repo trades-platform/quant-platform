@@ -17,8 +17,8 @@ from qp_contracts.ctl.server import CtlServerConn, CtlServerIdentity
 from qp_contracts.enums import (
     AccountType,
     BizGroup,
+    ExecLifecycleState,
     InstrumentClass,
-    L2LifecycleState,
     PauseKind,
     PriceType,
 )
@@ -251,8 +251,8 @@ def test_golden_ctl_and_lifecycle_vectors() -> None:
         execution_group="g1",
         db_id="0123456789abcdef0123456789abcdef",
         boot_seq=1,
-        l2_boot_id="fedcba9876543210fedcba9876543210",
-        lifecycle_state=L2LifecycleState.RUNNING,
+        exec_boot_id="fedcba9876543210fedcba9876543210",
+        lifecycle_state=ExecLifecycleState.RUNNING,
     )
     srv = CtlServerConn(ident)
     evs_h = srv.receive_data(bytes.fromhex(hs["ok_flow"]["hello_hex"]), now_us=1_760_000_000_000_001)

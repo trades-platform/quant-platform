@@ -1,4 +1,4 @@
-"""Stdio control frames (`ready` and 1 Hz `health`) reported by qp-data to parent qp-l2 (doc/05 §2.3)."""
+"""Stdio control frames (`ready` and 1 Hz `health`) reported by qp-data to parent qp-exec (doc/05 §2.3)."""
 
 from __future__ import annotations
 
@@ -211,7 +211,7 @@ def decode_stdio_frame(line: bytes) -> StdioFrame:
 
 
 class StdioFrameDecoder:
-    """Incremental line decoder for qp-data -> qp-l2 stdio control frames."""
+    """Incremental line decoder for qp-data -> qp-exec stdio control frames."""
 
     __slots__ = ("_buf", "_max_line_bytes")
 

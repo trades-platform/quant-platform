@@ -11,8 +11,8 @@ from qp_contracts.algo import AlgoContext, remaining_qty
 from qp_contracts.enums import (
     AccountType,
     BizGroup,
+    ExecLifecycleState,
     InstrumentClass,
-    L2LifecycleState,
     OrderBiz,
     PauseKind,
     PriceType,
@@ -298,7 +298,7 @@ def test_algo_remaining_qty_and_lifecycle_pure_decisions() -> None:
         callback_attempt=1,
         current_boot_seq=2,
         current_attempt=1,
-        lifecycle_state=L2LifecycleState.DRAINING,
+        lifecycle_state=ExecLifecycleState.DRAINING,
         session_unchanged=True,
         mailbox_empty=True,
         open_orders_cnt=0,

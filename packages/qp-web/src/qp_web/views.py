@@ -192,7 +192,7 @@ class ParsedKey:
 
     @property
     def required_capability(self) -> str | None:
-        """Capability the L2 must have negotiated before this read may be forwarded."""
+        """Capability the qp-exec must have negotiated before this read may be forwarded."""
         if self.spec.name == "resume_preview":
             return "resume_preview"
         scope = getattr(self.params, "scope", None)

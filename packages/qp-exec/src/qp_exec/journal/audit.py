@@ -15,7 +15,7 @@ from qp_exec.journal.rows import as_int, as_opt_str, as_str, fetch_one
 if TYPE_CHECKING:
     from qp_exec.journal.db import UnitOfWork
 
-SYSTEM_USER = "system:l2"
+SYSTEM_USER = "system:exec"
 SYSTEM_KEY_PREFIX = "sys:"
 
 

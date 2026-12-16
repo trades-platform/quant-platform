@@ -84,7 +84,7 @@ class StrictParams(
 
 
 class InstanceCtx(StrictParams, frozen=True, kw_only=True):
-    """Observed L2 instance context sent by caller on every write request (doc/02 §9.1)."""
+    """Observed qp-exec instance context sent by caller on every write request (doc/02 §9.1)."""
 
     env: ShortStr
     execution_group: ShortStr

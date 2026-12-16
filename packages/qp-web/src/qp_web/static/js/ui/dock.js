@@ -27,7 +27,7 @@ export function OpRow({ op }) {
     <${StatusBadge} kind=${OP_KIND[op.state] ?? 'UNOBSERVED'} text=${op.state} />
     <strong>${op.action}</strong> <code>${op.scope_key}</code> · 受理 ${fmtTsUs(op.created_us)}
     ${op.reason ? html` · <code>${op.reason}</code>` : null}
-    ${op.state === 'INTERRUPTED' ? html`<div><small>L2 重启时中断。不会自动续做；如需继续请重新发起。</small></div>` : null}
+    ${op.state === 'INTERRUPTED' ? html`<div><small>qp-exec 重启时中断。不会自动续做；如需继续请重新发起。</small></div>` : null}
     <${Stepper} op=${op} />
   </div>`;
 }

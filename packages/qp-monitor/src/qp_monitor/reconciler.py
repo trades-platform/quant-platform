@@ -53,7 +53,7 @@ class MonitorConfigError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class ReservationSnapshot:
-    """Read-only view of an active L2 reservation carrying covered_by_broker_obs (doc/05 §3.1)."""
+    """Read-only view of an active qp-exec reservation carrying covered_by_broker_obs (doc/05 §3.1)."""
 
     account_id: AccountId
     symbol: Symbol
@@ -465,7 +465,7 @@ class MonitorReconciler:
         *,
         trading_day: TradingDay | None = None,
     ) -> ReconcileResult:
-        """Compare broker AccountView/trades against L2 LedgerReadPort with covered_by_broker_obs dedup."""
+        """Compare broker AccountView/trades against qp-exec LedgerReadPort with covered_by_broker_obs dedup."""
         try:
             return await self._reconcile_account_inner(account_id, trading_day=trading_day)
         except Exception as exc:

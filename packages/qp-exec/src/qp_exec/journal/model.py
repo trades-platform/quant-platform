@@ -8,7 +8,7 @@ from dataclasses import dataclass
 _EXEC_IDENTITY_RE = re.compile(r"^qpx-[A-Za-z0-9_.-]{1,48}$")
 _DB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
-# l2_lifecycle_state values (doc/04 §6)
+# exec_lifecycle_state values (doc/04 §6)
 RUNNING = "RUNNING"
 DRAINING = "DRAINING"
 STOPPING = "STOPPING"

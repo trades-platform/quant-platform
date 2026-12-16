@@ -17,7 +17,7 @@ from typing import cast
 from qp_contracts.ctl.actions import ResumePreviewParams
 from qp_contracts.ctl.canonical import with_resume_preview_digest
 from qp_contracts.ctl.errors import CtlCode
-from qp_contracts.enums import DesiredState, L2LifecycleState, L2State, PauseKind, ProcState, Readiness, TargetState
+from qp_contracts.enums import DesiredState, ExecLifecycleState, ExecState, PauseKind, ProcState, Readiness, TargetState
 from qp_contracts.model.ctl_views import (
     PREVIEW_MAX_ACCOUNT_BARRIERS,
     PREVIEW_MAX_ACCOUNTS,
@@ -68,7 +68,7 @@ class StrategyLive:
 class LiveFacts:
     """In-memory facts sampled on the event loop right before the read snapshot."""
 
-    l2_state: L2State
+    exec_state: ExecState
     session_live: bool
     gateway_paused: bool = False
     fee_overflow_accounts: frozenset[str] = frozenset()
@@ -341,8 +341,8 @@ def resume_preview(
     )
     view = ResumePreviewView(
         pause=_pause_ref(pause),
-        lifecycle_state=L2LifecycleState(lifecycle_state),
-        l2_state=live.l2_state,
+        lifecycle_state=ExecLifecycleState(lifecycle_state),
+        exec_state=live.exec_state,
         as_of_us=now_us,
         complete=incomplete.reason is None,
         incomplete_reason=incomplete.reason,

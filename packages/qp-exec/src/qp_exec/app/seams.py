@@ -1,4 +1,4 @@
-"""Cross-module seams of the L2 runtime (assembly in `qp_cli`; qp_exec never imports qp_monitor / qp_data).
+"""Cross-module seams of the qp-exec runtime (assembly in `qp_cli`; qp_exec never imports qp_monitor / qp_data).
 
 - `ReconMonitor`: the out-of-band reconciler + dead-man watchdog, built by the assembly root from the two ports
   the runtime hands out here (`ExecControlAdapter` = close-only `ExecControlPort`, `LedgerReadAdapter` =
@@ -30,13 +30,13 @@ from qp_exec.app.alerts import Health
 from qp_exec.ctl import views
 
 if TYPE_CHECKING:
-    from qp_exec.app.runtime import L2Runtime
+    from qp_exec.app.runtime import ExecRuntime
 
 T = TypeVar("T")
 
 
 class ReconMonitor(Protocol):
-    """Lifecycle of the in-process monitor; every call is isolated by the runtime (never crashes L2)."""
+    """Lifecycle of the in-process monitor; every call is isolated by the runtime (never crashes qp-exec)."""
 
     async def start(self) -> None: ...
 
@@ -49,7 +49,7 @@ class ReconMonitor(Protocol):
     def health(self) -> Health: ...
 
 
-MonitorFactory = Callable[["L2Runtime"], ReconMonitor]
+MonitorFactory = Callable[["ExecRuntime"], ReconMonitor]
 
 
 class DataHealthSource(Protocol):
@@ -61,7 +61,7 @@ class DataHealthSource(Protocol):
 class ExecControlAdapter:
     """`ExecControlPort` for qp_monitor: freeze only (audited system write); never unfreezes or resumes."""
 
-    def __init__(self, runtime: L2Runtime) -> None:
+    def __init__(self, runtime: ExecRuntime) -> None:
         self._rt = runtime
 
     async def freeze(self, scope: FreezeScope, reason: FreezeReason, evidence: Evidence) -> FreezeAck:
@@ -71,7 +71,7 @@ class ExecControlAdapter:
 class LedgerReadAdapter:
     """`LedgerReadPort` over `Journal.reader()` (worker thread, never the writer connection)."""
 
-    def __init__(self, runtime: L2Runtime, *, timeout_ms: int = 2000) -> None:
+    def __init__(self, runtime: ExecRuntime, *, timeout_ms: int = 2000) -> None:
         self._rt = runtime
         self._timeout_ms = timeout_ms
 

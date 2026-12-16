@@ -1,4 +1,4 @@
-"""L2-only REFERENCE market data cache backed by MarketDataSource (doc/03 §5)."""
+"""Exec-only REFERENCE market data cache backed by MarketDataSource (doc/03 §5)."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ class RefEntry:
 
 
 class RefCache:
-    """In-process REFERENCE cache for L2 pricing, limits, and calendar (isolated from qp-data/SIGNAL).
+    """In-process REFERENCE cache for qp-exec pricing, limits, and calendar (isolated from qp-data/SIGNAL).
 
     `ref_gen` increments independently of `conn_instance` on:
     - session reconnect (`on_reconnect`)

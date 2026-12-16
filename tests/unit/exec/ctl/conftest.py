@@ -25,7 +25,7 @@ from qp_contracts.ctl.client import (
 from qp_contracts.ctl.errors import CtlCode
 from qp_contracts.ctl.messages import CtlEvent, CtlResp
 from qp_contracts.ctl.server import CtlServerIdentity
-from qp_contracts.enums import AccountType, L2LifecycleState, L2State, Readiness
+from qp_contracts.enums import AccountType, ExecLifecycleState, ExecState, Readiness
 from qp_contracts.model.ctl_views import (
     DataSubscriberView,
     PlatformConfigView,
@@ -49,7 +49,7 @@ from qp_exec.journal.model import ExecDomain, JournalIdentity
 ENV = "sim"
 GROUP = "g1"
 DOMAIN = ExecDomain("sim", "gw1", "qpx-g1")
-L2_BOOT_ID = "b" * 32
+EXEC_BOOT_ID = "b" * 32
 
 
 class Clock:
@@ -111,7 +111,7 @@ class FakeHooks:
 
     def live_facts(self) -> LiveFacts:
         return LiveFacts(
-            l2_state=L2State.PAUSED,
+            exec_state=ExecState.PAUSED,
             session_live=self.session_live,
             readiness={a.account_id: a.readiness for a in self.accounts_list},
             strategies=dict(self.leases),
@@ -234,8 +234,8 @@ class CtlEnv:
             execution_group=GROUP,
             db_id=self.journal.db_id,
             boot_seq=self.journal.boot_seq,
-            l2_boot_id=L2_BOOT_ID,
-            lifecycle_state=L2LifecycleState(lifecycle.lifecycle_state(self.journal.conn)),
+            exec_boot_id=EXEC_BOOT_ID,
+            lifecycle_state=ExecLifecycleState(lifecycle.lifecycle_state(self.journal.conn)),
             capabilities=CTL_SERVER_CAPABILITIES,
         )
 

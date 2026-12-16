@@ -36,7 +36,7 @@ from qp_contracts.ctl.server import (
     CtlServerIdentity,
     ValidatedCtlRequest,
 )
-from qp_contracts.enums import HostState, L2LifecycleState, L2State, TargetState
+from qp_contracts.enums import ExecLifecycleState, ExecState, HostState, TargetState
 from qp_contracts.link.connection import (
     ConnectionClosed,
     Established,
@@ -111,7 +111,7 @@ def _sample_welcome() -> Welcome:
         hb_interval_ms=1000,
         hb_timeout_ms=5000,
         limits=LinkLimits(),
-        l2_state=L2State.READY,
+        exec_state=ExecState.READY,
     )
 
 
@@ -163,7 +163,7 @@ def test_wire_prescan_and_decoder_boundaries() -> None:
         decode_envelope(msgspec.msgpack.encode({"t": "hb", "ts_us": 1, "p": {}}))
     assert exc.value.code is WireCode.E_BAD_FRAME
 
-    frame = encode_frame("hb", ServerHeartbeat(server_us=1, l2_state=L2State.READY, active_generation=1), ts_us=1)
+    frame = encode_frame("hb", ServerHeartbeat(server_us=1, exec_state=ExecState.READY, active_generation=1), ts_us=1)
     dec = FrameDecoder()
     collected: list[bytes] = []
     for i in range(len(frame)):
@@ -182,8 +182,8 @@ def test_wire_prescan_and_decoder_boundaries() -> None:
 def test_link_hi_lo_coalescing_fencing_timeouts_and_error_handling() -> None:
     srv, hst = _open_pair()
 
-    srv.send(ServerHeartbeat(server_us=100, l2_state=L2State.READY, active_generation=1), now_us=100)
-    srv.send(ServerHeartbeat(server_us=200, l2_state=L2State.READY, active_generation=1), now_us=200)
+    srv.send(ServerHeartbeat(server_us=100, exec_state=ExecState.READY, active_generation=1), now_us=100)
+    srv.send(ServerHeartbeat(server_us=200, exec_state=ExecState.READY, active_generation=1), now_us=200)
     srv.send(TargetStatus(target_id=1, state=TargetState.WORKING, state_ver=1, blocked=(), legs=()), now_us=210)
     srv.send(TargetStatus(target_id=1, state=TargetState.DONE, state_ver=2, blocked=(), legs=()), now_us=220)
     srv.send(FeedChanged(addr="127.0.0.1:19101", instance="data-2"), now_us=230)
@@ -198,7 +198,7 @@ def test_link_hi_lo_coalescing_fencing_timeouts_and_error_handling() -> None:
     assert evs[2].payload.state is TargetState.DONE
 
     unk = encode_frame(
-        "future_ext", ServerHeartbeat(server_us=1, l2_state=L2State.READY, active_generation=1), ts_us=250
+        "future_ext", ServerHeartbeat(server_us=1, exec_state=ExecState.READY, active_generation=1), ts_us=250
     )
     assert hst.receive_data(unk, now_us=250) == [UnknownMessageIgnored("future_ext")]
     assert hst.state == "OPEN"
@@ -361,8 +361,8 @@ def test_ctl_scope_canonical_handshake_ctx_and_topic_coalescing() -> None:
         execution_group="g1",
         db_id=_DB_ID,
         boot_seq=3,
-        l2_boot_id=_BOOT_ID,
-        lifecycle_state=L2LifecycleState.RUNNING,
+        exec_boot_id=_BOOT_ID,
+        lifecycle_state=ExecLifecycleState.RUNNING,
     )
     srv_bad = CtlServerConn(ident)
     bad_hello = encode_frame(

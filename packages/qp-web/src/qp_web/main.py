@@ -25,13 +25,13 @@ def _port(text: str) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="qp-web", description="Local quant-platform console (loopback only).")
     parser.add_argument("--port", type=_port, default=DEFAULT_PORT, help=f"TCP port on {LISTEN_HOST}")
-    parser.add_argument("--env", required=True, help="expected L2 environment")
-    parser.add_argument("--execution-group", required=True, help="expected L2 execution group")
-    parser.add_argument("--db-id", default=None, help="expected L2 db_id (32 lowercase hex)")
+    parser.add_argument("--env", required=True, help="expected qp-exec environment")
+    parser.add_argument("--execution-group", required=True, help="expected qp-exec execution group")
+    parser.add_argument("--db-id", default=None, help="expected qp-exec db_id (32 lowercase hex)")
     parser.add_argument("--qp-home", type=Path, default=None, help="platform home (run/ status files, jobs/)")
     parser.add_argument("--ctl-port", type=_port, default=None, help="qp-ctl port on 127.0.0.1 (default: status file)")
     parser.add_argument(
-        "--l2-command", type=_argv, default=None, help='JSON argv that starts L2, e.g. ["qp","l2","run"]'
+        "--exec-command", type=_argv, default=None, help='JSON argv that starts qp-exec, e.g. ["qp","exec","run"]'
     )
     parser.add_argument(
         "--deploy-command",
@@ -81,7 +81,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         expected=expected,
         qp_home=args.qp_home,
         ctl_port=args.ctl_port,
-        launch_command=args.l2_command,
+        launch_command=args.exec_command,
         deploy_command=args.deploy_command,
         l0_url=args.l0_url,
     )

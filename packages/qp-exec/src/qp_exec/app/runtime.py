@@ -1,7 +1,7 @@
-"""`qp l2 run` assembly: lock -> journal cold start -> actors/link/ctl -> serve -> shutdown state machine.
+"""`qp exec run` assembly: lock -> journal cold start -> actors/link/ctl -> serve -> shutdown state machine.
 
 Start order (doc/04 §1, §6.1; doc/06 §1.2):
-1. take `<exec_db>.lock` first; only the lock holder may write `l2.status.json` (STARTING), so a refused second
+1. take `<exec_db>.lock` first; only the lock holder may write `exec.status.json` (STARTING), so a refused second
    instance never clobbers the live instance's status file; then the process-tree Job guard (outer Job refused);
 2. `Journal.open` (with that lock) verifies identity (B5) and runs the single cold-start transaction;
 3. status gets `db_id` / `boot_seq`; RefCache, one `AccountActor` per account, link hub, intake, children;
@@ -10,7 +10,7 @@ Start order (doc/04 §1, §6.1; doc/06 §1.2):
 
 Shutdown (doc/04 §6): `shutdown` -> DRAINING (journal) -> P0 per known order + quiet DB double check ->
 serial `commit_drain` -> STOPPING -> reap children, close link + broker -> `finish_clean` -> STOPPED_CLEAN in
-`l2.status.json` -> close DB and release the lock -> `wait_stopped()` returns.
+`exec.status.json` -> close DB and release the lock -> `wait_stopped()` returns.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from typing import Any, Literal
 
 from qp_contracts.ctl.messages import CtlLimits
 from qp_contracts.ctl.server import CtlServerIdentity
-from qp_contracts.enums import FreezeReason, L2LifecycleState, L2State, Readiness
+from qp_contracts.enums import ExecLifecycleState, ExecState, FreezeReason, Readiness
 from qp_contracts.link.errors import LinkCode
 from qp_contracts.link.lease import LeaseTable
 from qp_contracts.link.messages import FeedEndpoint, Withdraw
@@ -55,14 +55,14 @@ from qp_exec.app.children import (
     StrategyChildren,
     StrategyLauncher,
 )
-from qp_exec.app.config import L2Config
+from qp_exec.app.config import ExecRuntimeConfig
 from qp_exec.app.drain import ScanResult, broker_scan, stable
 from qp_exec.app.intake import IntakeDeps, TargetIntake
 from qp_exec.app.job import JobGuard, process_create_us
 from qp_exec.app.ops import OpsDeps, StrategyOps
 from qp_exec.app.pump import ActorHost, HostOptions, QuoteRelay, RelayingSource
 from qp_exec.app.seams import DataHealthSource, MonitorFactory, ReconMonitor
-from qp_exec.app.status import STARTING, L2Status, StatusFileWriter
+from qp_exec.app.status import STARTING, ExecStatus, StatusFileWriter
 from qp_exec.ctl import (
     CTL_SERVER_CAPABILITIES,
     AccountInfo,
@@ -151,22 +151,22 @@ class FactRouter:
             self._on_applied(acct)
 
 
-class L2Runtime:
-    """One L2 instance; implements `link.TargetHandler` and `ctl.RuntimeHooks` for its servers."""
+class ExecRuntime:
+    """One qp-exec instance; implements `link.TargetHandler` and `ctl.RuntimeHooks` for its servers."""
 
     def __init__(
         self,
-        config: L2Config,
+        config: ExecRuntimeConfig,
         ports: RuntimePorts,
         *,
         clock: Callable[[], int] = wall_clock_us,
-        l2_boot_id: str | None = None,
+        exec_boot_id: str | None = None,
     ) -> None:
         self.config = config
         self.ports = ports
         self.clock = clock
-        self.l2_boot_id = l2_boot_id or os.urandom(16).hex()
-        base = L2Status(config.env, config.execution_group, os.getpid(), process_create_us())
+        self.exec_boot_id = exec_boot_id or os.urandom(16).hex()
+        base = ExecStatus(config.env, config.execution_group, os.getpid(), process_create_us())
         self.status = StatusFileWriter(config.status_path, base, clock=clock)
         self.started_us = clock()
         self._journal: Journal | None = None
@@ -191,7 +191,7 @@ class L2Runtime:
     @property
     def journal(self) -> Journal:
         if self._journal is None:
-            raise RuntimeError("L2 runtime not started")
+            raise RuntimeError("qp-exec runtime not started")
         return self._journal
 
     @property
@@ -203,7 +203,7 @@ class L2Runtime:
     @property
     def c(self) -> _Components:
         if self._components is None:
-            raise RuntimeError("L2 runtime not started")
+            raise RuntimeError("qp-exec runtime not started")
         return self._components
 
     @property
@@ -269,12 +269,12 @@ class L2Runtime:
             cfg.alerts,
             clock=self.clock,
             health=self.health,
-            source=f"qp-l2:{cfg.env}:{cfg.execution_group}",
+            source=f"qp-exec:{cfg.env}:{cfg.execution_group}",
             transport=ports.alert_transport,
         )
         hub = LinkHub(
             self,
-            LeaseTable(self.l2_boot_id),
+            LeaseTable(self.exec_boot_id),
             clock=self.clock,
             feed=FeedEndpoint(addr="none", instance="none"),
             config=cfg.link,
@@ -540,14 +540,14 @@ class L2Runtime:
 
     # ------------------------------------------------------------------ link.TargetHandler
 
-    def l2_state(self) -> L2State:
+    def exec_state(self) -> ExecState:
         if self.lifecycle_state() != RUNNING or any(
             p.scope.scope_type == "GLOBAL" for p in pauses.list_active(self.journal.conn)
         ):
-            return L2State.PAUSED
+            return ExecState.PAUSED
         if any(h.actor.state != "READY" for h in self.c.hosts.values()):
-            return L2State.RECOVERING
-        return L2State.READY
+            return ExecState.RECOVERING
+        return ExecState.READY
 
     def welcome_state(self, reg: SpawnRegistration) -> WelcomeState:
         row = fetch_one(
@@ -556,7 +556,7 @@ class L2Runtime:
             (reg.strategy_id, reg.book),
         )
         gen, last, ver = (reg.generation, 0, 0) if row is None else (int(row[0]), int(row[1]), int(row[2]))
-        return WelcomeState(active_generation=gen, last_target_id=last, book_ver=ver, l2_state=self.l2_state())
+        return WelcomeState(active_generation=gen, last_target_id=last, book_ver=ver, exec_state=self.exec_state())
 
     async def on_target(self, info: LinkSessionInfo, target: StrategyTarget) -> TargetAck:
         res = await self.c.intake.submit(info, target)
@@ -590,8 +590,8 @@ class L2Runtime:
             execution_group=self.config.execution_group,
             db_id=self.journal.db_id,
             boot_seq=self.journal.boot_seq,
-            l2_boot_id=self.l2_boot_id,
-            lifecycle_state=L2LifecycleState(self.lifecycle_state()),
+            exec_boot_id=self.exec_boot_id,
+            lifecycle_state=ExecLifecycleState(self.lifecycle_state()),
             limits=CtlLimits(),
             capabilities=CTL_SERVER_CAPABILITIES,
         )
@@ -643,7 +643,7 @@ class L2Runtime:
                     "ABSENT", comp.hub.lease_lookup(link.strategy_id) is not None
                 )
         return LiveFacts(
-            l2_state=self.l2_state(),
+            exec_state=self.exec_state(),
             session_live=session is not None and not session.authenticated_only,
             fee_overflow_accounts=frozenset(self.fee_overflow_accounts()),
             readiness={a: h.actor.readiness for a, h in comp.hosts.items()},

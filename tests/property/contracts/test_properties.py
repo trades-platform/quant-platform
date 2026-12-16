@@ -12,7 +12,7 @@ from hypothesis import strategies as st
 
 from qp_contracts.ctl.messages import CtlEvent
 from qp_contracts.ctl.server import CtlServerConn, CtlServerIdentity
-from qp_contracts.enums import L2LifecycleState, L2State
+from qp_contracts.enums import ExecLifecycleState, ExecState
 from qp_contracts.ids import INT64_MAX, INT64_MIN
 from qp_contracts.link.messages import ServerHeartbeat
 from qp_contracts.money import E4, MoneyError, to_e4, trunc_div
@@ -97,7 +97,7 @@ def test_fee_upper_bound_dominates_every_slice_partition(
 )
 def test_frame_decoder_arbitrary_chunking_roundtrip(seqs: list[int], chunk_sizes: list[int]) -> None:
     wire = b"".join(
-        encode_frame("hb", ServerHeartbeat(server_us=s, l2_state=L2State.READY, active_generation=1), ts_us=s)
+        encode_frame("hb", ServerHeartbeat(server_us=s, exec_state=ExecState.READY, active_generation=1), ts_us=s)
         for s in seqs
     )
     dec = FrameDecoder()
@@ -135,8 +135,8 @@ def test_ctl_event_coalescing_preserves_key_union_and_latest_ver(batches: list[l
         execution_group="g1",
         db_id="0123456789abcdef0123456789abcdef",
         boot_seq=1,
-        l2_boot_id="fedcba9876543210fedcba9876543210",
-        lifecycle_state=L2LifecycleState.RUNNING,
+        exec_boot_id="fedcba9876543210fedcba9876543210",
+        lifecycle_state=ExecLifecycleState.RUNNING,
     )
     srv = CtlServerConn(ident)
     srv.state = "OPEN"

@@ -23,7 +23,7 @@ from qp_contracts.ctl.actions import StratSwitchParams
 from qp_contracts.enums import AbortReason
 from qp_exec.app.alerts import AlertDispatcher
 from qp_exec.app.children import ChildExit, InstanceKey, StrategyChildren
-from qp_exec.app.config import L2Config
+from qp_exec.app.config import ExecRuntimeConfig
 from qp_exec.app.pump import ActorHost
 from qp_exec.ctl.topics import TopicBus
 from qp_exec.journal import Journal, audit, lifecycle, long_ops, strategies
@@ -40,7 +40,7 @@ FinishState = Literal["SUCCEEDED", "FAILED", "TIMED_OUT"]
 
 @dataclass(frozen=True, slots=True)
 class OpsDeps:
-    config: L2Config
+    config: ExecRuntimeConfig
     journal: Journal
     hub: LinkHub
     hosts: Mapping[str, ActorHost]

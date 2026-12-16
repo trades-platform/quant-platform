@@ -243,7 +243,7 @@ class Api:
     def _gate(self, pw: ParsedWrite) -> Response | None:
         link = self.rt.link
         if not link.connected or link.write is None:
-            return web_error(503, "E_L2_UNAVAILABLE", advice="CLI")
+            return web_error(503, "E_EXEC_UNAVAILABLE", advice="CLI")
         for cap in required_caps(pw):
             if cap not in link.capabilities:
                 return web_error(503, "E_CAPABILITY", capability=cap, advice="CLI")
@@ -269,28 +269,28 @@ class Api:
             )
         except (CtlDisconnected, TimeoutError):
             return jresp({"origin": "web", "forwarded": True, "code": "E_DELIVERY_UNKNOWN"}, 502)
-        return self._l2_answer(route.action, answer.resp)
+        return self._exec_answer(route.action, answer.resp)
 
     @staticmethod
-    def _l2_answer(action: str, resp: Any) -> Response:
+    def _exec_answer(action: str, resp: Any) -> Response:
         if resp.status == "OK":
             result: Any = None
             if not isinstance(resp.result, msgspec.UnsetType):
                 try:
                     result = to_wire(msgspec.msgpack.decode(resp.result, type=ACTIONS[action].result_type))
                 except (msgspec.DecodeError, msgspec.ValidationError):
-                    return jresp({"origin": "l2", "status": "OK", "code": "E_INTERNAL", "result": None}, 502)
-            return jresp({"origin": "l2", "status": "OK", "result": result})
+                    return jresp({"origin": "exec", "status": "OK", "code": "E_INTERNAL", "result": None}, 502)
+            return jresp({"origin": "exec", "status": "OK", "result": result})
         detail = None if resp.detail is None else to_wire(resp.detail)
         code = resp.code.value if resp.code is not None else "E_INTERNAL"
         status = 502 if code == "E_INTERNAL" else 409
-        return jresp({"origin": "l2", "status": "ERR", "code": code, "field": resp.field, "detail": detail}, status)
+        return jresp({"origin": "exec", "status": "ERR", "code": code, "field": resp.field, "detail": detail}, status)
 
     # ---------------- read-only actions
     async def _read_action(self, action: str, params: msgspec.Struct, cap: str | None) -> Any:
         link = self.rt.link
         if not link.connected or link.read is None:
-            raise WriteRejected(503, "E_L2_UNAVAILABLE")
+            raise WriteRejected(503, "E_EXEC_UNAVAILABLE")
         if cap is not None and cap not in link.capabilities:
             raise WriteRejected(501 if cap == "audit_receipt" else 503, "E_CAPABILITY", capability=cap)
         if not self.rt.budget.take("P1"):
@@ -298,14 +298,14 @@ class Api:
         try:
             answer = await link.read.request(action, params, timeout_s=self.rt.cfg.timing.read_through_wait_s)
         except (CtlDisconnected, TimeoutError) as exc:
-            raise WriteRejected(503, "E_L2_UNAVAILABLE") from exc
+            raise WriteRejected(503, "E_EXEC_UNAVAILABLE") from exc
         resp = answer.resp
         if resp.status != "OK" or isinstance(resp.result, msgspec.UnsetType):
-            raise WriteRejected(409, resp.code.value if resp.code else "E_INTERNAL", origin="l2")
+            raise WriteRejected(409, resp.code.value if resp.code else "E_INTERNAL", origin="exec")
         try:
             return msgspec.msgpack.decode(resp.result, type=ACTIONS[action].result_type)
         except (msgspec.DecodeError, msgspec.ValidationError) as exc:
-            raise WriteRejected(502, "E_L2_BAD_RESULT", origin="l2") from exc
+            raise WriteRejected(502, "E_EXEC_BAD_RESULT", origin="exec") from exc
 
     async def receipt(self, request: Request) -> Response:
         key = request.path_params["request_key"]
@@ -315,7 +315,7 @@ class Api:
             view = await self._read_action("audit_receipt", AuditReceiptParams(request_key=key), "audit_receipt")
         except WriteRejected as exc:
             return self._rejected(exc)
-        return jresp({"origin": "l2", "receipt": to_wire(view)})
+        return jresp({"origin": "exec", "receipt": to_wire(view)})
 
     async def audit_receipt(self, request: Request) -> Response:
         """Receipt plus a same-digest check against the original request (detects a reused request key)."""
@@ -343,7 +343,7 @@ class Api:
             outcome = "PRIOR_BOOT"
         else:
             outcome = "COMMITTED"
-        return jresp({"origin": "l2", "outcome": outcome, "expected_digest": digest, "receipt": to_wire(view)})
+        return jresp({"origin": "exec", "outcome": outcome, "expected_digest": digest, "receipt": to_wire(view)})
 
     async def resume_preview(self, request: Request) -> Response:
         """Fresh (cache-bypassing) preview read with producer digest verification and optional expected digest."""
@@ -371,7 +371,7 @@ class Api:
         expect = body.get("expect_digest")
         return jresp(
             {
-                "origin": "l2",
+                "origin": "exec",
                 "meta": self.rt.cache.meta(entry),
                 "digest_ok": digest_ok,
                 "match": expect is not None and digest_ok and expect == view.evidence_digest,
@@ -392,7 +392,7 @@ class Api:
             return web_error(400, "E_INVALID_PARAMS", reason=str(exc)[:200])
         except WriteRejected as exc:
             return self._rejected(exc)
-        return jresp({"origin": "l2", "result": to_wire(result)})
+        return jresp({"origin": "exec", "result": to_wire(result)})
 
     @staticmethod
     def _rejected(exc: WriteRejected) -> Response:
@@ -401,7 +401,7 @@ class Api:
         headers = {}
         if "retry_after" in extra:
             headers["retry-after"] = str(extra.pop("retry_after"))
-        return jresp({"origin": origin, "forwarded": origin == "l2", "code": exc.code, **extra}, exc.status, headers)
+        return jresp({"origin": origin, "forwarded": origin == "exec", "code": exc.code, **extra}, exc.status, headers)
 
     # ---------------- platform start
     async def platform_start(self, request: Request) -> Response:
@@ -419,11 +419,11 @@ class Api:
         async with self.rt.launcher.lock:
             if self.rt.launcher.in_flight:
                 return web_error(409, "E_START_BLOCKED", reason="LAUNCH_IN_FLIGHT")
-            meta_l2 = self.rt.meta()["l2"]
-            if not meta_l2["start"]["allowed"]:
-                return web_error(409, "E_START_BLOCKED", reason=meta_l2["start"]["reason"])
-            if obs != meta_l2["observed_boot_seq"]:
-                return web_error(409, "E_STALE_BOOT", observed_boot_seq=meta_l2["observed_boot_seq"])
+            meta_exec = self.rt.meta()["exec"]
+            if not meta_exec["start"]["allowed"]:
+                return web_error(409, "E_START_BLOCKED", reason=meta_exec["start"]["reason"])
+            if obs != meta_exec["observed_boot_seq"]:
+                return web_error(409, "E_STALE_BOOT", observed_boot_seq=meta_exec["observed_boot_seq"])
             try:
                 rec = self.rt.launcher.spawn(lk)
             except SubError as exc:

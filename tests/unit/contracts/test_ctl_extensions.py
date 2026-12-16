@@ -50,7 +50,15 @@ from qp_contracts.ctl.messages import (
 )
 from qp_contracts.ctl.scope import parse_scope_key
 from qp_contracts.ctl.server import CtlServerClosed, CtlServerConn, CtlServerIdentity, ValidatedCtlRequest
-from qp_contracts.enums import BarrierState, FreezeReason, L2LifecycleState, L2State, PauseKind, Readiness, TargetState
+from qp_contracts.enums import (
+    BarrierState,
+    ExecLifecycleState,
+    ExecState,
+    FreezeReason,
+    PauseKind,
+    Readiness,
+    TargetState,
+)
 from qp_contracts.ids import SCOPE_KEY_STR_PATTERN, SHORT_STR_PATTERN
 from qp_contracts.model.common import ExecDomain
 from qp_contracts.model.ctl_views import (
@@ -88,8 +96,8 @@ def identity(caps: tuple[str, ...] = (), boot_seq: int = 3) -> CtlServerIdentity
         execution_group="g1",
         db_id=DB_ID,
         boot_seq=boot_seq,
-        l2_boot_id=BOOT_ID,
-        lifecycle_state=L2LifecycleState.RUNNING,
+        exec_boot_id=BOOT_ID,
+        lifecycle_state=ExecLifecycleState.RUNNING,
         capabilities=caps,
     )
 
@@ -116,8 +124,8 @@ def welcome_frame(**overrides: Any) -> bytes:
         "execution_group": "g1",
         "db_id": DB_ID,
         "boot_seq": 3,
-        "l2_boot_id": BOOT_ID,
-        "lifecycle_state": L2LifecycleState.RUNNING,
+        "exec_boot_id": BOOT_ID,
+        "lifecycle_state": ExecLifecycleState.RUNNING,
         "limits": CtlLimits(),
         "server_us": 1,
     }
@@ -560,8 +568,8 @@ def _view(
 ) -> ResumePreviewView:
     view = ResumePreviewView(
         pause=PreviewPause(pause_id="p-1", kind=PauseKind.MANUAL, scope_key="GLOBAL", pause_ver=2),
-        lifecycle_state=L2LifecycleState.RUNNING,
-        l2_state=L2State.READY,
+        lifecycle_state=ExecLifecycleState.RUNNING,
+        exec_state=ExecState.READY,
         as_of_us=as_of_us,
         complete=True,
         accounts=(

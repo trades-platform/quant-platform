@@ -1,4 +1,4 @@
-"""`qp admin` scope rules and `qp up` / `qp down` peer semantics (never kill L2, never delete exec.db.lock)."""
+"""`qp admin` scope rules and `qp up` / `qp down` peer semantics (never kill qp-exec, never delete exec.db.lock)."""
 
 from __future__ import annotations
 
@@ -14,10 +14,10 @@ import pytest
 
 from qp_cli import exitcodes
 from qp_cli.commands.admin import AdminUsageError, build_request, check_barrier_target, load_evidence
-from qp_cli.commands.up import ensure_web, request_l2_start, run_down, stop_web, web_running
+from qp_cli.commands.up import ensure_web, request_exec_start, run_down, stop_web, web_running
 from qp_cli.config import load_config
 from qp_cli.procs import is_alive, process_create_us, wait_gone
-from qp_cli.runstate import L2StatusFile, LaunchRecord, classify_l2, write_json_atomic
+from qp_cli.runstate import ExecStatusFile, LaunchRecord, classify_exec, write_json_atomic
 from qp_contracts.model.ctl_views import BarrierRowView, BarriersView
 
 
@@ -104,20 +104,20 @@ def _lock(cfg_path: Path) -> Path:
     return lock
 
 
-def test_up_does_not_launch_when_l2_alive_or_attempt_in_flight(tmp_path: Path, write_sim_config: Any) -> None:
+def test_up_does_not_launch_when_exec_alive_or_attempt_in_flight(tmp_path: Path, write_sim_config: Any) -> None:
     cfg_path = write_sim_config(tmp_path)
     cfg = load_config(cfg_path)
     lock = _lock(cfg_path)
     marker = tmp_path / "spawned"
     argv = [sys.executable, "-c", f"open({str(marker)!r}, 'w')"]
     _status(cfg_path, pid=os.getpid(), proc_create_us=process_create_us(os.getpid()), ctl_addr="127.0.0.1:1")
-    assert request_l2_start(cfg, wait_s=0, argv=argv) == exitcodes.OK
+    assert request_exec_start(cfg, wait_s=0, argv=argv) == exitcodes.OK
     cfg.status_path.unlink()
     me = os.getpid()
     LaunchRecord(cfg.run_dir / "launch.json").append(
         {"launch_key": "lk-1", "result": "SPAWNED", "pid": me, "proc_create_us": process_create_us(me)}
     )
-    assert request_l2_start(cfg, wait_s=0, argv=argv) == exitcodes.OK
+    assert request_exec_start(cfg, wait_s=0, argv=argv) == exitcodes.OK
     assert not marker.exists() and lock.exists()
     assert [a["launch_key"] for a in LaunchRecord(cfg.run_dir / "launch.json").load()] == ["lk-1"]
 
@@ -126,13 +126,13 @@ def test_up_records_launch_attempt_and_reports_lock_refusal(tmp_path: Path, writ
     cfg = load_config(write_sim_config(tmp_path))
     lock = _lock(cfg.path)
     argv = [sys.executable, "-c", f"import sys; sys.exit({exitcodes.LOCK_HELD})"]
-    assert request_l2_start(cfg, wait_s=10, argv=argv) == exitcodes.FAILED
+    assert request_exec_start(cfg, wait_s=10, argv=argv) == exitcodes.FAILED
     latest = LaunchRecord(cfg.run_dir / "launch.json").latest()
     assert latest is not None and latest["result"] == "EXITED" and latest["exit_code"] == exitcodes.LOCK_HELD
     assert latest["by"] == "qp-cli" and latest["launch_key"].startswith("lk-") and lock.exists()
 
 
-def test_down_never_kills_unreachable_l2(tmp_path: Path, write_sim_config: Any) -> None:
+def test_down_never_kills_unreachable_exec(tmp_path: Path, write_sim_config: Any) -> None:
     cfg = load_config(write_sim_config(tmp_path))
     lock = _lock(cfg.path)
     args = _ns(web=False, wait=0.0, reason="r")
@@ -147,19 +147,19 @@ def test_down_never_kills_unreachable_l2(tmp_path: Path, write_sim_config: Any) 
     assert is_alive(me, process_create_us(me)) and lock.exists()
 
 
-def test_classify_l2_offline_semantics(tmp_path: Path) -> None:
-    def st(**kw: Any) -> L2StatusFile:
+def test_classify_exec_offline_semantics(tmp_path: Path) -> None:
+    def st(**kw: Any) -> ExecStatusFile:
         base = {"env": "sim", "execution_group": "g", "db_id": None, "boot_seq": 7, "pid": 2**22 + 99,
                 "proc_create_us": 1, "ctl_addr": None, "lifecycle_state": "RUNNING", "status_ver": 1, "sampled_us": 0}
-        return L2StatusFile(**{**base, **kw})
+        return ExecStatusFile(**{**base, **kw})
 
     me = os.getpid()
-    assert classify_l2(None, ctl_ok=True) == "LIVE"
-    assert classify_l2(None, ctl_ok=False) == "NEVER_STARTED"
-    assert classify_l2(st(pid=me, proc_create_us=process_create_us(me)), ctl_ok=False) == "UNREACHABLE"
-    assert classify_l2(st(lifecycle_state="STOPPED_CLEAN"), ctl_ok=False) == "STOPPED_CLEAN"
-    assert classify_l2(st(), ctl_ok=False) == "NOT_RUNNING"
-    assert classify_l2(st(pid=me, proc_create_us=1), ctl_ok=False) == "NOT_RUNNING"
+    assert classify_exec(None, ctl_ok=True) == "LIVE"
+    assert classify_exec(None, ctl_ok=False) == "NEVER_STARTED"
+    assert classify_exec(st(pid=me, proc_create_us=process_create_us(me)), ctl_ok=False) == "UNREACHABLE"
+    assert classify_exec(st(lifecycle_state="STOPPED_CLEAN"), ctl_ok=False) == "STOPPED_CLEAN"
+    assert classify_exec(st(), ctl_ok=False) == "NOT_RUNNING"
+    assert classify_exec(st(pid=me, proc_create_us=1), ctl_ok=False) == "NOT_RUNNING"
 
 
 def test_web_only_starts_once_and_down_web_stops_it(tmp_path: Path, write_sim_config: Any) -> None:

@@ -2,7 +2,7 @@
 
 At one timestamp events always run in phase order: (1) publish visible market data and sealed windows,
 (2) match resting orders and report fills, (3) wake timers and execution algos (they only enqueue work),
-(4) serial strategy callbacks, (5) L2 place/cancel enqueue. Within a phase, events are ordered by an
+(4) serial strategy callbacks, (5) qp-exec place/cancel enqueue. Within a phase, events are ordered by an
 explicit rank, then by the `(account_id, strategy_id, book_id, symbol, cid)` tie-break, then by insertion.
 """
 
@@ -25,7 +25,7 @@ class Phase(IntEnum):
     MATCH = 2
     TIMER = 3
     STRATEGY = 4
-    L2_ENQUEUE = 5
+    EXEC_ENQUEUE = 5
 
 
 class TieBreak(NamedTuple):

@@ -5,7 +5,7 @@
 import { isDecStr, toBig } from './decimal.js';
 
 export const STREAM_DEAD_MS = 20_000;
-export const L2_STALE_MS = 5_000;
+export const EXEC_STALE_MS = 5_000;
 export const RECONNECT_BACKOFF_MS = Object.freeze([1_000, 2_000, 5_000]);
 export const CAPACITY_RETRY_MS = 30_000;
 
@@ -15,7 +15,7 @@ export class Watchdog {
     this.lastEventMono = null;
     this.webNowUs = null; // BigInt
     this.webNowMono = null;
-    this.l2FreshUs = null; // BigInt
+    this.execFreshUs = null; // BigInt
     this.attempt = 0;
   }
 
@@ -28,7 +28,7 @@ export class Watchdog {
       this.webNowMono = now;
     }
     if (data && (name === 'fresh' || name === 'ping' || name === 'link')) {
-      this.l2FreshUs = isDecStr(data.l2_fresh_us) ? toBig(data.l2_fresh_us) : null;
+      this.execFreshUs = isDecStr(data.exec_fresh_us) ? toBig(data.exec_fresh_us) : null;
     }
     if (name === 'hello') this.attempt = 0;
   }
@@ -44,7 +44,7 @@ export class Watchdog {
     this.lastEventMono = null;
     this.webNowUs = null;
     this.webNowMono = null;
-    this.l2FreshUs = null;
+    this.execFreshUs = null;
   }
 
   /** Estimated qp-web clock in microseconds (BigInt) or null before the first timed event. */
@@ -55,19 +55,19 @@ export class Watchdog {
     return this.webNowUs + BigInt(Math.floor(elapsedMs * 1000));
   }
 
-  /** L2 freshness age in ms (Number) or null when unknown. */
-  l2AgeMs() {
+  /** qp-exec freshness age in ms (Number) or null when unknown. */
+  execAgeMs() {
     const now = this.estimatedWebNowUs();
-    if (now === null || this.l2FreshUs === null) return null;
-    const d = (now - this.l2FreshUs) / 1000n;
+    if (now === null || this.execFreshUs === null) return null;
+    const d = (now - this.execFreshUs) / 1000n;
     if (d < 0n || d > BigInt(Number.MAX_SAFE_INTEGER)) return null;
     return Number(d);
   }
 
-  /** All views render stale when L2 freshness is unknown or older than 5 s. */
-  l2Stale() {
-    const age = this.l2AgeMs();
-    return age === null || age > L2_STALE_MS;
+  /** All views render stale when qp-exec freshness is unknown or older than 5 s. */
+  execStale() {
+    const age = this.execAgeMs();
+    return age === null || age > EXEC_STALE_MS;
   }
 
   nextBackoffMs() {

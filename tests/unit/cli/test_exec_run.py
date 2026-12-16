@@ -1,4 +1,4 @@
-"""`qp l2 run` end to end in sim mode: real L3 host child over inherited stdio, qp-ctl start + drained shutdown."""
+"""`qp exec run` end to end in sim mode: real L3 host child over inherited stdio, qp-ctl start + drained shutdown."""
 
 from __future__ import annotations
 
@@ -12,10 +12,10 @@ from pathlib import Path
 from typing import Any
 
 from qp_cli import exitcodes
-from qp_cli.commands.l2 import init_db, run_l2
+from qp_cli.commands.exec import init_db, run_exec
 from qp_cli.config import load_config
 from qp_cli.ctlclient import CtlSession
-from qp_cli.runstate import L2StatusFile
+from qp_cli.runstate import ExecStatusFile
 from qp_contracts.ctl.actions import OperationQueryParams, ShutdownParams, StrategyOptParams, StratStartParams
 from qp_contracts.enums import OrderBiz
 from qp_contracts.model.target import (
@@ -27,7 +27,7 @@ from qp_contracts.model.target import (
     UniverseConfig,
 )
 from qp_contracts.money import E4, E8
-from qp_exec.app import L2Runtime, LaunchSpec
+from qp_exec.app import ExecRuntime, LaunchSpec
 from qp_exec.ctl import book_config_body
 from qp_exec.journal import strategies
 from qp_exec.link import SpawnRegistration
@@ -70,7 +70,7 @@ class HostLauncher:
         )
 
 
-def _deploy(rt: L2Runtime, params: str) -> None:
+def _deploy(rt: ExecRuntime, params: str) -> None:
     j = rt.journal
     with j.transaction() as uow:
         strategies.ensure_strategy(uow, "s1")
@@ -86,7 +86,7 @@ def _records(path: Path) -> list[dict[str, Any]]:
     return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
 
 
-def test_l2_run_starts_strategy_host_and_shuts_down_clean(
+def test_exec_run_starts_strategy_host_and_shuts_down_clean(
     tmp_path: Path, write_sim_config: Any, strategy_site: Any
 ) -> None:
     local = datetime.now(UTC) + timedelta(hours=8)
@@ -96,22 +96,22 @@ def test_l2_run_starts_strategy_host_and_shuts_down_clean(
     assert init_db(cfg) == exitcodes.REFUSED
     out = tmp_path / "strategy.jsonl"
     params = json.dumps({"out": str(out), "submit_on_start": True}, sort_keys=True, separators=(",", ":"))
-    started: list[L2Runtime] = []
+    started: list[ExecRuntime] = []
 
     async def main() -> tuple[int, int, list[dict[str, Any]]]:
         launcher = HostLauncher(strategy_site.site, tmp_path / "logs")
-        l2 = asyncio.get_running_loop().create_task(
-            run_l2(cfg, launcher=launcher, stop=asyncio.Event(), on_started=started.append)
+        exec_task = asyncio.get_running_loop().create_task(
+            run_exec(cfg, launcher=launcher, stop=asyncio.Event(), on_started=started.append)
         )
         for _ in range(500):
-            if started or l2.done():
+            if started or exec_task.done():
                 break
             await asyncio.sleep(0.02)
-        assert started, "L2 did not start"
+        assert started, "qp-exec did not start"
         rt = started[0]
         _deploy(rt, params)
-        second = await run_l2(cfg, launcher=launcher, stop=asyncio.Event())
-        status = L2StatusFile.load(cfg.status_path)
+        second = await run_exec(cfg, launcher=launcher, stop=asyncio.Event())
+        status = ExecStatusFile.load(cfg.status_path)
         assert status is not None and status.ctl_addr is not None
         sess = await CtlSession.connect(status.ctl_addr, env="sim", execution_group="g1")
         cat = (await sess.read("strategy_catalog", StrategyOptParams(strategy_id="s1"))).items[0]
@@ -132,7 +132,7 @@ def test_l2_run_starts_strategy_host_and_shuts_down_clean(
                 break
             await asyncio.sleep(0.02)
         await sess.write("shutdown", ShutdownParams(reason="eod"), request_key="rk-shutdown-1")
-        rc = await asyncio.wait_for(l2, 60)
+        rc = await asyncio.wait_for(exec_task, 60)
         await sess.close()
         return rc, second, _records(out)
 
@@ -142,6 +142,6 @@ def test_l2_run_starts_strategy_host_and_shuts_down_clean(
     acks = [r for r in recs if r["kind"] == "ack"]
     assert recs[0]["kind"] == "start" and acks and acks[0]["status"] == "ACCEPTED", recs
     assert recs[-1]["kind"] == "stop"
-    final = L2StatusFile.load(cfg.status_path)
+    final = ExecStatusFile.load(cfg.status_path)
     assert final is not None and final.lifecycle_state == "STOPPED_CLEAN"
     assert cfg.exec.db.with_name(cfg.exec.db.name + ".lock").exists()

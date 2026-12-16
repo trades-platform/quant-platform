@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Literal
 
-from qp_contracts.enums import ControlOp, HostState, L2State
+from qp_contracts.enums import ControlOp, ExecState, HostState
 from qp_contracts.ids import (
     BookId,
     Generation,
@@ -88,7 +88,7 @@ class Welcome(QpStruct, frozen=True, kw_only=True):
     hb_interval_ms: PosI64
     hb_timeout_ms: PosI64
     limits: LinkLimits
-    l2_state: L2State
+    exec_state: ExecState
 
 
 class Reject(QpStruct, frozen=True, kw_only=True):
@@ -100,7 +100,7 @@ class Reject(QpStruct, frozen=True, kw_only=True):
 
 class ServerHeartbeat(QpStruct, frozen=True, kw_only=True):
     server_us: Int64
-    l2_state: L2State
+    exec_state: ExecState
     active_generation: Generation
 
 
@@ -121,13 +121,13 @@ class Bye(QpStruct, frozen=True, kw_only=True):
 
 MESSAGES: Mapping[tuple[LinkDirection, str], type[QpStruct]] = MappingProxyType(
     {
-        # H2S (L3 host -> L2 server)
+        # H2S (L3 host -> qp-exec server)
         ("H2S", "hello"): Hello,
         ("H2S", "target"): StrategyTarget,
         ("H2S", "withdraw"): Withdraw,
         ("H2S", "hb"): HostHeartbeat,
         ("H2S", "bye"): Bye,
-        # S2H (L2 server -> L3 host)
+        # S2H (qp-exec server -> L3 host)
         ("S2H", "init"): Init,
         ("S2H", "welcome"): Welcome,
         ("S2H", "reject"): Reject,

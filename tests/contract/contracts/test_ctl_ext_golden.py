@@ -14,7 +14,7 @@ from qp_contracts.ctl.client import CtlClient, CtlClosed
 from qp_contracts.ctl.messages import CTL_CAPABILITIES, CTL_PROTO_MINOR, CtlHello, CtlResp
 from qp_contracts.ctl.scope import parse_scope_key
 from qp_contracts.ctl.server import CtlServerConn, CtlServerIdentity
-from qp_contracts.enums import L2LifecycleState
+from qp_contracts.enums import ExecLifecycleState
 from qp_contracts.model.ctl_views import ResumePreviewView
 from qp_contracts.wire.frame import FrameDecoder, decode_envelope
 
@@ -65,8 +65,8 @@ def test_capability_handshakes_replay() -> None:
                 execution_group="g1",
                 db_id=DB_ID,
                 boot_seq=1,
-                l2_boot_id="fedcba9876543210fedcba9876543210",
-                lifecycle_state=L2LifecycleState.RUNNING,
+                exec_boot_id="fedcba9876543210fedcba9876543210",
+                lifecycle_state=ExecLifecycleState.RUNNING,
                 capabilities=tuple(flow["server_capabilities"]),
             )
         )

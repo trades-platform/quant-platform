@@ -1,11 +1,11 @@
-"""qp_exec.app — L2 process assembly: journal, actors, link/ctl servers, children, alerts (doc/03, doc/04 §6)."""
+"""qp_exec.app — qp-exec process assembly: journal, actors, link/ctl servers, children, alerts (doc/03, doc/04 §6)."""
 
 from qp_exec.app.alerts import AlertDispatcher, Health
 from qp_exec.app.children import InstanceKey, LaunchSpec, StrategyLauncher
-from qp_exec.app.config import AccountSpec, AlertConfig, L2Config, TimingConfig
+from qp_exec.app.config import AccountSpec, AlertConfig, ExecRuntimeConfig, TimingConfig
 from qp_exec.app.intake import IntakeResult, TargetIntake
 from qp_exec.app.job import JobGuard, OuterJobError
-from qp_exec.app.runtime import FactRouter, L2Runtime, RuntimePorts
+from qp_exec.app.runtime import ExecRuntime, FactRouter, RuntimePorts
 from qp_exec.app.seams import (
     DataHealthSource,
     ExecControlAdapter,
@@ -13,7 +13,7 @@ from qp_exec.app.seams import (
     MonitorFactory,
     ReconMonitor,
 )
-from qp_exec.app.status import L2Status, StatusFileWriter, read_status
+from qp_exec.app.status import ExecStatus, StatusFileWriter, read_status
 
 __all__ = [
     "AccountSpec",
@@ -26,9 +26,9 @@ __all__ = [
     "InstanceKey",
     "IntakeResult",
     "JobGuard",
-    "L2Config",
-    "L2Runtime",
-    "L2Status",
+    "ExecRuntimeConfig",
+    "ExecRuntime",
+    "ExecStatus",
     "LaunchSpec",
     "LedgerReadAdapter",
     "MonitorFactory",

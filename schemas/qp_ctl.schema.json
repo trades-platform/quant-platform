@@ -1823,16 +1823,16 @@
           "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
           "type": "string"
         },
+        "exec_boot_id": {
+          "pattern": "^[0-9a-f]{32}$",
+          "type": "string"
+        },
         "execution_group": {
           "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
           "type": "string"
         },
-        "l2_boot_id": {
-          "pattern": "^[0-9a-f]{32}$",
-          "type": "string"
-        },
         "lifecycle_state": {
-          "$ref": "#/$defs/L2LifecycleState"
+          "$ref": "#/$defs/ExecLifecycleState"
         },
         "limits": {
           "$ref": "#/$defs/CtlLimits"
@@ -1854,7 +1854,7 @@
         "execution_group",
         "db_id",
         "boot_seq",
-        "l2_boot_id",
+        "exec_boot_id",
         "lifecycle_state",
         "limits",
         "server_us"
@@ -2349,6 +2349,15 @@
       "title": "ExecDomain",
       "type": "object"
     },
+    "ExecLifecycleState": {
+      "enum": [
+        "DRAINING",
+        "RUNNING",
+        "STOPPED_CLEAN",
+        "STOPPING"
+      ],
+      "title": "ExecLifecycleState"
+    },
     "ExecProfile": {
       "properties": {
         "max_quote_age_ms": {
@@ -2427,6 +2436,14 @@
       ],
       "title": "ExecProfile",
       "type": "object"
+    },
+    "ExecState": {
+      "enum": [
+        "PAUSED",
+        "READY",
+        "RECOVERING"
+      ],
+      "title": "ExecState"
     },
     "FreezeAck": {
       "properties": {
@@ -2620,7 +2637,7 @@
     },
     "InstanceCtx": {
       "additionalProperties": false,
-      "description": "Observed L2 instance context sent by caller on every write request (doc/02 §9.1).",
+      "description": "Observed qp-exec instance context sent by caller on every write request (doc/02 §9.1).",
       "properties": {
         "boot_seq": {
           "maximum": 9223372036854775807,
@@ -2658,23 +2675,6 @@
         "STAR"
       ],
       "title": "InstrumentClass"
-    },
-    "L2LifecycleState": {
-      "enum": [
-        "DRAINING",
-        "RUNNING",
-        "STOPPED_CLEAN",
-        "STOPPING"
-      ],
-      "title": "L2LifecycleState"
-    },
-    "L2State": {
-      "enum": [
-        "PAUSED",
-        "READY",
-        "RECOVERING"
-      ],
-      "title": "L2State"
     },
     "LastRunRef": {
       "properties": {
@@ -4248,6 +4248,9 @@
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
         },
+        "exec_state": {
+          "$ref": "#/$defs/ExecState"
+        },
         "incomplete_reason": {
           "anyOf": [
             {
@@ -4260,14 +4263,11 @@
           ],
           "default": null
         },
-        "l2_state": {
-          "$ref": "#/$defs/L2State"
-        },
         "last_gate": {
           "type": "boolean"
         },
         "lifecycle_state": {
-          "$ref": "#/$defs/L2LifecycleState"
+          "$ref": "#/$defs/ExecLifecycleState"
         },
         "other_pauses": {
           "default": [],
@@ -4297,7 +4297,7 @@
       "required": [
         "pause",
         "lifecycle_state",
-        "l2_state",
+        "exec_state",
         "as_of_us",
         "complete",
         "last_gate",
@@ -4602,11 +4602,18 @@
           "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
           "type": "string"
         },
+        "exec_boot_id": {
+          "pattern": "^[0-9a-f]{32}$",
+          "type": "string"
+        },
         "exec_domains": {
           "items": {
             "$ref": "#/$defs/ExecDomain"
           },
           "type": "array"
+        },
+        "exec_state": {
+          "$ref": "#/$defs/ExecState"
         },
         "execution_group": {
           "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
@@ -4617,13 +4624,6 @@
         },
         "journal": {
           "$ref": "#/$defs/RuntimeJournalView"
-        },
-        "l2_boot_id": {
-          "pattern": "^[0-9a-f]{32}$",
-          "type": "string"
-        },
-        "l2_state": {
-          "$ref": "#/$defs/L2State"
         },
         "lifecycle": {
           "$ref": "#/$defs/RuntimeLifecycleView"
@@ -4659,8 +4659,8 @@
         "execution_group",
         "db_id",
         "boot_seq",
-        "l2_boot_id",
-        "l2_state",
+        "exec_boot_id",
+        "exec_state",
         "exec_domains",
         "config",
         "lifecycle",
@@ -4827,7 +4827,7 @@
           "type": "integer"
         },
         "state": {
-          "$ref": "#/$defs/L2LifecycleState"
+          "$ref": "#/$defs/ExecLifecycleState"
         }
       },
       "required": [

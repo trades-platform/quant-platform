@@ -1,4 +1,4 @@
-"""`qp data run`: loopback feed + ready/health stdio frames consumed by L2's data channel."""
+"""`qp data run`: loopback feed + ready/health stdio frames consumed by qp-exec's data channel."""
 
 from __future__ import annotations
 
@@ -8,13 +8,13 @@ from typing import Any
 
 from qp_cli import exitcodes
 from qp_cli.commands.data import run_data
-from qp_cli.commands.l2 import DataHealth, make_data_channel
+from qp_cli.commands.exec import DataHealth, make_data_channel
 from qp_cli.config import load_config
 from qp_contracts.link.messages import FeedEndpoint
 from qp_data.client import TcpDataClient
 
 
-def test_data_run_reports_ready_and_health_to_the_l2_channel(tmp_path: Path, write_sim_config: Any) -> None:
+def test_data_run_reports_ready_and_health_to_the_exec_channel(tmp_path: Path, write_sim_config: Any) -> None:
     cfg = load_config(write_sim_config(tmp_path))
 
     async def main() -> tuple[int, list[FeedEndpoint], DataHealth, tuple[str, ...]]:

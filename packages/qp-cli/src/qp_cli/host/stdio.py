@@ -1,6 +1,6 @@
 """Inherited-stdio isolation for the qp-link/1 protocol channel (doc/01 §4.2 step 2, doc/02 §8.1).
 
-The L2 parent speaks qp-link/1 over our inherited binary stdin/stdout. Before any dependency is imported we
+The qp-exec parent speaks qp-link/1 over our inherited binary stdin/stdout. Before any dependency is imported we
 duplicate both descriptors into private protocol handles, point fd 0 at the null device and fd 1 at the log
 (or stderr), so a stray `print` or an import side effect in a third-party package can never corrupt a frame.
 """

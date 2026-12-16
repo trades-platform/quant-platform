@@ -62,7 +62,7 @@ def profile_id(name: str, params: AlgoParams) -> str:
 
 
 def resolve_profile(profile: ExecProfile) -> ExecProfile:
-    """Return a copy of ExecProfile with frozen profile_id and params_canonical filled by L2."""
+    """Return a copy of ExecProfile with frozen profile_id and params_canonical filled by qp-exec."""
     canon = params_canonical(profile.params)
     pid = f"{profile.name}@{sha256_hex(canon.encode('utf-8'))[:16]}"
     return msgspec.structs.replace(profile, profile_id=pid, params_canonical=canon)
