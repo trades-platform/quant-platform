@@ -1,0 +1,276 @@
+"""Fixtures for L2 runtime assembly tests: real sim broker + journal, scripted L3 child, sim-time driver."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import sys
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+from qp_broker_sim import (
+    SimAccountConfig,
+    SimBrokerConfig,
+    SimBrokerPort,
+    SimClock,
+    SimDataset,
+    SimExchange,
+    SimMarketDataSource,
+)
+from qp_contracts.enums import AccountType, InstrumentClass, OrderBiz
+from qp_contracts.model.common import ExecDomain as ContractDomain
+from qp_contracts.model.market import InstrumentMeta, Quote, TradingCalendar
+from qp_contracts.model.target import (
+    BookConfig,
+    DirectLimitParams,
+    ExecProfile,
+    ProfileBounds,
+    RouteEntry,
+    UniverseConfig,
+)
+from qp_contracts.money import E4, E8
+from qp_contracts.rules import FeeComponent, FeeSchedule, at_us
+from qp_exec.app import AccountSpec, AlertConfig, L2Config, L2Runtime, LaunchSpec, RuntimePorts, TimingConfig
+from qp_exec.ctl import book_config_body
+from qp_exec.journal import initialize_database, strategies
+from qp_exec.journal.model import ExecDomain, JournalIdentity
+from qp_exec.link import LinkHubConfig, SpawnRegistration
+
+DAY = "20260401"
+SYM = "600519.SH"
+CAP = 500_000 * E4
+FEE = FeeSchedule(
+    schedule_id="cn_a",
+    components=(FeeComponent(name="COMMISSION", side="BOTH", rate_e8=25_000, min_e4=5 * E4),),
+)
+META = InstrumentMeta(
+    symbol=SYM,
+    exchange="SH",
+    inst_class=InstrumentClass.MAIN,
+    tick_e4=100,
+    up_limit_e4=110_000,
+    down_limit_e4=90_000,
+    suspended=False,
+    lot=100,
+    t0=False,
+    source="sim",
+)
+J_DOMAIN = ExecDomain("sim", "gw1", "qpx-g1")
+
+CHILD = r"""
+import os, sys
+from qp_contracts.link.connection import Established, InitReceived, LinkConfig, LinkConnection, MessageReceived
+from qp_contracts.link.messages import Hello, HostHeartbeat, ServerHeartbeat
+from qp_contracts.enums import HostState
+from qp_contracts.model.target import StrategyTarget, TargetAck, TargetLeg
+
+mode, out_path = sys.argv[1], sys.argv[2]
+conn = LinkConnection("host", now_us=0, config=LinkConfig(hb_timeout_ms=3_600_000))
+init = welcome = None
+sent = False
+while conn.state != "CLOSED":
+    data = os.read(0, 65536)
+    if not data:
+        break
+    for ev in conn.receive_data(data, now_us=0):
+        if isinstance(ev, InitReceived):
+            init = ev.init
+            conn.send_hello(Hello(strategy_id=init.strategy_id, book=init.book, run_id=init.run_id,
+                                  generation=init.generation, spec_hash=init.spec_hash, host_ver="t"), now_us=0)
+        elif isinstance(ev, Established):
+            welcome = ev.welcome
+            if mode == "crash":
+                os.write(1, conn.data_to_send())
+                os._exit(3)
+        elif isinstance(ev, MessageReceived) and isinstance(ev.payload, ServerHeartbeat):
+            conn.send(HostHeartbeat(state=HostState.READY, loop_lag_ms=0, data_lag_ms=0), now_us=0)
+            if mode == "trade" and not sent:
+                sent = True
+                conn.send(StrategyTarget(strategy_id=init.strategy_id, book=init.book, generation=init.generation,
+                                         target_id=welcome.book.last_target_id + 1, mode="FULL",
+                                         legs=(TargetLeg(symbol="600519.SH", qty=200, limit_px_e4=100_000),),
+                                         asof_us=ev.payload.server_us, ttl_ms=60_000), now_us=0, frame_id=1)
+        elif isinstance(ev, MessageReceived) and isinstance(ev.payload, TargetAck):
+            with open(out_path, "a") as fh:
+                fh.write(ev.payload.status + "\n")
+    out = conn.data_to_send()
+    if out:
+        os.write(1, out)
+"""
+
+
+def quote(ts_us: int, px: int = 100_000) -> Quote:
+    return Quote(
+        symbol=SYM,
+        exch_ts_ms=ts_us // 1000,
+        recv_us=ts_us,
+        last_e4=px,
+        bid_px_e4=(px,),
+        ask_px_e4=(px + 100,),
+        source="sim",
+        src_gen=0,
+    )
+
+
+def book_config(accounts: tuple[str, ...] = ("a1",)) -> BookConfig:
+    shares = [E8 // len(accounts)] * len(accounts)
+    shares[0] += E8 - sum(shares)
+    return BookConfig(
+        book="main",
+        capital_e4=CAP,
+        routes=tuple(
+            RouteEntry(account_id=a, share_e8=s, allocation_e4=CAP) for a, s in zip(accounts, shares, strict=True)
+        ),
+        universe=UniverseConfig(),
+        enabled_biz=(OrderBiz.BUY, OrderBiz.SELL),
+        exec_default=ExecProfile(name="dl", params=DirectLimitParams(price_anchor="LIMIT")),
+        exec_allowed={"dl": ProfileBounds(algo="DirectLimit")},
+        max_gross_e4=CAP,
+        max_name_e4=CAP,
+        max_daily_buy_e4=CAP,
+        max_orders_per_min=60,
+        max_open_orders=20,
+        max_cancels_per_min=60,
+        max_signal_age_ms=30_000,
+        max_ttl_ms=120_000,
+    )
+
+
+@dataclass
+class PyLauncher:
+    script: Path
+    mode: str
+    out: Path
+
+    def launch_spec(self, reg: SpawnRegistration) -> LaunchSpec:
+        return LaunchSpec(
+            argv=(sys.executable, str(self.script), self.mode, str(self.out)),
+            crash_log=self.out.with_suffix(".crash.log"),
+        )
+
+
+@dataclass
+class Stack:
+    tmp: Path
+    clk: SimClock
+    ex: SimExchange
+    port: SimBrokerPort
+    runtime: L2Runtime
+    config: L2Config
+    alerts: list[bytes] = field(default_factory=list)
+    _driver: asyncio.Task[None] | None = None
+
+    def start_driver(self, step_us: int = 50_000) -> None:
+        async def drive() -> None:
+            while True:
+                await self.clk.run_until(self.clk.now_us() + step_us)
+                if self.runtime.started:
+                    await self.runtime.c.ref.on_quote(quote(self.clk.now_us()))
+                await asyncio.sleep(0.005)
+
+        self._driver = asyncio.get_running_loop().create_task(drive())
+
+    async def stop_driver(self) -> None:
+        if self._driver is not None:
+            self._driver.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._driver
+            self._driver = None
+
+    def deploy_and_activate(self, strategy_id: str = "s1", accounts: tuple[str, ...] = ("a1",)) -> BookConfig:
+        """Register + activate generation 1 directly through the journal (no ctl round trip)."""
+        cfg = book_config(accounts)
+        j = self.runtime.journal
+        with j.transaction() as uow:
+            strategies.ensure_strategy(uow, strategy_id)
+            ph = strategies.put_blob(uow, "PARAMS", "{}")
+            bh = strategies.put_blob(uow, "BOOK_CONFIG", book_config_body(cfg))
+            spec = strategies.GenerationSpec("demo:Strategy", "a" * 64, "e" * 64, ph, bh)
+            strategies.register_generation(uow, strategy_id, spec, None)
+            caps = {a: CAP for a in accounts}
+            strategies.activate_generation(uow, strategies.ActivationRequest(strategy_id, 1, None, None, caps))
+        self.runtime.c.ops.seed_book_cash(strategy_id, 1)
+        return cfg
+
+
+StackFactory = Callable[..., Stack]
+
+
+@pytest.fixture
+def stack_factory(tmp_path: Path) -> Iterator[StackFactory]:
+    def make(
+        *,
+        accounts: tuple[str, ...] = ("a1",),
+        mode: str | None = None,
+        webhook: bool = False,
+        init_db: bool = True,
+        boot_seq: int = 1,
+    ) -> Stack:
+        t0 = at_us(DAY, "09:30:00")
+        clk = SimClock(t0)
+        cfg = SimBrokerConfig(
+            domain=ContractDomain(broker_id="sim", gateway_id="gw1", identity="qpx-g1"),
+            monitor_identity="qpm-g1",
+            trading_day=DAY,
+            accounts=tuple(SimAccountConfig(a, CAP, AccountType.STOCK) for a in accounts),
+            instruments={SYM: META},
+            fees=FEE,
+            max_participation_bp=1000,
+            cancel_propagation_ms=1900,
+            exec_period="1m",
+            boot_seq=boot_seq,
+        )
+        ex = SimExchange(cfg, clk)
+        port = SimBrokerPort(ex)
+        clk.add_pump(port.drain)
+        ds = SimDataset(calendar=TradingCalendar(market="CN_A", days=(DAY,)), instruments={SYM: META})
+        ref_src = SimMarketDataSource(ds, clk, roles=frozenset({"REFERENCE"}))
+        db = tmp_path / "exec.db"
+        if init_db and not db.exists():
+            initialize_database(db, JournalIdentity(J_DOMAIN), DAY)
+        script = tmp_path / "child.py"
+        script.write_text(CHILD, encoding="utf-8")
+        launcher = PyLauncher(script, mode, tmp_path / "acks.txt") if mode is not None else None
+        l2cfg = L2Config(
+            env="sim",
+            execution_group="g1",
+            db_path=db,
+            run_dir=tmp_path / "run",
+            domain=J_DOMAIN,
+            trading_day=DAY,
+            fee_schedule=FEE,
+            accounts=tuple(AccountSpec(a, AccountType.STOCK, "E1", CAP) for a in accounts),
+            link=LinkHubConfig(hb_interval_ms=1000, hb_timeout_ms=600_000, hello_timeout_ms=600_000, tick_ms=10),
+            alerts=AlertConfig(webhook_url="http://127.0.0.1:9/hook" if webhook else None),
+            timing=TimingConfig(
+                pump_tick_ms=5,
+                drain_poll_ms=20,
+                verify_timeout_ms=600_000,
+                spawn_timeout_ms=30_000,
+                stop_grace_ms=2_000,
+                status_sample_ms=50,
+                cash_refresh_ms=200,
+            ),
+        )
+        alerts: list[bytes] = []
+
+        def transport(url: str, body: bytes, timeout_s: float) -> None:
+            alerts.append(body)
+
+        rt = L2Runtime(
+            l2cfg,
+            RuntimePorts(
+                broker_factory=lambda boot: port,
+                reference=ref_src,
+                launcher=launcher,
+                alert_transport=transport,
+                broker_start="EARLIEST",
+            ),
+            clock=clk.now_us,
+        )
+        return Stack(tmp_path, clk, ex, port, rt, l2cfg, alerts)
+
+    yield make
