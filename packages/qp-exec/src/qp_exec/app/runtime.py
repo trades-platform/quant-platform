@@ -240,6 +240,8 @@ class ExecRuntime:
                 lock=owned,
             )
             await self._assemble()
+            # `start()` returning means discoverable: the status file on disk already advertises ctl_addr.
+            await asyncio.to_thread(self.status.flush)
         except BaseException:
             if lock is not None:
                 lock.release()

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from qp_exec.app import AlertConfig, AlertDispatcher, ExecStatus, Health, StatusFileWriter, read_status
+from qp_exec.app import status as status_mod
 
 
 def test_status_writer_publishes_monotonic_versions_atomically(tmp_path: Path) -> None:
@@ -27,6 +28,32 @@ def test_status_writer_publishes_monotonic_versions_atomically(tmp_path: Path) -
         w.close()
     path.write_text("{broken", encoding="utf-8")
     assert read_status(path) is None
+
+
+def test_status_replace_retries_while_a_reader_holds_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "exec.status.json"
+    real_replace, calls = status_mod.os.replace, []
+
+    def busy_twice(src: str, dst: str) -> None:
+        calls.append(src)
+        if len(calls) <= 2:
+            raise PermissionError(32, "being used by another process")  # Windows sharing violation
+        real_replace(src, dst)
+
+    monkeypatch.setattr(status_mod.os, "replace", busy_twice)
+    status_mod.write_atomic(path, ExecStatus("sim", "g1", 42, None, ctl_addr="127.0.0.1:5000"), retry_s=0)
+    got = read_status(path)
+    assert len(calls) == 3 and got is not None and got.ctl_addr == "127.0.0.1:5000"
+
+    def always_busy(src: str, dst: str) -> None:
+        calls.append(src)
+        raise PermissionError(32, "being used by another process")
+
+    calls.clear()
+    monkeypatch.setattr(status_mod.os, "replace", always_busy)
+    with pytest.raises(PermissionError):
+        status_mod.write_atomic(path, ExecStatus("sim", "g1", 42, None), replace_attempts=3, retry_s=0)
+    assert len(calls) == 3
 
 
 class _Transport:

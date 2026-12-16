@@ -11,6 +11,7 @@ import json
 import os
 import queue
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -32,7 +33,12 @@ class ExecStatus:
     sampled_us: int = 0
 
 
-def write_atomic(path: Path, status: ExecStatus) -> None:
+def write_atomic(path: Path, status: ExecStatus, *, replace_attempts: int = 20, retry_s: float = 0.01) -> None:
+    """Write via temp file + `os.replace`.
+
+    Windows refuses to replace a file another process (qp-web, the CLI) has open for reading at that instant, so a
+    `PermissionError` from the replace is retried briefly instead of dropping the snapshot.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{status.pid}.tmp")
     body = json.dumps(asdict(status), sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -40,7 +46,14 @@ def write_atomic(path: Path, status: ExecStatus) -> None:
         fh.write(body)
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    for attempt in range(replace_attempts):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt + 1 == replace_attempts:
+                raise
+            time.sleep(retry_s)
 
 
 def read_status(path: Path) -> ExecStatus | None:
