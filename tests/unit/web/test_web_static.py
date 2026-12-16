@@ -142,10 +142,15 @@ def test_no_external_urls(path: Path) -> None:
     assert not URL_RE.search(text), URL_RE.search(text)
 
 
+SVG_FORBIDDEN = (r"<style", r"<foreignObject", r"\bon[a-z]+\s*=", r"href", r"url\(", r"@import", r"<!ENTITY", r"<image")
+
+
 @pytest.mark.parametrize("path", own_files(".svg"), ids=lambda p: p.name)
 def test_svg_only_namespace_url(path: Path) -> None:
     text = path.read_text(encoding="utf-8").replace('xmlns="http://www.w3.org/2000/svg"', "")
     assert "http" not in text and "<script" not in text
+    for pattern in SVG_FORBIDDEN:
+        assert not re.search(pattern, text, re.IGNORECASE), pattern
 
 
 # ---------------------------------------------------------------- JS module hygiene
@@ -191,9 +196,13 @@ def test_numeric_conversions_confined_to_pure_lib(path: Path) -> None:
     hits = re.findall(
         r"\b(?:Number|BigInt|parseInt|parseFloat)\s*\(|\bNumber\.parse(?:Int|Float)\b", path.read_text("utf-8")
     )
-    if rel.startswith("js/lib/"):
+    if rel in NUMERIC_LIB:
         return
     assert hits == [], rel
+
+
+# Pure formatter / clock / parser modules: the only places a wire integer may become a Number or BigInt.
+NUMERIC_LIB = frozenset(f"js/lib/{n}.js" for n in ("decimal", "time", "sse", "jsonl", "restore"))
 
 
 @pytest.mark.parametrize("path", js_files(), ids=lambda p: p.relative_to(STATIC).as_posix())

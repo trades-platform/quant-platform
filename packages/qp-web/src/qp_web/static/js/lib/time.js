@@ -61,3 +61,20 @@ export function fmtStopwatchMs(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
+
+/** Age given as a decimal-string millisecond count (view meta age_ms); null -> em dash. */
+export function fmtAgeDec(ms) {
+  if (ms === null || ms === undefined) return EM_DASH;
+  return fmtAgeMs(Number(toBig(ms)));
+}
+
+/** Milliseconds between two microsecond decimal strings, for stopwatches; null when either is missing. */
+export function ageMsBetween(laterUs, earlierUs) {
+  if (laterUs === null || laterUs === undefined || earlierUs === null || earlierUs === undefined) return null;
+  return diffUsToMs(laterUs, earlierUs);
+}
+
+/** Wall-clock now in microseconds as a decimal string (for ages relative to L2 timestamps on the same host). */
+export function nowUsDec() {
+  return (BigInt(Date.now()) * 1000n).toString();
+}

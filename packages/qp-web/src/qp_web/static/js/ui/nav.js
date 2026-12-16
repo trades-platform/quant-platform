@@ -1,6 +1,10 @@
 import { html } from '../lib/preact.js';
 import { NAV, sectionOf } from '../lib/router.js';
 
+export function SkipLink() {
+  return html`<a class="qp-skip" href="#qp-main">跳到主内容</a>`;
+}
+
 export function SideNav({ route, onNavigate }) {
   const active = sectionOf(route.name);
   return html`<nav class="qp-nav" aria-label="主导航">

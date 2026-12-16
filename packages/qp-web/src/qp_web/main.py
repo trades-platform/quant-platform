@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Final
 
 LISTEN_HOST: Final[str] = "127.0.0.1"
@@ -26,7 +28,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--env", required=True, help="expected L2 environment")
     parser.add_argument("--execution-group", required=True, help="expected L2 execution group")
     parser.add_argument("--db-id", default=None, help="expected L2 db_id (32 lowercase hex)")
+    parser.add_argument("--qp-home", type=Path, default=None, help="platform home (run/ status files, jobs/)")
+    parser.add_argument("--ctl-port", type=_port, default=None, help="qp-ctl port on 127.0.0.1 (default: status file)")
+    parser.add_argument(
+        "--l2-command", type=_argv, default=None, help='JSON argv that starts L2, e.g. ["qp","l2","run"]'
+    )
+    parser.add_argument("--deploy-command", type=_argv, default=None, help="JSON argv of the deploy tool")
+    parser.add_argument("--l0-url", default=None, help="external L0 Gateway workbench URL (plain link)")
     return parser
+
+
+def _argv(text: str) -> tuple[str, ...]:
+    try:
+        value = json.loads(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a JSON array of strings") from exc
+    if not isinstance(value, list) or not value or not all(isinstance(v, str) and v for v in value):
+        raise argparse.ArgumentTypeError("must be a non-empty JSON array of strings")
+    return tuple(value)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -43,12 +62,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         import uvicorn
 
+        from qp_web.runtime import WebConfig
         from qp_web.server import create_app
     except ImportError as exc:
         sys.stderr.write(f"qp-web: server dependencies missing ({exc.name}); install qp-web[server]\n")
         return EXIT_SERVER_EXTRA_MISSING
 
-    app = create_app(port=args.port, expected=expected)
+    if args.l0_url is not None and not args.l0_url.startswith(("http://", "https://")):
+        sys.stderr.write("qp-web: --l0-url must be an http(s) URL\n")
+        return EXIT_USAGE
+    config = WebConfig(
+        port=args.port,
+        expected=expected,
+        qp_home=args.qp_home,
+        ctl_port=args.ctl_port,
+        launch_command=args.l2_command,
+        deploy_command=args.deploy_command,
+        l0_url=args.l0_url,
+    )
+    app = create_app(port=args.port, expected=expected, config=config)
     uvicorn.run(
         app,
         host=LISTEN_HOST,
@@ -57,7 +89,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         reload=False,
         http="h11",
         loop="asyncio",
-        lifespan="off",
+        lifespan="on",
         proxy_headers=False,
         server_header=False,
         access_log=False,

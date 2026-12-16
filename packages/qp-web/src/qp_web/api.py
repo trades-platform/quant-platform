@@ -1,0 +1,509 @@
+"""HTTP API: views, subscriptions, SSE, explicit write routes, preview/receipt, platform start and deploy tools."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Any
+
+import msgspec
+from starlette.requests import Request
+from starlette.responses import Response, StreamingResponse
+from starlette.routing import Route
+
+from qp_contracts.ctl.actions import (
+    ACTIONS,
+    AuditReceiptParams,
+    AuditReceiptView,
+    FreezeParams,
+    InstanceCtx,
+    PauseParams,
+    ResumePreviewParams,
+    StratValidateParams,
+    check_scope,
+    is_external_request_key,
+)
+from qp_contracts.ctl.canonical import ctl_params_digest, resume_preview_digest
+from qp_contracts.ctl.client import CtlRequestMeta
+from qp_contracts.ctl.scope import parse_scope_key
+from qp_contracts.enums import FreezeReason, PauseKind
+from qp_contracts.ids import REQUEST_KEY_PATTERN
+from qp_contracts.model.ctl_views import ResumePreviewView
+from qp_web.ctlconn import CtlDisconnected
+from qp_web.intcodec import IntCodecError, from_wire, to_wire
+from qp_web.runtime import SubError, ViewError, WebRuntime, run_tool, to_wire_job
+from qp_web.views import BadKey, parse_full_key, parse_view_key
+
+_REQUEST_KEY = re.compile(REQUEST_KEY_PATTERN)
+_DEC = re.compile(r"^(0|[1-9][0-9]*)$")
+NO_STORE = {"cache-control": "no-store"}
+
+
+def jresp(payload: Any, status: int = 200, headers: dict[str, str] | None = None) -> Response:
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return Response(body, status_code=status, media_type="application/json", headers={**NO_STORE, **(headers or {})})
+
+
+def web_error(status: int, code: str, **extra: Any) -> Response:
+    headers = {}
+    if "retry_after" in extra:
+        headers["retry-after"] = str(extra.pop("retry_after"))
+    return jresp({"origin": "web", "forwarded": False, "code": code, **extra}, status, headers)
+
+
+async def read_json_body(request: Request, limit: int = 1 << 20) -> Any:
+    body = await request.body()
+    if len(body) > limit:
+        raise _BodyError("E_TOO_LARGE")
+    try:
+        return json.loads(body)
+    except ValueError as exc:
+        raise _BodyError("E_BAD_JSON") from exc
+
+
+class _BodyError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------------------------- write routes
+
+
+@dataclass(frozen=True, slots=True)
+class WriteRoute:
+    path: str
+    action: str
+    capabilities: tuple[str, ...] = ("scoped_writes",)
+
+
+WRITE_ROUTES: tuple[WriteRoute, ...] = (
+    WriteRoute("pause", "pause"),
+    WriteRoute("freeze", "freeze"),
+    WriteRoute("withdraw", "withdraw"),
+    WriteRoute("shutdown", "shutdown"),
+    WriteRoute("shutdown-abort", "shutdown_abort"),
+    WriteRoute("data-restart", "data_restart"),
+    WriteRoute("resume-manual", "resume", ("scoped_writes", "resume_preview")),
+    WriteRoute("strat-deploy", "strat_deploy"),
+    WriteRoute("strat-switch", "strat_switch", ("scoped_writes", "switch_cas")),
+    WriteRoute("strat-start", "strat_start"),
+    WriteRoute("strat-stop", "strat_stop"),
+    WriteRoute("strat-restart", "strat_restart"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedWrite:
+    route: WriteRoute
+    ctx: InstanceCtx
+    request_key: str
+    scope_key: str
+    params: msgspec.Struct
+
+
+class WriteRejected(Exception):
+    def __init__(self, status: int, code: str, **extra: Any) -> None:
+        super().__init__(code)
+        self.status, self.code, self.extra = status, code, extra
+
+
+def parse_write(route: WriteRoute, body: Any) -> ParsedWrite:
+    if not isinstance(body, dict) or set(body) != {"ctx", "request_key", "scope_key", "params"}:
+        raise WriteRejected(400, "E_INVALID_BODY", field="body")
+    rk, sk = body["request_key"], body["scope_key"]
+    if not isinstance(rk, str) or not _REQUEST_KEY.fullmatch(rk) or not is_external_request_key(rk):
+        raise WriteRejected(400, "E_INVALID_PARAMS", field="request_key")
+    if not isinstance(sk, str):
+        raise WriteRejected(400, "E_SCOPE", field="scope_key")
+    try:
+        scope = parse_scope_key(sk)
+    except ValueError as exc:
+        raise WriteRejected(400, "E_SCOPE", field="scope_key") from exc
+    spec = ACTIONS[route.action]
+    raw_params = body["params"]
+    if not isinstance(raw_params, dict):
+        raise WriteRejected(400, "E_INVALID_PARAMS", field="params")
+    if route.action == "resume":
+        if "require_kind" in raw_params or "verify_audit_id" in raw_params:
+            raise WriteRejected(400, "E_INVALID_PARAMS", field="params.require_kind")
+        raw_params = {**raw_params, "require_kind": PauseKind.MANUAL.value}
+    try:
+        ctx = from_wire(body["ctx"], InstanceCtx)
+        params = from_wire(raw_params, spec.params_type)
+    except IntCodecError as exc:
+        raise WriteRejected(400, "E_INVALID_PARAMS", field=exc.path) from exc
+    except (msgspec.ValidationError, TypeError) as exc:
+        raise WriteRejected(400, "E_INVALID_PARAMS", field="params", reason=str(exc)[:200]) from exc
+    if isinstance(params, FreezeParams) and (params.reason != FreezeReason.OPERATOR or params.evidence is not None):
+        raise WriteRejected(400, "E_INVALID_PARAMS", field="params.reason")
+    if not check_scope(spec, scope, params):
+        raise WriteRejected(400, "E_SCOPE", field="scope_key")
+    return ParsedWrite(route, ctx, rk, sk, params)
+
+
+def required_caps(pw: ParsedWrite) -> tuple[str, ...]:
+    caps = pw.route.capabilities
+    if isinstance(pw.params, PauseParams) and pw.params.cancel_open:
+        caps = (*caps, "pause_cancel_open")
+    return caps
+
+
+class Api:
+    def __init__(self, rt: WebRuntime) -> None:
+        self.rt = rt
+
+    # ---------------- views
+    async def view(self, request: Request) -> Response:
+        name = request.path_params["name"]
+        raw_q = request.scope.get("query_string", b"").decode("latin-1")
+        try:
+            parsed = parse_view_key(name, raw_q)
+        except KeyError:
+            return web_error(404, "E_NOT_FOUND")
+        except BadKey as exc:
+            return web_error(400, "E_BAD_KEY", detail=str(exc)[:200])
+        fresh = request.headers.get("qp-read")
+        try:
+            if fresh is not None:
+                if fresh != "fresh" or name != "resume_preview":
+                    return web_error(400, "E_BAD_REQUEST")
+                entry, _ = await self.rt.cache.fresh_read(parsed)
+            else:
+                entry = await self.rt.cache.read_through(parsed)
+        except ViewError as exc:
+            extra = {} if exc.retry_after is None else {"retry_after": exc.retry_after}
+            return web_error(exc.status, exc.code, **extra)
+        cache = self.rt.cache
+        meta = cache.meta(entry)
+        etag = cache.etag(entry)
+        headers = {
+            "etag": etag,
+            "cache-control": "no-cache",
+            "qp-cache-epoch": meta["cache_epoch"],
+            "qp-view-ver": meta["ver"] or "",
+            "qp-as-of-us": meta["as_of_us"] or "",
+            "qp-stale": "true" if meta["stale"] else "false",
+        }
+        inm = request.headers.get("if-none-match")
+        if fresh is None and inm is not None and inm.strip() == etag:
+            return Response(status_code=304, headers=headers)
+        assert entry.data is not None  # noqa: S101 - read_through raises when no data exists
+        body = b'{"meta":' + json.dumps(meta, separators=(",", ":")).encode() + b',"data":' + entry.data + b"}"
+        return Response(body, media_type="application/json", headers=headers)
+
+    # ---------------- subscriptions & events
+    async def subscriptions(self, request: Request) -> Response:
+        try:
+            body = await read_json_body(request)
+        except _BodyError as exc:
+            return web_error(400, str(exc))
+        if not isinstance(body, dict) or set(body) != {"client_id", "rev", "keys"}:
+            return web_error(400, "E_INVALID_BODY")
+        cid, rev, keys = body["client_id"], body["rev"], body["keys"]
+        if not isinstance(cid, str) or not isinstance(rev, str) or not _DEC.fullmatch(rev):
+            return web_error(400, "E_INVALID_BODY")
+        if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+            return web_error(400, "E_INVALID_BODY")
+        try:
+            n = await self.rt.set_subscriptions(cid, int(rev), keys)
+        except SubError as exc:
+            extra = {} if exc.detail is None else {"detail": exc.detail}
+            return web_error(exc.status, exc.code, **extra)
+        return jresp({"rev": rev, "keys_accepted": str(n)})
+
+    async def events(self, request: Request) -> Response:
+        return StreamingResponse(
+            self.rt.hub.stream(request.is_disconnected),
+            media_type="text/event-stream",
+            headers={"cache-control": "no-store", "x-accel-buffering": "no"},
+        )
+
+    async def meta(self, request: Request) -> Response:
+        return jresp(self.rt.meta())
+
+    # ---------------- writes
+    def _gate(self, pw: ParsedWrite) -> Response | None:
+        link = self.rt.link
+        if not link.connected or link.write is None:
+            return web_error(503, "E_L2_UNAVAILABLE", advice="CLI")
+        for cap in required_caps(pw):
+            if cap not in link.capabilities:
+                return web_error(503, "E_CAPABILITY", capability=cap, advice="CLI")
+        return None
+
+    async def write(self, request: Request, route: WriteRoute) -> Response:
+        try:
+            body = await read_json_body(request)
+            pw = parse_write(route, body)
+        except _BodyError as exc:
+            return web_error(400, str(exc))
+        except WriteRejected as exc:
+            return web_error(exc.status, exc.code, **exc.extra)
+        gated = self._gate(pw)
+        if gated is not None:
+            return gated
+        conn = self.rt.link.write
+        assert conn is not None  # noqa: S101 - checked by _gate
+        meta = CtlRequestMeta(scope_key=pw.scope_key, ctx=pw.ctx, request_key=pw.request_key)
+        try:
+            answer = await conn.request(
+                route.action, pw.params, meta=meta, timeout_s=self.rt.cfg.timing.write_timeout_s
+            )
+        except (CtlDisconnected, TimeoutError):
+            return jresp({"origin": "web", "forwarded": True, "code": "E_DELIVERY_UNKNOWN"}, 502)
+        return self._l2_answer(route.action, answer.resp)
+
+    @staticmethod
+    def _l2_answer(action: str, resp: Any) -> Response:
+        if resp.status == "OK":
+            result: Any = None
+            if not isinstance(resp.result, msgspec.UnsetType):
+                try:
+                    result = to_wire(msgspec.msgpack.decode(resp.result, type=ACTIONS[action].result_type))
+                except (msgspec.DecodeError, msgspec.ValidationError):
+                    return jresp({"origin": "l2", "status": "OK", "code": "E_INTERNAL", "result": None}, 502)
+            return jresp({"origin": "l2", "status": "OK", "result": result})
+        detail = None if resp.detail is None else to_wire(resp.detail)
+        code = resp.code.value if resp.code is not None else "E_INTERNAL"
+        status = 502 if code == "E_INTERNAL" else 409
+        return jresp({"origin": "l2", "status": "ERR", "code": code, "field": resp.field, "detail": detail}, status)
+
+    # ---------------- read-only actions
+    async def _read_action(self, action: str, params: msgspec.Struct, cap: str | None) -> Any:
+        link = self.rt.link
+        if not link.connected or link.read is None:
+            raise WriteRejected(503, "E_L2_UNAVAILABLE")
+        if cap is not None and cap not in link.capabilities:
+            raise WriteRejected(501 if cap == "audit_receipt" else 503, "E_CAPABILITY", capability=cap)
+        if not self.rt.budget.take("P1"):
+            raise WriteRejected(503, "E_VIEW_PENDING", retry_after=1)
+        try:
+            answer = await link.read.request(action, params, timeout_s=self.rt.cfg.timing.read_through_wait_s)
+        except (CtlDisconnected, TimeoutError) as exc:
+            raise WriteRejected(503, "E_L2_UNAVAILABLE") from exc
+        resp = answer.resp
+        if resp.status != "OK" or isinstance(resp.result, msgspec.UnsetType):
+            raise WriteRejected(409, resp.code.value if resp.code else "E_INTERNAL", origin="l2")
+        return msgspec.msgpack.decode(resp.result, type=ACTIONS[action].result_type)
+
+    async def receipt(self, request: Request) -> Response:
+        key = request.path_params["request_key"]
+        if not _REQUEST_KEY.fullmatch(key) or not is_external_request_key(key):
+            return web_error(400, "E_INVALID_PARAMS", field="request_key")
+        try:
+            view = await self._read_action("audit_receipt", AuditReceiptParams(request_key=key), "audit_receipt")
+        except WriteRejected as exc:
+            return self._rejected(exc)
+        return jresp({"origin": "l2", "receipt": to_wire(view)})
+
+    async def audit_receipt(self, request: Request) -> Response:
+        """Receipt plus a same-digest check against the original request (detects a reused request key)."""
+        try:
+            body = await read_json_body(request)
+        except _BodyError as exc:
+            return web_error(400, str(exc))
+        route = next((r for r in WRITE_ROUTES if isinstance(body, dict) and r.path == body.get("route")), None)
+        if route is None or not isinstance(body, dict):
+            return web_error(400, "E_INVALID_BODY")
+        try:
+            pw = parse_write(route, {k: body.get(k) for k in ("ctx", "request_key", "scope_key", "params")})
+            view = await self._read_action(
+                "audit_receipt", AuditReceiptParams(request_key=pw.request_key), "audit_receipt"
+            )
+        except WriteRejected as exc:
+            return self._rejected(exc)
+        assert isinstance(view, AuditReceiptView)  # noqa: S101 - decoded with the registered result type
+        _, digest = ctl_params_digest(route.action, pw.scope_key, pw.params)
+        if view.state == "NOT_FOUND":
+            outcome = "NOT_FOUND"
+        elif view.digest != digest:
+            outcome = "KEY_REUSED"
+        elif view.same_boot is False:
+            outcome = "PRIOR_BOOT"
+        else:
+            outcome = "COMMITTED"
+        return jresp({"origin": "l2", "outcome": outcome, "expected_digest": digest, "receipt": to_wire(view)})
+
+    async def resume_preview(self, request: Request) -> Response:
+        """Fresh (cache-bypassing) preview read with producer digest verification and optional expected digest."""
+        try:
+            body = await read_json_body(request)
+        except _BodyError as exc:
+            return web_error(400, str(exc))
+        if not isinstance(body, dict) or not {"pause_id", "pause_ver"} <= set(body) <= {
+            "pause_id",
+            "pause_ver",
+            "expect_digest",
+        }:
+            return web_error(400, "E_INVALID_BODY")
+        try:
+            params = from_wire({"pause_id": body["pause_id"], "pause_ver": body["pause_ver"]}, ResumePreviewParams)
+        except (IntCodecError, msgspec.ValidationError):
+            return web_error(400, "E_INVALID_PARAMS", field="params")
+        key = parse_full_key(f"resume_preview?pause_id={_q(params.pause_id)}&pause_ver={params.pause_ver}")
+        if "resume_preview" not in self.rt.link.capabilities:
+            return web_error(503, "E_CAPABILITY", capability="resume_preview", advice="CLI")
+        try:
+            entry, view = await self.rt.cache.fresh_read(key)
+        except ViewError as exc:
+            return web_error(exc.status, exc.code)
+        assert isinstance(view, ResumePreviewView)  # noqa: S101 - decoded with the registered result type
+        digest_ok = resume_preview_digest(view) == view.evidence_digest
+        expect = body.get("expect_digest")
+        return jresp(
+            {
+                "origin": "l2",
+                "meta": self.rt.cache.meta(entry),
+                "digest_ok": digest_ok,
+                "match": expect is not None and digest_ok and expect == view.evidence_digest,
+                "view": to_wire(view),
+            }
+        )
+
+    async def validate(self, request: Request) -> Response:
+        try:
+            body = await read_json_body(request)
+            params = from_wire(body, StratValidateParams)
+            result = await self._read_action("strat_validate", params, None)
+        except _BodyError as exc:
+            return web_error(400, str(exc))
+        except IntCodecError as exc:
+            return web_error(400, "E_INVALID_PARAMS", field=exc.path)
+        except msgspec.ValidationError as exc:
+            return web_error(400, "E_INVALID_PARAMS", reason=str(exc)[:200])
+        except WriteRejected as exc:
+            return self._rejected(exc)
+        return jresp({"origin": "l2", "result": to_wire(result)})
+
+    @staticmethod
+    def _rejected(exc: WriteRejected) -> Response:
+        extra = dict(exc.extra)
+        origin = extra.pop("origin", "web")
+        headers = {}
+        if "retry_after" in extra:
+            headers["retry-after"] = str(extra.pop("retry_after"))
+        return jresp({"origin": origin, "forwarded": origin == "l2", "code": exc.code, **extra}, exc.status, headers)
+
+    # ---------------- platform start
+    async def platform_start(self, request: Request) -> Response:
+        try:
+            body = await read_json_body(request)
+        except _BodyError as exc:
+            return web_error(400, str(exc))
+        if not isinstance(body, dict) or set(body) != {"launch_key", "observed_boot_seq"}:
+            return web_error(400, "E_INVALID_BODY")
+        lk, obs = body["launch_key"], body["observed_boot_seq"]
+        if not isinstance(lk, str) or not _REQUEST_KEY.fullmatch(lk):
+            return web_error(400, "E_INVALID_PARAMS", field="launch_key")
+        if obs is not None and (not isinstance(obs, str) or not _DEC.fullmatch(obs)):
+            return web_error(400, "E_INVALID_PARAMS", field="observed_boot_seq")
+        async with self.rt.launcher.lock:
+            if self.rt.launcher.in_flight:
+                return web_error(409, "E_START_BLOCKED", reason="LAUNCH_IN_FLIGHT")
+            meta_l2 = self.rt.meta()["l2"]
+            if not meta_l2["start"]["allowed"]:
+                return web_error(409, "E_START_BLOCKED", reason=meta_l2["start"]["reason"])
+            if obs != meta_l2["observed_boot_seq"]:
+                return web_error(409, "E_STALE_BOOT", observed_boot_seq=meta_l2["observed_boot_seq"])
+            try:
+                rec = self.rt.launcher.spawn(lk)
+            except SubError as exc:
+                return web_error(exc.status, exc.code)
+            except OSError as exc:
+                return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
+        return jresp({"origin": "web", "launch_key_tail": lk[-6:], "pid": str(rec["pid"])}, 202)
+
+    # ---------------- deploy
+    async def deploy_jobs(self, request: Request) -> Response:
+        if request.method == "GET":
+            return jresp({"jobs": [to_wire_job(j) for j in self.rt.jobs.list_jobs()]})
+        try:
+            body = await read_json_body(request)
+        except _BodyError as exc:
+            return web_error(400, str(exc))
+        if (
+            not isinstance(body, dict)
+            or body.get("kind") not in ("build-env",)
+            or not isinstance(body.get("request"), dict)
+        ):
+            return web_error(400, "E_INVALID_BODY")
+        try:
+            state = self.rt.jobs.create(body["kind"], body["request"])
+        except SubError as exc:
+            return web_error(exc.status, exc.code)
+        return jresp({"job": to_wire_job(state)}, 202)
+
+    async def deploy_job(self, request: Request) -> Response:
+        job = self.rt.jobs.get(request.path_params["job_id"])
+        if job is None:
+            return web_error(404, "E_NOT_FOUND")
+        return jresp({"job": to_wire_job(job)})
+
+    async def deploy_cancel(self, request: Request) -> Response:
+        if not self.rt.jobs.cancel(request.path_params["job_id"]):
+            return web_error(404, "E_NOT_FOUND")
+        return jresp({"cancel_requested": True}, 202)
+
+    async def deploy_tool(self, request: Request) -> Response:
+        sub = request.path_params["tool"]
+        if sub not in ("catalog", "envs", "describe", "check-params"):
+            return web_error(404, "E_NOT_FOUND")
+        cmd = self.rt.cfg.deploy_command
+        if cmd is None:
+            return web_error(501, "E_DEPLOY_UNCONFIGURED")
+        args = [sub, "--json"]
+        stdin = None
+        if sub == "describe":
+            for k in ("env_id", "wheel_sha256", "entry_point"):
+                v = request.query_params.get(k)
+                if v is None or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", v):
+                    return web_error(400, "E_INVALID_PARAMS", field=k)
+                args += [f"--{k.replace('_', '-')}", v]
+        if sub == "check-params":
+            if request.method != "POST":
+                return web_error(405, "E_METHOD")
+            stdin = await request.body()
+        elif request.method != "GET":
+            return web_error(405, "E_METHOD")
+        try:
+            out = await run_tool(cmd, args, stdin)
+        except SubError as exc:
+            return web_error(exc.status, exc.code)
+        return jresp({"origin": "tool", "result": _ints(out)})
+
+
+def _ints(value: Any) -> Any:
+    from qp_web.intcodec import ints_to_str
+
+    return ints_to_str(value)
+
+
+def _q(text: str) -> str:
+    from urllib.parse import quote
+
+    return quote(text, safe="-._~")
+
+
+def routes(api: Api) -> list[Route]:
+    out: list[Route] = [
+        Route("/api/meta", api.meta, methods=["GET", "HEAD"]),
+        Route("/api/views/{name}", api.view, methods=["GET"]),
+        Route("/api/events", api.events, methods=["GET"]),
+        Route("/api/subscriptions", api.subscriptions, methods=["POST"]),
+        Route("/api/receipts/{request_key}", api.receipt, methods=["GET"]),
+        Route("/api/actions/audit-receipt", api.audit_receipt, methods=["POST"]),
+        Route("/api/actions/resume-preview", api.resume_preview, methods=["POST"]),
+        Route("/api/validate/strategy-spec", api.validate, methods=["POST"]),
+        Route("/api/platform/start", api.platform_start, methods=["POST"]),
+        Route("/api/deploy/jobs", api.deploy_jobs, methods=["GET", "POST"]),
+        Route("/api/deploy/jobs/{job_id}", api.deploy_job, methods=["GET"]),
+        Route("/api/deploy/jobs/{job_id}/cancel", api.deploy_cancel, methods=["POST"]),
+        Route("/api/deploy/{tool}", api.deploy_tool, methods=["GET", "POST"]),
+    ]
+    for wr in WRITE_ROUTES:
+
+        async def handler(request: Request, _wr: WriteRoute = wr) -> Response:
+            return await api.write(request, _wr)
+
+        out.append(Route(f"/api/actions/{wr.path}", handler, methods=["POST"]))
+    return out

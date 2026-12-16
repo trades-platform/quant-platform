@@ -1,31 +1,133 @@
-import { html } from '../lib/preact.js';
+import { html, useState } from '../lib/preact.js';
+import { cmpDec } from '../lib/decimal.js';
 import { fmtTsUs } from '../lib/time.js';
-import { Card } from '../ui/card.js';
+import { newRequestKey, errorText } from '../lib/actions.js';
+import { postJson } from '../lib/http.js';
+import { Card, Panel } from '../ui/card.js';
+import { Grid } from '../ui/grid.js';
 import { StatusBadge } from '../ui/status.js';
-import { STATUS_KINDS } from '../lib/status-kinds.js';
-import { Page, PendingCard } from './common.js';
+import { ConfirmDialog } from '../ui/dialog.js';
+import { useSnapshot, useView } from '../ui/context.js';
+import { pageCtx, submitWrite } from '../ui/writes.js';
+import { accountHref, strategyHref } from '../lib/router.js';
+import { ActionButton, GateBadge, ObsBadge, Page, ProcBadge, isOpenBarrier, writeBlock } from './common.js';
 
-function IdentityCard({ meta }) {
-  const web = meta?.web;
-  return html`<${Card} title="控制台身份" stale=${meta === null} testid="card-identity">
-    <table class="qp-grid">
-      <tbody>
-        <tr><th>web_ver</th><td class="qp-ident">${web?.web_ver ?? '—'}</td></tr>
-        <tr><th>build_id</th><td class="qp-ident" title=${web?.build_id ?? ''}>${web ? `${web.build_id.slice(0, 12)}…` : '—'}</td></tr>
-        <tr><th>web_instance</th><td class="qp-ident">${web?.web_instance ?? '—'}</td></tr>
-        <tr><th>启动于</th><td class="num">${fmtTsUs(web?.started_us ?? null)}</td></tr>
-      </tbody>
-    </table>
-  </${Card}>`;
+function Platform({ ri }) {
+  const snap = useSnapshot();
+  const [dlg, setDlg] = useState(null);
+  const [note, setNote] = useState(null);
+  const l2 = snap.meta?.l2;
+  const life = ri.data?.lifecycle?.state ?? l2?.connected?.lifecycle_state;
+  const start = async () => {
+    const r = await postJson('/api/platform/start', { launch_key: newRequestKey(), observed_boot_seq: l2.observed_boot_seq });
+    setNote(r.status === 202 ? '已请求启动；L2 自行裁定能否启动（exec.db.lock）。' : errorText(r.body?.code) + (r.body?.reason ? ` · ${r.body.reason}` : ''));
+    setDlg(null);
+  };
+  const shutdown = async (reason) => {
+    await submitWrite(snap, pageCtx(snap, ri), 'shutdown', 'GLOBAL', { reason }, '停机');
+    setDlg(null);
+  };
+  return html`<${Panel} title="平台" testid="card-platform">
+    <p>状态 <code>${l2?.state ?? '—'}</code> · 生命周期 <code>${life ?? '—'}</code> · L2 <code>${ri.data?.l2_state ?? '—'}</code>
+      · 最近已知 boot <code>${l2?.observed_boot_seq ?? '—'}</code></p>
+    ${l2?.start?.allowed
+      ? html`<button type="button" onClick=${() => setDlg('start')} data-testid="btn-start-platform">启动平台…</button>`
+      : html`<small class="qp-why">启动不可用：${l2?.start?.reason ?? '未知'}</small>`}
+    ${life === 'RUNNING' ? html` <${ActionButton} label="停机…" block=${writeBlock(snap, ri)} onClick=${() => setDlg('shutdown')} />` : null}
+    ${note ? html`<p role="status">${note}</p>` : null}
+    ${dlg === 'start' ? html`<${ConfirmDialog} title="启动平台" reason=${false} onClose=${() => setDlg(null)} onConfirm=${start}
+        ack="启动后全部策略保持停止，需按上次运行清单手动恢复">
+      <p>只请求 L2 启动；L2 用 exec.db.lock 自行裁定，不会杀进程或删锁。observed_boot_seq = <code>${l2.observed_boot_seq ?? 'null'}</code></p>
+    </${ConfirmDialog}>` : null}
+    ${dlg === 'shutdown' ? html`<${ConfirmDialog} title="停机（排空后 L2 自停）" onClose=${() => setDlg(null)} onConfirm=${shutdown}
+        ack="排空后 L2 停止；qp-web 保持运行；策略不会自动恢复">
+      <p>范围 <code>GLOBAL</code>。</p></${ConfirmDialog}>` : null}
+  </${Panel}>`;
 }
 
-export function OverviewPage({ conn }) {
+function exceptions({ ri, sessions, gates, barriers, baselines, ops }) {
+  const rows = [];
+  for (const a of ri.data?.actors ?? []) {
+    if (cmpDec(a.unknown_cnt, '0') > 0) rows.push({ lvl: 'P0', kind: 'UNKNOWN', obj: a.account_id, href: accountHref(a.account_id), text: `UNKNOWN ${a.unknown_cnt} · 新单门已关`, since: a.unknown_oldest_us });
+  }
+  for (const b of barriers.data?.barriers ?? []) {
+    if (b.state === 'MANUAL_HOLD') rows.push({ lvl: 'P0', kind: '屏障', obj: `${b.account_id} #${b.barrier_id}`, href: accountHref(b.account_id), text: 'MANUAL_HOLD · 需主机 CLI 关闭', since: b.created_us });
+  }
+  for (const c of ri.data?.children ?? []) {
+    if (c.proc_state === 'CRASHED') rows.push({ lvl: 'P1', kind: '子进程崩溃', obj: c.name, text: c.last_exit_reason ?? 'CRASHED', since: c.started_us });
+  }
+  for (const s of ri.data?.data?.sources ?? []) {
+    if (s.status !== 'OK') rows.push({ lvl: s.role === 'REFERENCE' ? 'P1' : 'P3', kind: `${s.role} 源`, obj: s.source_id, text: s.role === 'REFERENCE' ? `${s.status} · 阻塞 L2 定价` : `${s.status} · 仅影响信号，不冻账户`, since: s.last_recv_us });
+  }
+  for (const op of ops.data?.items ?? []) {
+    if (['FAILED', 'TIMED_OUT', 'INTERRUPTED'].includes(op.state)) rows.push({ lvl: 'P2', kind: '长动作', obj: `${op.action} ${op.scope_key}`, text: `${op.state}${op.reason ? ` · ${op.reason}` : ''}`, since: op.updated_us });
+  }
+  for (const s of sessions.data?.items ?? []) {
+    for (const t of s.current_targets ?? []) {
+      if (t.blocked.length > 0) rows.push({ lvl: 'P2', kind: '目标阻塞', obj: `${s.strategy_id}/${t.book}/#${t.target_id}`, href: strategyHref(s.strategy_id), text: t.blocked.join(', '), since: null });
+    }
+  }
+  for (const an of baselines.data?.open_anomalies ?? []) {
+    if (!an.resolved) rows.push({ lvl: 'P3', kind: '对账异常', obj: `${an.account_id} #${an.anomaly_id}`, href: accountHref(an.account_id), text: an.kind, since: an.detected_us });
+  }
+  for (const g of gates.data?.items ?? []) {
+    if (!g.gate_open && cmpDec(g.unknown_cnt, '0') === 0) rows.push({ lvl: 'P2', kind: '交易门关闭', obj: g.account_id, href: accountHref(g.account_id), text: g.reasons.join(', ') || '—', since: null });
+  }
+  return rows.sort((a, b) => a.lvl.localeCompare(b.lvl));
+}
+
+export function OverviewPage({ onNavigate }) {
+  const ri = useView('runtime_info');
+  const sessions = useView('strategy_sessions');
+  const gates = useView('account_gates');
+  const barriers = useView('barriers');
+  const baselines = useView('baselines');
+  const ops = useView('operations');
+  const sources = [ri, sessions, gates, barriers, baselines, ops];
+  const allLive = sources.every((v) => v.state === 'LIVE');
+  const anyMissing = sources.some((v) => v.state === 'NOT_LOADED' || v.state === 'ERROR');
+  const rows = exceptions({ ri, sessions, gates, barriers, baselines, ops });
+  const link = (r) => (r.href ? html`<a href=${r.href} onClick=${onNavigate}>${r.obj}</a>` : r.obj);
   return html`<${Page} title="总览">
-    <${IdentityCard} meta=${conn.meta} />
-    <${PendingCard} title="泳道：策略 → L2 → 会话 → 账户" view="runtime_info" />
-    <${PendingCard} title="异常优先" view="account_gates · barriers · operations" />
-    <${Card} title="状态图例" testid="card-legend">
-      <p>${Object.keys(STATUS_KINDS).map((k) => html`<${StatusBadge} kind=${k} /> `)}</p>
-    </${Card}>
+    <${Platform} ri=${ri} />
+    <div class="qp-lanes">
+      <${Card} title="策略" v=${sessions}>
+        <${Grid} rows=${sessions.data?.items} stale=${sessions.state === 'STALE'} cols=${[
+          { key: 'strategy_id', label: '策略', render: (s) => html`<a href=${strategyHref(s.strategy_id)} onClick=${onNavigate}>${s.strategy_id}</a>` },
+          { key: 'proc', label: '进程', render: (s) => html`<${ProcBadge} state=${s.process.proc_state} host=${s.host_state} />` },
+        ]} />
+      </${Card}>
+      <${Card} title="L2" v=${ri}>
+        ${ri.data ? html`<p>生命周期 <code>${ri.data.lifecycle.state}</code> · <code>${ri.data.l2_state}</code></p>
+          <p>事件循环 <${ObsBadge} obs=${ri.data.loop.obs} /> lag <span class="num">${ri.data.loop.lag_ms ?? '—'}</span> ms</p>
+          <p>Journal <${ObsBadge} obs=${ri.data.journal.obs} /> 写错误 <span class="num">${ri.data.journal.write_errors}</span></p>` : null}
+      </${Card}>
+      <${Card} title="会话" v=${ri}>
+        <${Grid} rows=${ri.data?.sessions} stale=${ri.state === 'STALE'} cols=${[
+          { key: 'gw', label: 'Gateway', render: (s) => s.domain.gateway_id },
+          { key: 'state', label: '状态', render: (s) => html`<${StatusBadge} kind=${s.state === 'LIVE' ? 'OK' : 'STALE'} text=${s.state} />` },
+        ]} />
+      </${Card}>
+      <${Card} title="账户" v=${gates}>
+        <${Grid} rows=${gates.data?.items} stale=${gates.state === 'STALE'} cols=${[
+          { key: 'account_id', label: '账户', render: (g) => html`<a href=${accountHref(g.account_id)} onClick=${onNavigate}>${g.account_id}</a>` },
+          { key: 'gate', label: '门', render: (g) => html`<${GateBadge} open=${g.gate_open} />` },
+          { key: 'unknown_cnt', label: 'UNKNOWN', num: true, render: (g) => cmpDec(g.unknown_cnt, '0') > 0 ? html`<${StatusBadge} kind="UNKNOWN" text=${g.unknown_cnt} />` : g.unknown_cnt },
+        ]} />
+      </${Card}>
+    </div>
+    <article class=${allLive ? 'qp-card' : 'qp-card is-stale'} data-testid="card-exceptions" data-stale=${allLive ? 'false' : 'true'}>
+      <header><h2>异常优先（${rows.length}）</h2></header>
+      <div class="qp-card-body">
+        ${rows.length === 0
+          ? (allLive ? html`<p><${StatusBadge} kind="OK" text="在已观测范围内没有当前异常" /></p>`
+            : html`<p><${StatusBadge} kind="STALE" text=${anyMissing ? '尚未加载全部来源，无法确认无异常' : '数据过期，无法确认无异常'} /></p>`)
+          : html`<${Grid} rows=${rows} cols=${[
+              { key: 'lvl', label: '级' }, { key: 'kind', label: '类别' }, { key: 'obj', label: '对象', render: link },
+              { key: 'text', label: '状态/说明' }, { key: 'since', label: '起始', render: (r) => fmtTsUs(r.since) },
+            ]} />`}
+        ${ri.data?.truncated ? html`<p><small>runtime_info 已截断：UNKNOWN 等计数为“≥”。</small></p>` : null}
+      </div>
+    </article>
   </${Page}>`;
 }

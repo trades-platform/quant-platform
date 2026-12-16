@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+from collections.abc import AsyncIterator
 
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -10,9 +12,11 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
+from qp_web.api import Api, routes
 from qp_web.assets import AssetTable, load_assets
 from qp_web.guards import GuardMiddleware, error_body
-from qp_web.meta import JSON, Expected, WebIdentity, health_payload, meta_payload
+from qp_web.meta import JSON, Expected, WebIdentity, health_payload
+from qp_web.runtime import WebConfig, WebRuntime
 
 NO_STORE = {"cache-control": "no-store"}
 
@@ -43,15 +47,21 @@ def _asset_response(request: Request, table: AssetTable, key: str) -> Response:
     return Response(asset.body, media_type=asset.content_type, headers=headers)
 
 
-def create_app(*, port: int, expected: Expected, assets: AssetTable | None = None) -> Starlette:
+def create_app(
+    *,
+    port: int,
+    expected: Expected,
+    assets: AssetTable | None = None,
+    config: WebConfig | None = None,
+) -> Starlette:
     table = assets if assets is not None else load_assets()
     ident = WebIdentity(build_id=table.build_id)
+    cfg = config if config is not None else WebConfig(port=port, expected=expected)
+    runtime = WebRuntime(cfg, ident)
+    api = Api(runtime)
 
     async def health(request: Request) -> Response:
         return _json(health_payload(ident))
-
-    async def meta(request: Request) -> Response:
-        return _json(meta_payload(ident, expected))
 
     async def api_not_found(request: Request) -> Response:
         return _api_error(404, "E_NOT_FOUND")
@@ -66,15 +76,24 @@ def create_app(*, port: int, expected: Expected, assets: AssetTable | None = Non
             return Response(b"", status_code=404, headers={"cache-control": "no-store"})
         return _asset_response(request, table, "index.html")
 
+    @contextlib.asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        await runtime.start()
+        try:
+            yield
+        finally:
+            await runtime.stop()
+
     read: list[str] = ["GET", "HEAD"]
-    routes = [
+    app_routes = [
         Route("/api/health", health, methods=read),
-        Route("/api/meta", meta, methods=read),
+        *routes(api),
         Route("/api/{rest:path}", api_not_found, methods=[*read, "POST"]),
         Route("/static/{path:path}", static, methods=read),
         Route("/{rest:path}", spa, methods=read),
     ]
-    app = Starlette(routes=routes, middleware=[Middleware(GuardMiddleware, port=port)])
+    app = Starlette(routes=app_routes, middleware=[Middleware(GuardMiddleware, port=port)], lifespan=lifespan)
     app.state.identity = ident
     app.state.assets = table
+    app.state.runtime = runtime
     return app
