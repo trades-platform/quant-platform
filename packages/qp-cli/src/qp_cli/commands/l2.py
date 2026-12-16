@@ -1,0 +1,422 @@
+"""`qp l2 run` / `qp l2 init`: assemble and run the L2 writer process (doc/03, doc/04 §1, doc/06 §1.1).
+
+Sim mode wires `SimBrokerPort` + `SimMarketDataSource(REFERENCE)` on a `SimClock` that tracks wall time;
+live mode loads `[exec].broker_factory` / `reference_factory` (adapters live in qp_broker_qmt — this module
+never touches the gateway SDK). Only the `[exec]` section of `secrets.toml` is ever decrypted here.
+
+Strategy children are launched from their sealed environment (`<qp_home>/envs/<env_id>/`) as
+`<env python> -I -m qp_cli.host`; qp-data is launched as `python -I -m qp_cli data run` with its stdout as the
+ready/health control channel.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import errno
+import importlib
+import signal
+import sys
+import time
+from collections.abc import Awaitable, Callable, Coroutine
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, cast
+
+from qp_cli import exitcodes
+from qp_cli.config import PlatformConfig
+from qp_cli.deploy.builder import env_python
+from qp_cli.output import note
+from qp_cli.secrets import SecretResolver, SectionedSecrets, is_secret_ref
+from qp_contracts.enums import AccountType, InstrumentClass, OrderBiz
+from qp_contracts.link.messages import FeedEndpoint
+from qp_contracts.model.market import InstrumentMeta, Quote, TradingCalendar
+from qp_contracts.ports.broker import BrokerPort
+from qp_contracts.ports.data_source import MarketDataSource
+from qp_contracts.rules import FeeComponent, FeeSchedule, at_us
+from qp_exec.app import AccountSpec, AlertConfig, L2Config, L2Runtime, LaunchSpec, OuterJobError, RuntimePorts
+from qp_exec.app.children import DataReady
+from qp_exec.journal import initialize_database
+from qp_exec.journal.errors import BootRefusedError, DatabaseUnavailableError, LockConflictError
+from qp_exec.journal.lock import ExecDbLock
+from qp_exec.journal.model import ExecDomain, JournalIdentity
+from qp_exec.link import SpawnRegistration
+
+Driver = Callable[[L2Runtime], Coroutine[Any, Any, None]]
+
+
+def fee_schedule(cfg: PlatformConfig) -> FeeSchedule:
+    comps = tuple(
+        FeeComponent(name=c.name, side=c.side, rate_e8=c.rate_e8, min_e4=c.min_e4)  # type: ignore[arg-type]
+        for c in cfg.exec.fee_components
+    )
+    return FeeSchedule(schedule_id=cfg.exec.fee_schedule_id, components=comps)
+
+
+def journal_domain(cfg: PlatformConfig) -> ExecDomain:
+    return ExecDomain(cfg.exec.broker_id, cfg.exec.gateway_id, cfg.exec.identity)
+
+
+def exec_secrets(cfg: PlatformConfig) -> SecretResolver | None:
+    """`[exec]` only. A config that references a secret without a secrets file is a boot refusal."""
+    if cfg.secrets_path.exists():
+        return SectionedSecrets(cfg.secrets_path, sections={"exec"})
+    if any(v is not None and is_secret_ref(v) for v in (cfg.exec.webhook_url, cfg.exec.heartbeat_url)):
+        raise FileNotFoundError(f"{cfg.secrets_path.name} is required but missing")
+    return None
+
+
+def _maybe_secret(value: str | None, resolver: SecretResolver | None) -> str | None:
+    if value is None or not is_secret_ref(value):
+        return value
+    if resolver is None:
+        raise FileNotFoundError("secret reference used but no secrets file is available")
+    return resolver.resolve(value).reveal()
+
+
+def build_l2_config(cfg: PlatformConfig, resolver: SecretResolver | None) -> L2Config:
+    accounts = tuple(
+        AccountSpec(
+            a.account_id,
+            AccountType(a.account_type),
+            a.entity_id,
+            a.capital_cap_e4,
+            tuple(OrderBiz(b) for b in a.enabled_biz),
+        )
+        for a in cfg.exec.accounts
+    )
+    return L2Config(
+        env=cfg.env,
+        execution_group=cfg.execution_group,
+        db_path=cfg.exec.db,
+        run_dir=cfg.run_dir,
+        domain=journal_domain(cfg),
+        trading_day=cfg.trading_day,
+        fee_schedule=fee_schedule(cfg),
+        accounts=accounts,
+        ctl_port=cfg.exec.ctl_port,
+        config_sha256=cfg.raw_sha256,
+        enabled_algos=cfg.exec.enabled_algos,
+        max_strategies=cfg.exec.max_strategies,
+        refuse_outer_job=cfg.exec.refuse_outer_job,
+        alerts=AlertConfig(
+            webhook_url=_maybe_secret(cfg.exec.webhook_url, resolver),
+            heartbeat_url=_maybe_secret(cfg.exec.heartbeat_url, resolver),
+        ),
+    )
+
+
+# ---------------------------------------------------------------------- child launch specs
+
+
+@dataclass
+class EnvLauncher:
+    """`StrategyLauncher`: L3 runs from its sealed environment only (single load root, doc/01 §4.2)."""
+
+    home: Path
+    log_dir: Path
+    env_lookup: Callable[[SpawnRegistration], str]
+
+    def launch_spec(self, reg: SpawnRegistration) -> LaunchSpec:
+        env_id = self.env_lookup(reg)
+        root = self.home / "envs" / env_id
+        if not (root / "manifest.json").is_file():
+            raise FileNotFoundError(f"strategy environment {env_id} is missing")
+        tag = f"{reg.strategy_id}-{reg.run_id.replace(':', '_')}"
+        return LaunchSpec(
+            argv=(str(env_python(root)), "-I", "-m", "qp_cli.host", "--log-file", str(self.log_dir / f"{tag}.log")),
+            cwd=root,
+            crash_log=self.log_dir / f"{reg.strategy_id}.crash.log",
+        )
+
+
+def journal_env_lookup(holder: dict[str, Any]) -> Callable[[SpawnRegistration], str]:
+    def lookup(reg: SpawnRegistration) -> str:
+        rt: L2Runtime = holder["runtime"]
+        row = rt.journal.conn.execute(
+            "SELECT env_id FROM strategy_generations WHERE strategy_id = ? AND generation = ?",
+            (reg.strategy_id, reg.generation),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"generation {reg.strategy_id}/{reg.generation} not registered")
+        return str(row[0])
+
+    return lookup
+
+
+def data_launch_spec(cfg: PlatformConfig) -> LaunchSpec:
+    return LaunchSpec(
+        argv=(sys.executable, "-I", "-m", "qp_cli", "data", "run", "--config", str(cfg.path)),
+        cwd=cfg.home,
+        crash_log=cfg.log_dir / "qp-data.crash.log",
+    )
+
+
+@dataclass
+class DataHealth:
+    latest: Any = None
+    frames: int = 0
+
+
+def make_data_channel(health: DataHealth) -> Callable[..., Awaitable[None]]:
+    from qp_data.service.stdio_health import HealthFrame, ReadyFrame, StdioFrameDecoder
+
+    async def channel(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, ready: DataReady) -> None:
+        dec = StdioFrameDecoder()
+        while chunk := await reader.read(65536):
+            try:
+                frames = dec.feed(chunk)
+            except Exception:
+                dec = StdioFrameDecoder()
+                continue
+            for fr in frames:
+                if isinstance(fr, ReadyFrame):
+                    ready(FeedEndpoint(addr=fr.feed_addr, instance=fr.feed_instance))
+                elif isinstance(fr, HealthFrame):
+                    health.latest = fr
+                    health.frames += 1
+
+    return channel
+
+
+# ---------------------------------------------------------------------- sim wiring
+
+
+def _inst_meta(cfg: PlatformConfig) -> dict[str, InstrumentMeta]:
+    if cfg.sim is None:
+        return {}
+    return {
+        i.symbol: InstrumentMeta(
+            symbol=i.symbol,
+            exchange=i.exchange,  # type: ignore[arg-type]
+            inst_class=InstrumentClass(i.inst_class),
+            tick_e4=i.tick_e4,
+            up_limit_e4=i.up_limit_e4,
+            down_limit_e4=i.down_limit_e4,
+            suspended=i.suspended,
+            lot=i.lot,
+            t0=i.t0,
+            source="sim",
+        )
+        for i in cfg.sim.instruments
+    }
+
+
+@dataclass
+class SimWiring:
+    broker: BrokerPort
+    reference: MarketDataSource
+    clock: Callable[[], int]
+    drivers: list[Driver] = field(default_factory=list)
+
+
+def build_sim(cfg: PlatformConfig, *, tick_s: float = 0.05) -> SimWiring:
+    from qp_broker_sim import (
+        SimAccountConfig,
+        SimBrokerConfig,
+        SimBrokerPort,
+        SimClock,
+        SimDataset,
+        SimExchange,
+        SimMarketDataSource,
+    )
+    from qp_contracts.model.common import ExecDomain as WireDomain
+
+    sim = cfg.sim
+    if sim is None:
+        raise ValueError("[sim] section required in sim mode")
+    t0 = at_us(cfg.trading_day, sim.start)
+    clk = SimClock(t0)
+    meta = _inst_meta(cfg)
+    bcfg = SimBrokerConfig(
+        domain=WireDomain(broker_id=cfg.exec.broker_id, gateway_id=cfg.exec.gateway_id, identity=cfg.exec.identity),
+        monitor_identity=cfg.exec.monitor_identity,
+        trading_day=cfg.trading_day,
+        accounts=tuple(
+            SimAccountConfig(a.account_id, a.capital_cap_e4, AccountType(a.account_type)) for a in cfg.exec.accounts
+        ),
+        instruments=meta,
+        fees=fee_schedule(cfg),
+        max_participation_bp=sim.max_participation_bp,
+        cancel_propagation_ms=sim.cancel_propagation_ms,
+    )
+    ex = SimExchange(bcfg, clk)
+    port = SimBrokerPort(ex)
+    clk.add_pump(port.drain)
+    ds = SimDataset(calendar=TradingCalendar(market="CN_A", days=tuple(sim.calendar)), instruments=meta)
+    ref = SimMarketDataSource(ds, clk, roles=frozenset({"REFERENCE"}))
+    wall0 = time.time_ns() // 1000
+    priced_px = [(i.symbol, i.ref_px_e4, i.tick_e4) for i in sim.instruments if i.ref_px_e4 is not None]
+
+    symbols = [i.symbol for i in sim.instruments]
+
+    async def drive(rt: L2Runtime) -> None:
+        last_quote = 0
+        warmed = False
+        while True:
+            now_sim = t0 + (time.time_ns() // 1000 - wall0)
+            await clk.run_until(now_sim)
+            if rt.started and not warmed and symbols:
+                warmed = True
+                with contextlib.suppress(Exception):
+                    await rt.c.ref.ensure_instruments(symbols)
+                    await rt.c.ref.subscribe(symbols)
+            if rt.started and priced_px and now_sim - last_quote >= 1_000_000:
+                last_quote = now_sim
+                for sym, px, tick in priced_px:
+                    q = Quote(
+                        symbol=sym,
+                        exch_ts_ms=now_sim // 1000,
+                        recv_us=now_sim,
+                        last_e4=px,
+                        bid_px_e4=(px,),
+                        ask_px_e4=(px + tick,),
+                        source="sim",
+                        src_gen=0,
+                    )
+                    with contextlib.suppress(Exception):
+                        await rt.c.ref.on_quote(q)
+            await asyncio.sleep(tick_s)
+
+    return SimWiring(port, ref, clk.now_us, [drive])
+
+
+def _load_factory(spec: str) -> Callable[..., Any]:
+    mod_name, _, attr = spec.partition(":")
+    if not mod_name or not attr:
+        raise ValueError(f"factory {spec!r} must be 'module:function'")
+    fn: object = getattr(importlib.import_module(mod_name), attr, None)
+    if not callable(fn):
+        raise ValueError(f"factory {spec!r} is not callable")
+    return cast(Callable[..., Any], fn)
+
+
+def build_ports(
+    cfg: PlatformConfig,
+    resolver: SecretResolver | None,
+    holder: dict[str, Any],
+    *,
+    launcher: Any = None,
+    with_data: bool | None = None,
+) -> tuple[RuntimePorts, Callable[[], int] | None, list[Driver], DataHealth]:
+    health = DataHealth()
+    use_data = cfg.data.enabled if with_data is None else with_data
+    data_kw: dict[str, Any] = {}
+    if use_data:
+        data_kw = {"data_launch": data_launch_spec(cfg), "data_channel": make_data_channel(health)}
+    strat_launcher = launcher or EnvLauncher(cfg.home, cfg.log_dir, journal_env_lookup(holder))
+    if cfg.is_sim:
+        sim = build_sim(cfg)
+        ports = RuntimePorts(
+            reference=sim.reference,
+            broker_factory=lambda _boot: sim.broker,
+            launcher=strat_launcher,
+            broker_start="EARLIEST",
+            **data_kw,
+        )
+        return ports, sim.clock, sim.drivers, health
+    if cfg.exec.broker_factory is None or cfg.exec.reference_factory is None:
+        raise ValueError("live mode needs [exec].broker_factory and [exec].reference_factory")
+    broker_fn = _load_factory(cfg.exec.broker_factory)
+    reference = _load_factory(cfg.exec.reference_factory)(cfg, resolver)
+    ports = RuntimePorts(
+        reference=reference,
+        broker_factory=lambda boot: broker_fn(cfg, resolver, boot),
+        launcher=strat_launcher,
+        **data_kw,
+    )
+    return ports, None, [], health
+
+
+# ---------------------------------------------------------------------- entry points
+
+
+def init_db(cfg: PlatformConfig) -> int:
+    cfg.exec.db.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        db_id = initialize_database(cfg.exec.db, JournalIdentity(journal_domain(cfg)), cfg.trading_day)
+    except DatabaseUnavailableError as exc:
+        note(f"qp l2 init refused: {exc}")
+        return exitcodes.REFUSED
+    except LockConflictError as exc:
+        note(f"qp l2 init refused (lock held): {exc}")
+        return exitcodes.LOCK_HELD
+    note(f"initialised {cfg.exec.db.name} db_id={db_id}")
+    return exitcodes.OK
+
+
+async def run_l2(
+    cfg: PlatformConfig,
+    *,
+    resolver: SecretResolver | None = None,
+    launcher: Any = None,
+    stop: asyncio.Event | None = None,
+    on_started: Callable[[L2Runtime], None] | None = None,
+) -> int:
+    try:
+        # Probe before L2Runtime publishes STARTING: a refused second instance must not clobber the live
+        # instance's l2.status.json. Journal.open still takes the lock for real (the only arbiter).
+        if cfg.exec.db.exists():
+            ExecDbLock.acquire(cfg.exec.db).release()
+    except LockConflictError as exc:
+        note(f"L2 refused: exec.db lock is held by another instance ({exc})")
+        return exitcodes.LOCK_HELD
+    holder: dict[str, Any] = {}
+    l2cfg = build_l2_config(cfg, resolver)
+    ports, clock, drivers, _health = build_ports(cfg, resolver, holder, launcher=launcher)
+    rt = L2Runtime(l2cfg, ports, clock=clock) if clock is not None else L2Runtime(l2cfg, ports)
+    holder["runtime"] = rt
+    stop_evt = stop or asyncio.Event()
+    loop = asyncio.get_running_loop()
+    if sys.platform != "win32" and stop is None:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with contextlib.suppress(NotImplementedError, RuntimeError):
+                loop.add_signal_handler(sig, stop_evt.set)
+    tasks = [loop.create_task(d(rt)) for d in drivers]
+    try:
+        try:
+            await rt.start()
+        except LockConflictError as exc:
+            note(f"L2 refused: exec.db lock is held by another instance ({exc})")
+            return exitcodes.LOCK_HELD
+        except OuterJobError as exc:
+            note(f"L2 refused: {exc}. Start it from the login item or Explorer, not from a Job-wrapping tool.")
+            return exitcodes.OUTER_JOB
+        except BootRefusedError as exc:
+            note(f"L2 boot refused: {type(exc).__name__}: {exc}")
+            return exitcodes.BOOT_REFUSED
+        except OSError as exc:
+            if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", -1)):
+                note("L2 refused: qp-ctl port is already in use")
+                return exitcodes.PORT_IN_USE
+            raise
+        if on_started is not None:
+            on_started(rt)
+        stopped = loop.create_task(rt.wait_stopped())
+        interrupted = loop.create_task(stop_evt.wait())
+        await asyncio.wait({stopped, interrupted}, return_when=asyncio.FIRST_COMPLETED)
+        interrupted.cancel()
+        if stopped.done():
+            return exitcodes.OK
+        stopped.cancel()
+        note("L2 interrupted without a qp-ctl shutdown: closing uncleanly (next boot takes the cold-start path)")
+        await rt.close()
+        return exitcodes.FAILED
+    finally:
+        for t in tasks:
+            t.cancel()
+        for t in tasks:
+            with contextlib.suppress(BaseException):
+                await t
+
+
+def main_run(cfg: PlatformConfig) -> int:
+    try:
+        resolver = exec_secrets(cfg)
+    except Exception as exc:
+        note(f"L2 boot refused: secrets: {exc}")
+        return exitcodes.BOOT_REFUSED
+    try:
+        return asyncio.run(run_l2(cfg, resolver=resolver))
+    except KeyboardInterrupt:
+        return exitcodes.FAILED
