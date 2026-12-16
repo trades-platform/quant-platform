@@ -1,0 +1,22 @@
+{
+  "cases": [
+    {
+      "full_canonical": "{\"algo\":\"DirectLimit\",\"max_slice_qty\":null,\"offset_ticks\":0,\"price_anchor\":\"OWN_BEST\"}",
+      "name": "direct_limit_default",
+      "params_canonical": "{\"algo\":\"DirectLimit\",\"max_slice_qty\":null,\"offset_ticks\":0,\"price_anchor\":\"OWN_BEST\"}",
+      "sha256": "a70e85bb1386e4a3584ec27cccc1ea66725c0690d0425a3d9ffec8b5b3d92e7f"
+    },
+    {
+      "full_canonical": "{\"algo\":\"TwapFixed\",\"cancel_unfilled_prev\":true,\"catch_up_cap_bp\":15000,\"duration_ms\":300000,\"num_slices\":5,\"offset_ticks\":0,\"price_anchor\":\"OWN_BEST\"}",
+      "name": "twap_default",
+      "params_canonical": "{\"algo\":\"TwapFixed\",\"cancel_unfilled_prev\":true,\"catch_up_cap_bp\":15000,\"duration_ms\":300000,\"num_slices\":5,\"offset_ticks\":0,\"price_anchor\":\"OWN_BEST\"}",
+      "sha256": "b0c3ed7f90cb8a416be17eb6963dec57bb616a724dc80476d75b5709c11abfdf"
+    },
+    {
+      "full_canonical": "{\"algo\":\"LimitWithChase\",\"chase_step_ticks\":1,\"init_offset_ticks\":0,\"max_chase_times\":3,\"max_slippage_bp\":30,\"reprice_interval_ms\":3000,\"trigger_ticks\":2}",
+      "name": "chase_custom",
+      "params_canonical": "{\"algo\":\"LimitWithChase\",\"chase_step_ticks\":1,\"init_offset_ticks\":0,\"max_chase_times\":3,\"max_slippage_bp\":30,\"reprice_interval_ms\":3000,\"trigger_ticks\":2}",
+      "sha256": "cff95574fa27a748979ed8813f90a9f3c7e06951297796c0f813fa9eb52fcf71"
+    }
+  ]
+}

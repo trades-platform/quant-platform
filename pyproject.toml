@@ -29,10 +29,40 @@ allowed-indexes = []                # e.g. ["https://<private-index>/simple"] on
 
 # Drift generators register here. Each is run as:
 #   <sys.executable> <argv...> --out-dir <tmp>   with cwd = repo root
-# [[tool.qp-gates.drift.generators]]
-# id = "qp_link_schema"
-# argv = ["tools/gen_schemas.py"]
-# outputs = ["schemas/qp_link.schema.json"]
+[[tool.qp-gates.drift.generators]]
+id = "qp_contracts_schemas_and_golden"
+argv = ["tools/gen_schemas.py"]
+outputs = [
+  "schemas/qp_link.schema.json",
+  "schemas/qp_ctl.schema.json",
+  "schemas/book_config.schema.json",
+  "golden/money/to_e4.json",
+  "golden/money/arith.json",
+  "golden/rules/ids.json",
+  "golden/rules/client_keys.json",
+  "golden/rules/classify.json",
+  "golden/rules/lots.json",
+  "golden/rules/limits.json",
+  "golden/rules/price_fields.json",
+  "golden/rules/biz.json",
+  "golden/rules/weights.json",
+  "golden/rules/order_fields.json",
+  "golden/rules/tags.json",
+  "golden/rules/reference.json",
+  "golden/rules/fees.json",
+  "golden/wire/limits.json",
+  "golden/link/frames.json",
+  "golden/link/session_basic.json",
+  "golden/link/invalid.json",
+  "golden/link/canonical.json",
+  "golden/ctl/scope_keys.json",
+  "golden/ctl/canonical_params.json",
+  "golden/ctl/actions.json",
+  "golden/ctl/frames.json",
+  "golden/ctl/handshake.json",
+  "golden/lifecycle/drain_decisions.json",
+  "golden/lifecycle/cold_start.json",
+]
 
 # ---------------------------------------------------------------- import-linter (G1)
 [tool.importlinter]

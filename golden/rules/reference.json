@@ -1,0 +1,24 @@
+{
+  "cases": [
+    {
+      "block": null,
+      "name": "complete_active",
+      "t1_applies": true
+    },
+    {
+      "block": null,
+      "name": "etf_t0",
+      "t1_applies": false
+    },
+    {
+      "block": "SUSPENDED",
+      "name": "suspended",
+      "t1_applies": true
+    },
+    {
+      "block": "REF_UNAVAILABLE",
+      "name": "missing_tick",
+      "t1_applies": true
+    }
+  ]
+}

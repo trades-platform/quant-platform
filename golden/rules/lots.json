@@ -1,0 +1,134 @@
+{
+  "buy_cases": [
+    {
+      "err": null,
+      "inst_class": "MAIN",
+      "lot": 100,
+      "min_buy_qty": 100,
+      "qty": 100,
+      "rounded": 100
+    },
+    {
+      "err": {
+        "code": "INVALID_QTY",
+        "detail": "MAIN buy qty must be a multiple of 100",
+        "field": "qty"
+      },
+      "inst_class": "MAIN",
+      "lot": 100,
+      "min_buy_qty": 100,
+      "qty": 150,
+      "rounded": 100
+    },
+    {
+      "err": null,
+      "inst_class": "STAR",
+      "lot": 1,
+      "min_buy_qty": 200,
+      "qty": 200,
+      "rounded": 200
+    },
+    {
+      "err": null,
+      "inst_class": "STAR",
+      "lot": 1,
+      "min_buy_qty": 200,
+      "qty": 201,
+      "rounded": 201
+    },
+    {
+      "err": {
+        "code": "INVALID_QTY",
+        "detail": "STAR buy qty must be >= 200",
+        "field": "qty"
+      },
+      "inst_class": "STAR",
+      "lot": 1,
+      "min_buy_qty": 200,
+      "qty": 199,
+      "rounded": 0
+    },
+    {
+      "err": null,
+      "inst_class": "CB",
+      "lot": 10,
+      "min_buy_qty": 10,
+      "qty": 10,
+      "rounded": 10
+    },
+    {
+      "err": {
+        "code": "INVALID_QTY",
+        "detail": "CB buy qty must be a multiple of 10",
+        "field": "qty"
+      },
+      "inst_class": "CB",
+      "lot": 10,
+      "min_buy_qty": 10,
+      "qty": 15,
+      "rounded": 10
+    },
+    {
+      "err": {
+        "code": "INVALID_QTY",
+        "detail": "buy qty must be positive",
+        "field": "qty"
+      },
+      "inst_class": "ETF",
+      "lot": 100,
+      "min_buy_qty": 100,
+      "qty": 0,
+      "rounded": 0
+    }
+  ],
+  "sell_cases": [
+    {
+      "err": null,
+      "held_qty": 50,
+      "inst_class": "MAIN",
+      "qty": 50
+    },
+    {
+      "err": {
+        "code": "INVALID_QTY",
+        "detail": "partial sell must satisfy lot and minimum unit rules",
+        "field": "qty"
+      },
+      "held_qty": 150,
+      "inst_class": "MAIN",
+      "qty": 50
+    },
+    {
+      "err": null,
+      "held_qty": 150,
+      "inst_class": "MAIN",
+      "qty": 100
+    },
+    {
+      "err": {
+        "code": "INVALID_QTY",
+        "detail": "sell qty must satisfy 0 < qty <= held_qty",
+        "field": "qty"
+      },
+      "held_qty": 100,
+      "inst_class": "MAIN",
+      "qty": 0
+    },
+    {
+      "err": null,
+      "held_qty": 150,
+      "inst_class": "STAR",
+      "qty": 150
+    },
+    {
+      "err": {
+        "code": "INVALID_QTY",
+        "detail": "partial sell must satisfy lot and minimum unit rules",
+        "field": "qty"
+      },
+      "held_qty": 250,
+      "inst_class": "STAR",
+      "qty": 150
+    }
+  ]
+}

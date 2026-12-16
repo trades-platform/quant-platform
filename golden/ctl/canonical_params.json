@@ -1,0 +1,40 @@
+{
+  "cases": [
+    {
+      "action": "pause",
+      "canonical": "{\"action\":\"pause\",\"params\":{\"cancel_open\":false,\"reason\":\"manual pause\"},\"scope_key\":\"GLOBAL\"}",
+      "digest": "cc4615b77485a37c9675a1daadbb6fac79b4ba121e08de9513d5dd9e4e28a904",
+      "scope_key": "GLOBAL"
+    },
+    {
+      "action": "freeze",
+      "canonical": "{\"action\":\"freeze\",\"params\":{\"account_id\":\"acct_1\",\"evidence\":null,\"reason\":\"OPERATOR\",\"symbol\":null},\"scope_key\":\"ACCOUNT:acct_1\"}",
+      "digest": "8a338db33dbd21be222007cc8d67ac9bb79f3984423bb067381fca4439df1eaf",
+      "scope_key": "ACCOUNT:acct_1"
+    },
+    {
+      "action": "shutdown",
+      "canonical": "{\"action\":\"shutdown\",\"params\":{\"reason\":\"eod\"},\"scope_key\":\"GLOBAL\"}",
+      "digest": "78ee730613f60ddb1516b79c687be8a840aa79b2ccbcaf9d5b35d8af5c1308b9",
+      "scope_key": "GLOBAL"
+    },
+    {
+      "action": "barrier_close",
+      "canonical": "{\"action\":\"barrier_close\",\"params\":{\"barrier_id\":1,\"barrier_state_ver\":1,\"evidence\":{\"captured_us\":1760000000000000,\"content_sha256\":\"05cf6beb278997805d95cb291f604f67054fe8afce51ee56fd2a48c2175712cb\",\"media_type\":\"application/json\",\"source_ref\":\"broker-export-20260401\"},\"reason\":\"verified with broker\"},\"scope_key\":\"ACCOUNT:acct_1\"}",
+      "digest": "544dbe7d63cab7d07fa4860f4eaee9e6385e33a4feb92467bc1bb3cc7bd34cee",
+      "scope_key": "ACCOUNT:acct_1"
+    },
+    {
+      "action": "strat_switch",
+      "canonical": "{\"action\":\"strat_switch\",\"params\":{\"expected_active_generation\":1,\"expected_book_ver\":null,\"strategy_id\":\"alpha_1\",\"target_generation\":2},\"scope_key\":\"STRATEGY:alpha_1\"}",
+      "digest": "73de20f4567a9cce58f69c668ea5baa1fadac260ea5f05b1a9f9cbe1a1ee67f6",
+      "scope_key": "STRATEGY:alpha_1"
+    },
+    {
+      "action": "strat_deploy",
+      "canonical": "{\"action\":\"strat_deploy\",\"params\":{\"book_config\":{\"book\":\"main\",\"capital_e4\":10000000000,\"enabled_biz\":[\"BUY\",\"SELL\"],\"exec_allowed\":{\"default\":{\"algo\":\"DirectLimit\",\"max_catch_up_cap_bp\":null,\"max_chase_times_cap\":null,\"max_duration_ms\":null,\"max_num_slices\":null,\"max_offset_ticks\":10,\"max_quote_age_ms_cap\":3000,\"max_slice_qty_cap\":null,\"max_slippage_bp_cap\":null,\"min_duration_ms\":null,\"min_offset_ticks\":-10,\"min_reprice_interval_ms\":null}},\"exec_default\":{\"max_quote_age_ms\":3000,\"name\":\"default\",\"params\":{\"algo\":\"DirectLimit\",\"max_slice_qty\":null,\"offset_ticks\":0,\"price_anchor\":\"OWN_BEST\"},\"params_canonical\":null,\"price_guard_mode\":\"CLAMP\",\"profile_id\":null,\"urgency\":\"NORMAL\"},\"max_cancels_per_min\":60,\"max_daily_buy_e4\":5000000000,\"max_gross_e4\":10000000000,\"max_name_e4\":2000000000,\"max_open_orders\":100,\"max_orders_per_min\":60,\"max_signal_age_ms\":5000,\"max_ttl_ms\":300000,\"routes\":[{\"account_id\":\"acct_1\",\"allocation_e4\":10000000000,\"share_e8\":100000000}],\"universe\":{\"allow\":[],\"deny\":[],\"kinds\":[\"MAIN\",\"STAR\",\"GEM\",\"ETF\",\"CB\"],\"markets\":[\"SH\",\"SZ\"]}},\"expected_latest_generation\":null,\"note\":\"\",\"params_canonical\":\"{\\\"lookback\\\":20}\",\"spec\":{\"book_cfg_hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"entry_point\":\"alpha_1\",\"env_id\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"params_hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"wheel_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"strategy_id\":\"alpha_1\"},\"scope_key\":\"STRATEGY:alpha_1\"}",
+      "digest": "5b6c85f644108502eb3402ad90c44633eeb36741cf403bfdb20edf148fc966da",
+      "scope_key": "STRATEGY:alpha_1"
+    }
+  ]
+}

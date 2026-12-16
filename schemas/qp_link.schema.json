@@ -1,0 +1,1289 @@
+{
+  "$defs": {
+    "AbortReason": {
+      "enum": [
+        "DISCONNECTED",
+        "FENCED",
+        "L2_RESTART",
+        "PAUSED"
+      ],
+      "title": "AbortReason"
+    },
+    "BlockedReason": {
+      "enum": [
+        "ACCOUNT_GATE_CLOSED",
+        "INTERLOCK",
+        "LIMIT_UP_DOWN",
+        "QUOTA",
+        "QUOTE_STALE",
+        "REF_UNAVAILABLE",
+        "SUSPENDED",
+        "T1_UNSELLABLE",
+        "UNSUPPORTED"
+      ],
+      "title": "BlockedReason"
+    },
+    "BookAccountView": {
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "open_orders": {
+          "items": {
+            "$ref": "#/$defs/OpenOrderLine"
+          },
+          "type": "array"
+        },
+        "positions": {
+          "items": {
+            "$ref": "#/$defs/PositionLine"
+          },
+          "type": "array"
+        },
+        "reserved": {
+          "$ref": "#/$defs/ReservedLine"
+        }
+      },
+      "required": [
+        "account_id",
+        "positions",
+        "open_orders",
+        "reserved"
+      ],
+      "title": "BookAccountView",
+      "type": "object"
+    },
+    "BookTotals": {
+      "properties": {
+        "positions": {
+          "items": {
+            "$ref": "#/$defs/PositionLine"
+          },
+          "type": "array"
+        },
+        "reserved_cash_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "positions",
+        "reserved_cash_e4"
+      ],
+      "title": "BookTotals",
+      "type": "object"
+    },
+    "BookView": {
+      "properties": {
+        "book_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "per_account": {
+          "items": {
+            "$ref": "#/$defs/BookAccountView"
+          },
+          "type": "array"
+        },
+        "totals": {
+          "$ref": "#/$defs/BookTotals"
+        }
+      },
+      "required": [
+        "book_ver",
+        "per_account",
+        "totals"
+      ],
+      "title": "BookView",
+      "type": "object"
+    },
+    "Bye": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/LinkCode"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "Bye",
+      "type": "object"
+    },
+    "Control": {
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/ControlOp"
+        },
+        "reason": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "reason"
+      ],
+      "title": "Control",
+      "type": "object"
+    },
+    "ControlOp": {
+      "enum": [
+        "pause",
+        "resume",
+        "terminate"
+      ],
+      "title": "ControlOp"
+    },
+    "DirectLimitParams": {
+      "properties": {
+        "algo": {
+          "enum": [
+            "DirectLimit"
+          ]
+        },
+        "max_slice_qty": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "offset_ticks": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "price_anchor": {
+          "default": "OWN_BEST",
+          "enum": [
+            "COUNTER_BEST",
+            "LIMIT",
+            "OWN_BEST"
+          ]
+        }
+      },
+      "required": [
+        "algo"
+      ],
+      "title": "DirectLimitParams",
+      "type": "object"
+    },
+    "Envelope": {
+      "description": "Wire envelope shared by qp-link/1 and qp-ctl/1 (exact field order: v, t, id, ts_us, p).",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "p": {},
+        "t": {
+          "type": "string"
+        },
+        "ts_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "v": {
+          "enum": [
+            1
+          ]
+        }
+      },
+      "required": [
+        "v",
+        "t",
+        "ts_us",
+        "p"
+      ],
+      "title": "Envelope",
+      "type": "object"
+    },
+    "ExecProfile": {
+      "properties": {
+        "max_quote_age_ms": {
+          "default": 3000,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectLimitParams"
+            },
+            {
+              "$ref": "#/$defs/TwapFixedParams"
+            },
+            {
+              "$ref": "#/$defs/LimitWithChaseParams"
+            }
+          ],
+          "discriminator": {
+            "mapping": {
+              "DirectLimit": "#/$defs/DirectLimitParams",
+              "LimitWithChase": "#/$defs/LimitWithChaseParams",
+              "TwapFixed": "#/$defs/TwapFixedParams"
+            },
+            "propertyName": "algo"
+          }
+        },
+        "params_canonical": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "price_guard_mode": {
+          "default": "CLAMP",
+          "enum": [
+            "CLAMP",
+            "WAIT"
+          ]
+        },
+        "profile_id": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "urgency": {
+          "default": "NORMAL",
+          "enum": [
+            "HIGH",
+            "LOW",
+            "NORMAL"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "params"
+      ],
+      "title": "ExecProfile",
+      "type": "object"
+    },
+    "FeedChanged": {
+      "properties": {
+        "addr": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "instance": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "addr",
+        "instance"
+      ],
+      "title": "FeedChanged",
+      "type": "object"
+    },
+    "FeedEndpoint": {
+      "properties": {
+        "addr": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "instance": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "addr",
+        "instance"
+      ],
+      "title": "FeedEndpoint",
+      "type": "object"
+    },
+    "Hello": {
+      "properties": {
+        "book": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "codecs": {
+          "default": [
+            "msgpack"
+          ],
+          "items": {
+            "enum": [
+              "msgpack"
+            ]
+          },
+          "type": "array"
+        },
+        "generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "host_ver": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "run_id": {
+          "pattern": "^[1-9][0-9]{0,17}:[1-9][0-9]{0,17}$",
+          "type": "string"
+        },
+        "spec_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "book",
+        "run_id",
+        "generation",
+        "spec_hash",
+        "host_ver"
+      ],
+      "title": "Hello",
+      "type": "object"
+    },
+    "HostHeartbeat": {
+      "properties": {
+        "data_lag_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "loop_lag_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/HostState"
+        }
+      },
+      "required": [
+        "state",
+        "loop_lag_ms",
+        "data_lag_ms"
+      ],
+      "title": "HostHeartbeat",
+      "type": "object"
+    },
+    "HostState": {
+      "enum": [
+        "DEGRADED",
+        "READY",
+        "WARMING"
+      ],
+      "title": "HostState"
+    },
+    "Init": {
+      "properties": {
+        "book": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "entry_point": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "feed": {
+          "$ref": "#/$defs/FeedEndpoint"
+        },
+        "generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "params_canonical": {
+          "type": "string"
+        },
+        "params_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "run_id": {
+          "pattern": "^[1-9][0-9]{0,17}:[1-9][0-9]{0,17}$",
+          "type": "string"
+        },
+        "spec_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "book",
+        "generation",
+        "run_id",
+        "entry_point",
+        "params_canonical",
+        "params_hash",
+        "spec_hash",
+        "feed"
+      ],
+      "title": "Init",
+      "type": "object"
+    },
+    "L2State": {
+      "enum": [
+        "PAUSED",
+        "READY",
+        "RECOVERING"
+      ],
+      "title": "L2State"
+    },
+    "LegProgress": {
+      "properties": {
+        "desired": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "held": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "in_flight": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "symbol": {
+          "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "symbol",
+        "desired",
+        "held",
+        "in_flight"
+      ],
+      "title": "LegProgress",
+      "type": "object"
+    },
+    "LimitWithChaseParams": {
+      "properties": {
+        "algo": {
+          "enum": [
+            "LimitWithChase"
+          ]
+        },
+        "chase_step_ticks": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "init_offset_ticks": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "max_chase_times": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_slippage_bp": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reprice_interval_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": 3000,
+          "type": "integer"
+        },
+        "trigger_ticks": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "algo",
+        "reprice_interval_ms",
+        "trigger_ticks",
+        "chase_step_ticks",
+        "max_chase_times",
+        "max_slippage_bp"
+      ],
+      "title": "LimitWithChaseParams",
+      "type": "object"
+    },
+    "LinkCode": {
+      "enum": [
+        "E_BACKPRESSURE",
+        "E_BAD_FRAME",
+        "E_CONFLICT",
+        "E_FENCED",
+        "E_FRAME_TOO_LARGE",
+        "E_HB_TIMEOUT",
+        "E_INVALID_TARGET",
+        "E_LEASE_HELD",
+        "E_NORMAL",
+        "E_NOT_LEASE_HOLDER",
+        "E_NOT_READY",
+        "E_PAUSED",
+        "E_PROTOCOL",
+        "E_RATE",
+        "E_SHUTDOWN",
+        "E_STALE_SIGNAL",
+        "E_STALE_TARGET",
+        "E_TTL_EXPIRED",
+        "E_TTL_INVALID",
+        "E_UNKNOWN_BOOK",
+        "E_UNREGISTERED",
+        "E_UNSUPPORTED"
+      ],
+      "title": "LinkCode"
+    },
+    "LinkLimits": {
+      "properties": {
+        "max_frame_bytes": {
+          "default": 4194304,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_legs": {
+          "default": 2000,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_targets_per_min": {
+          "default": 60,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "title": "LinkLimits",
+      "type": "object"
+    },
+    "OpenOrderLine": {
+      "properties": {
+        "cid": {
+          "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+          "type": "string"
+        },
+        "filled_qty": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "price_e4": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "qty": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "side": {
+          "$ref": "#/$defs/Side"
+        },
+        "symbol": {
+          "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cid",
+        "symbol",
+        "side",
+        "qty",
+        "filled_qty"
+      ],
+      "title": "OpenOrderLine",
+      "type": "object"
+    },
+    "PositionLine": {
+      "properties": {
+        "qty": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "symbol": {
+          "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "symbol",
+        "qty"
+      ],
+      "title": "PositionLine",
+      "type": "object"
+    },
+    "Reject": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/LinkCode"
+        },
+        "feature": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "field": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ref_id": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "Reject",
+      "type": "object"
+    },
+    "ReservedLine": {
+      "properties": {
+        "cash_e4": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sell": {
+          "items": {
+            "$ref": "#/$defs/PositionLine"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "cash_e4",
+        "sell"
+      ],
+      "title": "ReservedLine",
+      "type": "object"
+    },
+    "ServerHeartbeat": {
+      "properties": {
+        "active_generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "l2_state": {
+          "$ref": "#/$defs/L2State"
+        },
+        "server_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "server_us",
+        "l2_state",
+        "active_generation"
+      ],
+      "title": "ServerHeartbeat",
+      "type": "object"
+    },
+    "Side": {
+      "enum": [
+        "BUY",
+        "NONE",
+        "SELL"
+      ],
+      "title": "Side"
+    },
+    "StrategyTarget": {
+      "properties": {
+        "allow_flatten": {
+          "default": false,
+          "type": "boolean"
+        },
+        "asof_us": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "book": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "exec": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExecProfile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "legs": {
+          "items": {
+            "$ref": "#/$defs/TargetLeg"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "enum": [
+            "DELTA",
+            "FULL"
+          ]
+        },
+        "not_after_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "strategy_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+          "type": "string"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+                "type": "string"
+              },
+              "propertyNames": {
+                "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "target_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ttl_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "strategy_id",
+        "book",
+        "generation",
+        "target_id",
+        "mode",
+        "legs",
+        "asof_us",
+        "ttl_ms"
+      ],
+      "title": "StrategyTarget",
+      "type": "object"
+    },
+    "TargetAck": {
+      "properties": {
+        "abs_deadline_us": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "book_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "feature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "payload_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ACCEPTED",
+            "REJECTED"
+          ]
+        },
+        "target_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "target_id",
+        "status",
+        "payload_sha256",
+        "book_ver"
+      ],
+      "title": "TargetAck",
+      "type": "object"
+    },
+    "TargetLeg": {
+      "properties": {
+        "limit_px_e4": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "notional_e4": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "qty": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "symbol": {
+          "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+          "type": "string"
+        },
+        "weight_e8": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "symbol"
+      ],
+      "title": "TargetLeg",
+      "type": "object"
+    },
+    "TargetState": {
+      "enum": [
+        "ABORTED",
+        "ACCEPTED",
+        "DONE",
+        "EXPIRED",
+        "REJECTED",
+        "SUPERSEDED",
+        "WITHDRAWN",
+        "WORKING"
+      ],
+      "title": "TargetState"
+    },
+    "TargetStatus": {
+      "properties": {
+        "abort_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AbortReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "blocked": {
+          "items": {
+            "$ref": "#/$defs/BlockedReason"
+          },
+          "type": "array"
+        },
+        "legs": {
+          "items": {
+            "$ref": "#/$defs/LegProgress"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/TargetState"
+        },
+        "state_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "target_id",
+        "state",
+        "state_ver",
+        "blocked",
+        "legs"
+      ],
+      "title": "TargetStatus",
+      "type": "object"
+    },
+    "TwapFixedParams": {
+      "properties": {
+        "algo": {
+          "enum": [
+            "TwapFixed"
+          ]
+        },
+        "cancel_unfilled_prev": {
+          "default": true,
+          "type": "boolean"
+        },
+        "catch_up_cap_bp": {
+          "default": 15000,
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "duration_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "num_slices": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset_ticks": {
+          "default": 0,
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "price_anchor": {
+          "default": "OWN_BEST",
+          "enum": [
+            "COUNTER_BEST",
+            "LIMIT",
+            "OWN_BEST"
+          ]
+        }
+      },
+      "required": [
+        "algo",
+        "duration_ms",
+        "num_slices"
+      ],
+      "title": "TwapFixedParams",
+      "type": "object"
+    },
+    "Welcome": {
+      "properties": {
+        "active_generation": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "book": {
+          "$ref": "#/$defs/WelcomeBook"
+        },
+        "conn_gen": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "hb_interval_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "hb_timeout_ms": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "l2_state": {
+          "$ref": "#/$defs/L2State"
+        },
+        "limits": {
+          "$ref": "#/$defs/LinkLimits"
+        },
+        "session_id": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "conn_gen",
+        "active_generation",
+        "book",
+        "hb_interval_ms",
+        "hb_timeout_ms",
+        "limits",
+        "l2_state"
+      ],
+      "title": "Welcome",
+      "type": "object"
+    },
+    "WelcomeBook": {
+      "properties": {
+        "book": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "book_ver": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_target_id": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "book",
+        "last_target_id",
+        "book_ver"
+      ],
+      "title": "WelcomeBook",
+      "type": "object"
+    },
+    "Withdraw": {
+      "properties": {
+        "book": {
+          "pattern": "^[a-z0-9_]{1,16}$",
+          "type": "string"
+        },
+        "reason": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "book",
+        "reason"
+      ],
+      "title": "Withdraw",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "contracts_version": "0.1.0.dev0",
+  "title": "qp-link/1",
+  "types": {
+    "BookView": {
+      "$ref": "#/$defs/BookView"
+    },
+    "Bye": {
+      "$ref": "#/$defs/Bye"
+    },
+    "Control": {
+      "$ref": "#/$defs/Control"
+    },
+    "Envelope": {
+      "$ref": "#/$defs/Envelope"
+    },
+    "FeedChanged": {
+      "$ref": "#/$defs/FeedChanged"
+    },
+    "Hello": {
+      "$ref": "#/$defs/Hello"
+    },
+    "HostHeartbeat": {
+      "$ref": "#/$defs/HostHeartbeat"
+    },
+    "Init": {
+      "$ref": "#/$defs/Init"
+    },
+    "Reject": {
+      "$ref": "#/$defs/Reject"
+    },
+    "ServerHeartbeat": {
+      "$ref": "#/$defs/ServerHeartbeat"
+    },
+    "StrategyTarget": {
+      "$ref": "#/$defs/StrategyTarget"
+    },
+    "TargetAck": {
+      "$ref": "#/$defs/TargetAck"
+    },
+    "TargetStatus": {
+      "$ref": "#/$defs/TargetStatus"
+    },
+    "Welcome": {
+      "$ref": "#/$defs/Welcome"
+    },
+    "Withdraw": {
+      "$ref": "#/$defs/Withdraw"
+    }
+  }
+}

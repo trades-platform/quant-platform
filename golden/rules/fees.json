@@ -1,0 +1,69 @@
+{
+  "cases": [
+    {
+      "est_e4": 50100,
+      "n_orders": 1,
+      "px_e4": 100000,
+      "qty": 100,
+      "side": "BUY",
+      "upper_bound_e4": 50100
+    },
+    {
+      "est_e4": 51000,
+      "n_orders": 1,
+      "px_e4": 100000,
+      "qty": 1000,
+      "side": "BUY",
+      "upper_bound_e4": 51000
+    },
+    {
+      "est_e4": 51000,
+      "n_orders": 5,
+      "px_e4": 100000,
+      "qty": 1000,
+      "side": "BUY",
+      "upper_bound_e4": 251400
+    },
+    {
+      "est_e4": 260000,
+      "n_orders": 3,
+      "px_e4": 500000,
+      "qty": 2000,
+      "side": "BUY",
+      "upper_bound_e4": 360400
+    },
+    {
+      "est_e4": 55100,
+      "n_orders": 1,
+      "px_e4": 100000,
+      "qty": 100,
+      "side": "SELL",
+      "upper_bound_e4": 55100
+    },
+    {
+      "est_e4": 101000,
+      "n_orders": 1,
+      "px_e4": 100000,
+      "qty": 1000,
+      "side": "SELL",
+      "upper_bound_e4": 101000
+    },
+    {
+      "est_e4": 101000,
+      "n_orders": 5,
+      "px_e4": 100000,
+      "qty": 1000,
+      "side": "SELL",
+      "upper_bound_e4": 301800
+    },
+    {
+      "est_e4": 760000,
+      "n_orders": 3,
+      "px_e4": 500000,
+      "qty": 2000,
+      "side": "SELL",
+      "upper_bound_e4": 860600
+    }
+  ],
+  "schedule_id": "cn_a_std"
+}

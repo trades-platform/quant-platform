@@ -1,0 +1,193 @@
+{
+  "cases": [
+    {
+      "decision": {
+        "outcome": "COMMIT_STOPPING",
+        "reason": "drained"
+      },
+      "input": {
+        "callback_attempt": 1,
+        "callback_boot_seq": 2,
+        "current_attempt": 1,
+        "current_boot_seq": 2,
+        "lifecycle_state": "DRAINING",
+        "mailbox_empty": true,
+        "open_anomalies_cnt": 0,
+        "open_orders_cnt": 0,
+        "pending_cancels_cnt": 0,
+        "session_unchanged": true,
+        "unknown_orders_cnt": 0,
+        "unsettled_fills_cnt": 0
+      },
+      "name": "drained_ok"
+    },
+    {
+      "decision": {
+        "outcome": "IGNORE_STALE_ROUND",
+        "reason": "stale_boot_or_attempt"
+      },
+      "input": {
+        "callback_attempt": 1,
+        "callback_boot_seq": 1,
+        "current_attempt": 1,
+        "current_boot_seq": 2,
+        "lifecycle_state": "DRAINING",
+        "mailbox_empty": true,
+        "open_anomalies_cnt": 0,
+        "open_orders_cnt": 0,
+        "pending_cancels_cnt": 0,
+        "session_unchanged": true,
+        "unknown_orders_cnt": 0,
+        "unsettled_fills_cnt": 0
+      },
+      "name": "stale_boot"
+    },
+    {
+      "decision": {
+        "outcome": "IGNORE_STALE_ROUND",
+        "reason": "stale_boot_or_attempt"
+      },
+      "input": {
+        "callback_attempt": 1,
+        "callback_boot_seq": 2,
+        "current_attempt": 2,
+        "current_boot_seq": 2,
+        "lifecycle_state": "DRAINING",
+        "mailbox_empty": true,
+        "open_anomalies_cnt": 0,
+        "open_orders_cnt": 0,
+        "pending_cancels_cnt": 0,
+        "session_unchanged": true,
+        "unknown_orders_cnt": 0,
+        "unsettled_fills_cnt": 0
+      },
+      "name": "stale_attempt"
+    },
+    {
+      "decision": {
+        "outcome": "IGNORE_STALE_ROUND",
+        "reason": "not_draining"
+      },
+      "input": {
+        "callback_attempt": 1,
+        "callback_boot_seq": 2,
+        "current_attempt": 1,
+        "current_boot_seq": 2,
+        "lifecycle_state": "RUNNING",
+        "mailbox_empty": true,
+        "open_anomalies_cnt": 0,
+        "open_orders_cnt": 0,
+        "pending_cancels_cnt": 0,
+        "session_unchanged": true,
+        "unknown_orders_cnt": 0,
+        "unsettled_fills_cnt": 0
+      },
+      "name": "not_draining"
+    },
+    {
+      "decision": {
+        "outcome": "KEEP_DRAINING",
+        "reason": "session_or_mailbox_dirty"
+      },
+      "input": {
+        "callback_attempt": 1,
+        "callback_boot_seq": 2,
+        "current_attempt": 1,
+        "current_boot_seq": 2,
+        "lifecycle_state": "DRAINING",
+        "mailbox_empty": true,
+        "open_anomalies_cnt": 0,
+        "open_orders_cnt": 0,
+        "pending_cancels_cnt": 0,
+        "session_unchanged": false,
+        "unknown_orders_cnt": 0,
+        "unsettled_fills_cnt": 0
+      },
+      "name": "session_changed"
+    },
+    {
+      "decision": {
+        "outcome": "KEEP_DRAINING",
+        "reason": "session_or_mailbox_dirty"
+      },
+      "input": {
+        "callback_attempt": 1,
+        "callback_boot_seq": 2,
+        "current_attempt": 1,
+        "current_boot_seq": 2,
+        "lifecycle_state": "DRAINING",
+        "mailbox_empty": false,
+        "open_anomalies_cnt": 0,
+        "open_orders_cnt": 0,
+        "pending_cancels_cnt": 0,
+        "session_unchanged": true,
+        "unknown_orders_cnt": 0,
+        "unsettled_fills_cnt": 0
+      },
+      "name": "mailbox_non_empty"
+    },
+    {
+      "decision": {
+        "outcome": "KEEP_DRAINING",
+        "reason": "accounts_not_converged"
+      },
+      "input": {
+        "callback_attempt": 1,
+        "callback_boot_seq": 2,
+        "current_attempt": 1,
+        "current_boot_seq": 2,
+        "lifecycle_state": "DRAINING",
+        "mailbox_empty": true,
+        "open_anomalies_cnt": 0,
+        "open_orders_cnt": 1,
+        "pending_cancels_cnt": 0,
+        "session_unchanged": true,
+        "unknown_orders_cnt": 0,
+        "unsettled_fills_cnt": 0
+      },
+      "name": "open_orders_left"
+    },
+    {
+      "decision": {
+        "outcome": "KEEP_DRAINING",
+        "reason": "accounts_not_converged"
+      },
+      "input": {
+        "callback_attempt": 1,
+        "callback_boot_seq": 2,
+        "current_attempt": 1,
+        "current_boot_seq": 2,
+        "lifecycle_state": "DRAINING",
+        "mailbox_empty": true,
+        "open_anomalies_cnt": 0,
+        "open_orders_cnt": 0,
+        "pending_cancels_cnt": 0,
+        "session_unchanged": true,
+        "unknown_orders_cnt": 1,
+        "unsettled_fills_cnt": 0
+      },
+      "name": "unknown_orders_left"
+    },
+    {
+      "decision": {
+        "outcome": "KEEP_DRAINING",
+        "reason": "accounts_not_converged"
+      },
+      "input": {
+        "callback_attempt": 1,
+        "callback_boot_seq": 2,
+        "current_attempt": 1,
+        "current_boot_seq": 2,
+        "lifecycle_state": "DRAINING",
+        "mailbox_empty": true,
+        "open_anomalies_cnt": 1,
+        "open_orders_cnt": 0,
+        "pending_cancels_cnt": 0,
+        "session_unchanged": true,
+        "unknown_orders_cnt": 0,
+        "unsettled_fills_cnt": 0
+      },
+      "name": "anomalies_left"
+    }
+  ]
+}

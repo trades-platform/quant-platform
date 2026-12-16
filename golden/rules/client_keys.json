@@ -1,0 +1,54 @@
+{
+  "cases": [
+    {
+      "actor_no": 1,
+      "cancel_key": "c:20260401:1:000001",
+      "cid": "20260401:1:000001",
+      "parsed_cancel": [
+        "cancel",
+        "20260401",
+        1,
+        1
+      ],
+      "parsed_cid": [
+        "cid",
+        "20260401",
+        1,
+        1
+      ],
+      "seq": 1,
+      "trading_day": "20260401"
+    },
+    {
+      "actor_no": 9999,
+      "cancel_key": "c:20260401:9999:1234567",
+      "cid": "20260401:9999:1234567",
+      "parsed_cancel": [
+        "cancel",
+        "20260401",
+        9999,
+        1234567
+      ],
+      "parsed_cid": [
+        "cid",
+        "20260401",
+        9999,
+        1234567
+      ],
+      "seq": 1234567,
+      "trading_day": "20260401"
+    },
+    {
+      "actor_no": 0,
+      "error": "actor_no must be in [1, 9999], got 0",
+      "seq": 1,
+      "trading_day": "20260401"
+    },
+    {
+      "actor_no": 1,
+      "error": "seq must be in [1, 1000000000000000000], got 0",
+      "seq": 0,
+      "trading_day": "20260401"
+    }
+  ]
+}

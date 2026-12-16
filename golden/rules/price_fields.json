@@ -1,0 +1,1171 @@
+{
+  "cases": [
+    {
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "ok": [
+        100000,
+        null
+      ],
+      "price_type": "LIMIT",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LIMIT forbids protect_price_e4",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "price_type": "LIMIT",
+      "protect_price_e4": 100000
+    },
+    {
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "ok": [
+        100000,
+        null
+      ],
+      "price_type": "LIMIT",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LIMIT forbids protect_price_e4",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "LIMIT",
+      "protect_price_e4": 100000
+    },
+    {
+      "exchange": "SH",
+      "inst_class": "CB",
+      "ok": [
+        100000,
+        null
+      ],
+      "price_type": "LIMIT",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LIMIT forbids protect_price_e4",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "LIMIT",
+      "protect_price_e4": 100000
+    },
+    {
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "ok": [
+        100000,
+        null
+      ],
+      "price_type": "LIMIT",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LIMIT forbids protect_price_e4",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "price_type": "LIMIT",
+      "protect_price_e4": 100000
+    },
+    {
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "ok": [
+        100000,
+        null
+      ],
+      "price_type": "LIMIT",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LIMIT forbids protect_price_e4",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "LIMIT",
+      "protect_price_e4": 100000
+    },
+    {
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "ok": [
+        100000,
+        null
+      ],
+      "price_type": "LIMIT",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LIMIT forbids protect_price_e4",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "LIMIT",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LATEST disabled",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "price_type": "LATEST",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LATEST disabled",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "price_type": "LATEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LATEST disabled",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "LATEST",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LATEST disabled",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "LATEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "LATEST",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "LATEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LATEST disabled",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "price_type": "LATEST",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LATEST disabled",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "price_type": "LATEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LATEST disabled",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "LATEST",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LATEST disabled",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "LATEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "LATEST",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "LATEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "ok": [
+        null,
+        null
+      ],
+      "price_type": "SH_BEST5_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "ok": [
+        null,
+        100000
+      ],
+      "price_type": "SH_BEST5_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "protect_price_e4 required",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "SH_BEST5_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "ok": [
+        null,
+        100000
+      ],
+      "price_type": "SH_BEST5_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "SH_BEST5_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "SH_BEST5_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "price_type": "SH_BEST5_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "price_type": "SH_BEST5_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "SH_BEST5_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "SH_BEST5_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "SH_BEST5_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "SH_BEST5_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "ok": [
+        null,
+        null
+      ],
+      "price_type": "SH_BEST5_TO_LIMIT",
+      "protect_price_e4": null
+    },
+    {
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "ok": [
+        null,
+        100000
+      ],
+      "price_type": "SH_BEST5_TO_LIMIT",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "protect_price_e4 required",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "SH_BEST5_TO_LIMIT",
+      "protect_price_e4": null
+    },
+    {
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "ok": [
+        null,
+        100000
+      ],
+      "price_type": "SH_BEST5_TO_LIMIT",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "SH_BEST5_TO_LIMIT",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "SH_BEST5_TO_LIMIT",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "price_type": "SH_BEST5_TO_LIMIT",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "price_type": "SH_BEST5_TO_LIMIT",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "SH_BEST5_TO_LIMIT",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "SH_BEST5_TO_LIMIT",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "SH_BEST5_TO_LIMIT",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "SH_BEST5_TO_LIMIT",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH best price_type disabled",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "price_type": "COUNTER_BEST",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH best price_type disabled",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "price_type": "COUNTER_BEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH best price_type disabled",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "COUNTER_BEST",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH best price_type disabled",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "COUNTER_BEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "COUNTER_BEST",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "COUNTER_BEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "ok": [
+        null,
+        null
+      ],
+      "price_type": "COUNTER_BEST",
+      "protect_price_e4": null
+    },
+    {
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "ok": [
+        null,
+        100000
+      ],
+      "price_type": "COUNTER_BEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "protect_price_e4 required",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "COUNTER_BEST",
+      "protect_price_e4": null
+    },
+    {
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "ok": [
+        null,
+        100000
+      ],
+      "price_type": "COUNTER_BEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "COUNTER_BEST",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "COUNTER_BEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH best price_type disabled",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "price_type": "OWN_BEST",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH best price_type disabled",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "price_type": "OWN_BEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH best price_type disabled",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "OWN_BEST",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SH best price_type disabled",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "OWN_BEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "OWN_BEST",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "OWN_BEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "ok": [
+        null,
+        null
+      ],
+      "price_type": "OWN_BEST",
+      "protect_price_e4": null
+    },
+    {
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "ok": [
+        null,
+        100000
+      ],
+      "price_type": "OWN_BEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "protect_price_e4 required",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "OWN_BEST",
+      "protect_price_e4": null
+    },
+    {
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "ok": [
+        null,
+        100000
+      ],
+      "price_type": "OWN_BEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "OWN_BEST",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "OWN_BEST",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SZ-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "price_type": "SZ_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SZ-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "price_type": "SZ_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SZ-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "SZ_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SZ-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "SZ_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "SZ_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "SZ_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "ok": [
+        null,
+        null
+      ],
+      "price_type": "SZ_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "protect_price_e4 unsupported",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "price_type": "SZ_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "protect_price_e4 required",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "SZ_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "protect_price_e4 unsupported",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "SZ_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "SZ_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "SZ_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SZ-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "price_type": "SZ_BEST5_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SZ-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "price_type": "SZ_BEST5_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SZ-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "SZ_BEST5_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SZ-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "SZ_BEST5_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "SZ_BEST5_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "SZ_BEST5_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "ok": [
+        null,
+        null
+      ],
+      "price_type": "SZ_BEST5_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "protect_price_e4 unsupported",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "price_type": "SZ_BEST5_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "protect_price_e4 required",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "SZ_BEST5_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "protect_price_e4 unsupported",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "SZ_BEST5_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "SZ_BEST5_IOC",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "SZ_BEST5_IOC",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SZ-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "price_type": "SZ_FOK",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SZ-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "MAIN",
+      "price_type": "SZ_FOK",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SZ-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "SZ_FOK",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "SZ-only price_type",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "STAR",
+      "price_type": "SZ_FOK",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "SZ_FOK",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SH",
+      "inst_class": "CB",
+      "price_type": "SZ_FOK",
+      "protect_price_e4": 100000
+    },
+    {
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "ok": [
+        null,
+        null
+      ],
+      "price_type": "SZ_FOK",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "protect_price_e4 unsupported",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SZ",
+      "inst_class": "MAIN",
+      "price_type": "SZ_FOK",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "protect_price_e4 required",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "SZ_FOK",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "protect_price_e4 unsupported",
+        "field": "protect_price_e4"
+      },
+      "exchange": "SZ",
+      "inst_class": "STAR",
+      "price_type": "SZ_FOK",
+      "protect_price_e4": 100000
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "SZ_FOK",
+      "protect_price_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "CB supports LIMIT only",
+        "field": "price_type"
+      },
+      "exchange": "SZ",
+      "inst_class": "CB",
+      "price_type": "SZ_FOK",
+      "protect_price_e4": 100000
+    }
+  ]
+}

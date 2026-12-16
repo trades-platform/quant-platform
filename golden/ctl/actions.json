@@ -1,0 +1,356 @@
+{
+  "actions": [
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "account_gates",
+      "params_type": "AccountOptParams",
+      "result_type": "AccountGatesResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "activity",
+      "params_type": "ActivityParams",
+      "result_type": "ActivityPage",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "audit_tail",
+      "params_type": "AuditTailParams",
+      "result_type": "AuditTailPage",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "cas",
+      "kind": "write",
+      "long_op": false,
+      "name": "barrier_close",
+      "params_type": "BarrierCloseParams",
+      "result_type": "BarrierCloseResult",
+      "web_allowed": false
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "barriers",
+      "params_type": "EmptyParams",
+      "result_type": "BarriersView",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "baselines",
+      "params_type": "EmptyParams",
+      "result_type": "BaselinesView",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "book_ledger",
+      "params_type": "AccountReqParams",
+      "result_type": "BookLedgerView",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "config_blob",
+      "params_type": "ConfigBlobParams",
+      "result_type": "ConfigBlobView",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "cas",
+      "kind": "write",
+      "long_op": false,
+      "name": "data_restart",
+      "params_type": "DataRestartParams",
+      "result_type": "OkResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "data_subscribers",
+      "params_type": "DataSubscribersParams",
+      "result_type": "DataSubscribersPage",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "env_refs",
+      "params_type": "EnvRefsParams",
+      "result_type": "EnvRefsView",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "state",
+      "kind": "write",
+      "long_op": false,
+      "name": "freeze",
+      "params_type": "FreezeParams",
+      "result_type": "FreezeAck",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "ledger_detail",
+      "params_type": "StrategyOptParams",
+      "result_type": "LedgerDetailView",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "open_intents",
+      "params_type": "AccountReqParams",
+      "result_type": "OpenIntentsResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "operation",
+      "params_type": "OperationQueryParams",
+      "result_type": "LongOperationView",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "operations",
+      "params_type": "OperationsParams",
+      "result_type": "LongOperationsView",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "state",
+      "kind": "write",
+      "long_op": false,
+      "name": "pause",
+      "params_type": "PauseParams",
+      "result_type": "PauseResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "ping",
+      "params_type": "EmptyParams",
+      "result_type": "PingResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "platform_config",
+      "params_type": "EmptyParams",
+      "result_type": "PlatformConfigView",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "cas",
+      "kind": "write",
+      "long_op": false,
+      "name": "resume",
+      "params_type": "ResumeParams",
+      "result_type": "PauseResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "risk_and_queues",
+      "params_type": "EmptyParams",
+      "result_type": "RiskQueuesView",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "runtime_info",
+      "params_type": "EmptyParams",
+      "result_type": "RuntimeInfoView",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "state",
+      "kind": "write",
+      "long_op": true,
+      "name": "shutdown",
+      "params_type": "ShutdownParams",
+      "result_type": "AcceptedOpResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "cas",
+      "kind": "write",
+      "long_op": false,
+      "name": "shutdown_abort",
+      "params_type": "ShutdownAbortParams",
+      "result_type": "OkResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "cas",
+      "kind": "write",
+      "long_op": false,
+      "name": "shutdown_verify",
+      "params_type": "ShutdownVerifyParams",
+      "result_type": "OkResult",
+      "web_allowed": false
+    },
+    {
+      "idempotency": "register",
+      "kind": "write",
+      "long_op": false,
+      "name": "strat_deploy",
+      "params_type": "StratDeployParams",
+      "result_type": "StratDeployResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "cas",
+      "kind": "write",
+      "long_op": true,
+      "name": "strat_restart",
+      "params_type": "StratStopParams",
+      "result_type": "AcceptedOpResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "cas",
+      "kind": "write",
+      "long_op": true,
+      "name": "strat_start",
+      "params_type": "StratStartParams",
+      "result_type": "AcceptedOpResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "cas",
+      "kind": "write",
+      "long_op": true,
+      "name": "strat_stop",
+      "params_type": "StratStopParams",
+      "result_type": "AcceptedOpResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "cas",
+      "kind": "write",
+      "long_op": true,
+      "name": "strat_switch",
+      "params_type": "StratSwitchParams",
+      "result_type": "AcceptedOpResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "strat_validate",
+      "params_type": "StratValidateParams",
+      "result_type": "StratValidateResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "strategy_catalog",
+      "params_type": "StrategyOptParams",
+      "result_type": "StrategyCatalogView",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "strategy_generations",
+      "params_type": "StrategyGenerationsParams",
+      "result_type": "StrategyGenerationsPage",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "strategy_sessions",
+      "params_type": "EmptyParams",
+      "result_type": "StrategySessionsView",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "read",
+      "long_op": false,
+      "name": "target_detail",
+      "params_type": "TargetDetailParams",
+      "result_type": "TargetDetailView",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "cas",
+      "kind": "write",
+      "long_op": false,
+      "name": "unfreeze",
+      "params_type": "BarrierCloseParams",
+      "result_type": "BarrierCloseResult",
+      "web_allowed": false
+    },
+    {
+      "idempotency": "none",
+      "kind": "watch",
+      "long_op": false,
+      "name": "unwatch",
+      "params_type": "UnwatchParams",
+      "result_type": "OkResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "none",
+      "kind": "watch",
+      "long_op": false,
+      "name": "watch",
+      "params_type": "WatchParams",
+      "result_type": "WatchResult",
+      "web_allowed": true
+    },
+    {
+      "idempotency": "cas",
+      "kind": "write",
+      "long_op": false,
+      "name": "withdraw",
+      "params_type": "WithdrawParams",
+      "result_type": "OkResult",
+      "web_allowed": true
+    }
+  ],
+  "count": 39
+}

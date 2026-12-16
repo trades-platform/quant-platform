@@ -1,0 +1,204 @@
+{
+  "cases": [
+    {
+      "account_type": "STOCK",
+      "biz": "BUY",
+      "group": "OPEN_LONG_CASH",
+      "risk_class": "OPEN_LONG",
+      "side": "BUY"
+    },
+    {
+      "account_type": "STOCK",
+      "biz": "SELL",
+      "group": "CLOSE_LONG",
+      "risk_class": "REDUCE",
+      "side": "SELL"
+    },
+    {
+      "account_type": "STOCK",
+      "err": {
+        "code": "UNSUPPORTED",
+        "detail": "OPEN_LONG_MARGIN unsupported on STOCK",
+        "field": "group"
+      },
+      "group": "OPEN_LONG_MARGIN"
+    },
+    {
+      "account_type": "STOCK",
+      "err": {
+        "code": "UNSUPPORTED",
+        "detail": "CLOSE_LONG_REPAY unsupported on STOCK",
+        "field": "group"
+      },
+      "group": "CLOSE_LONG_REPAY"
+    },
+    {
+      "account_type": "STOCK",
+      "err": {
+        "code": "UNSUPPORTED",
+        "detail": "OPEN_SHORT unsupported on STOCK",
+        "field": "group"
+      },
+      "group": "OPEN_SHORT"
+    },
+    {
+      "account_type": "STOCK",
+      "err": {
+        "code": "UNSUPPORTED",
+        "detail": "CLOSE_SHORT unsupported on STOCK",
+        "field": "group"
+      },
+      "group": "CLOSE_SHORT"
+    },
+    {
+      "account_type": "STOCK",
+      "err": {
+        "code": "UNSUPPORTED",
+        "detail": "RETURN_STOCK unsupported on STOCK",
+        "field": "group"
+      },
+      "group": "RETURN_STOCK"
+    },
+    {
+      "account_type": "STOCK",
+      "err": {
+        "code": "UNSUPPORTED",
+        "detail": "REPAY_CASH unsupported on STOCK",
+        "field": "group"
+      },
+      "group": "REPAY_CASH"
+    },
+    {
+      "account_type": "CREDIT",
+      "biz": "COLLATERAL_BUY",
+      "group": "OPEN_LONG_CASH",
+      "risk_class": "OPEN_LONG",
+      "side": "BUY"
+    },
+    {
+      "account_type": "CREDIT",
+      "biz": "COLLATERAL_SELL",
+      "group": "CLOSE_LONG",
+      "risk_class": "REDUCE",
+      "side": "SELL"
+    },
+    {
+      "account_type": "CREDIT",
+      "biz": "MARGIN_BUY",
+      "group": "OPEN_LONG_MARGIN",
+      "risk_class": "OPEN_LONG",
+      "side": "BUY"
+    },
+    {
+      "account_type": "CREDIT",
+      "biz": "SELL_TO_REPAY",
+      "group": "CLOSE_LONG_REPAY",
+      "risk_class": "REDUCE",
+      "side": "SELL"
+    },
+    {
+      "account_type": "CREDIT",
+      "biz": "SHORT_SELL",
+      "group": "OPEN_SHORT",
+      "risk_class": "OPEN_SHORT",
+      "side": "SELL"
+    },
+    {
+      "account_type": "CREDIT",
+      "biz": "BUY_TO_RETURN",
+      "group": "CLOSE_SHORT",
+      "risk_class": "REDUCE",
+      "side": "BUY"
+    },
+    {
+      "account_type": "CREDIT",
+      "biz": "RETURN_STOCK",
+      "group": "RETURN_STOCK",
+      "risk_class": "NON_TRADE",
+      "side": "NONE"
+    },
+    {
+      "account_type": "CREDIT",
+      "biz": "DIRECT_REPAY",
+      "group": "REPAY_CASH",
+      "risk_class": "NON_TRADE",
+      "side": "NONE"
+    }
+  ],
+  "groups": {
+    "CLOSE_LONG": {
+      "credit": "COLLATERAL_SELL",
+      "stock": "SELL"
+    },
+    "CLOSE_LONG_REPAY": {
+      "credit": "SELL_TO_REPAY",
+      "stock": null
+    },
+    "CLOSE_SHORT": {
+      "credit": "BUY_TO_RETURN",
+      "stock": null
+    },
+    "OPEN_LONG_CASH": {
+      "credit": "COLLATERAL_BUY",
+      "stock": "BUY"
+    },
+    "OPEN_LONG_MARGIN": {
+      "credit": "MARGIN_BUY",
+      "stock": null
+    },
+    "OPEN_SHORT": {
+      "credit": "SHORT_SELL",
+      "stock": null
+    },
+    "REPAY_CASH": {
+      "credit": "DIRECT_REPAY",
+      "stock": null
+    },
+    "RETURN_STOCK": {
+      "credit": "RETURN_STOCK",
+      "stock": null
+    }
+  },
+  "meta": {
+    "BUY": {
+      "risk_class": "OPEN_LONG",
+      "side": "BUY"
+    },
+    "BUY_TO_RETURN": {
+      "risk_class": "REDUCE",
+      "side": "BUY"
+    },
+    "COLLATERAL_BUY": {
+      "risk_class": "OPEN_LONG",
+      "side": "BUY"
+    },
+    "COLLATERAL_SELL": {
+      "risk_class": "REDUCE",
+      "side": "SELL"
+    },
+    "DIRECT_REPAY": {
+      "risk_class": "NON_TRADE",
+      "side": "NONE"
+    },
+    "MARGIN_BUY": {
+      "risk_class": "OPEN_LONG",
+      "side": "BUY"
+    },
+    "RETURN_STOCK": {
+      "risk_class": "NON_TRADE",
+      "side": "NONE"
+    },
+    "SELL": {
+      "risk_class": "REDUCE",
+      "side": "SELL"
+    },
+    "SELL_TO_REPAY": {
+      "risk_class": "REDUCE",
+      "side": "SELL"
+    },
+    "SHORT_SELL": {
+      "risk_class": "OPEN_SHORT",
+      "side": "SELL"
+    }
+  }
+}

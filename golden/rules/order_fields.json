@@ -1,0 +1,37 @@
+{
+  "cases": [
+    {
+      "err": null,
+      "name": "valid_limit",
+      "repay_unit_e4": null
+    },
+    {
+      "err": null,
+      "name": "valid_direct_repay",
+      "repay_unit_e4": 100
+    },
+    {
+      "err": {
+        "code": "INVALID_AMOUNT",
+        "detail": "invalid DIRECT_REPAY amount_e4",
+        "field": "amount_e4"
+      },
+      "name": "bad_direct_repay_unit",
+      "repay_unit_e4": 100
+    },
+    {
+      "err": null,
+      "name": "valid_return_stock",
+      "repay_unit_e4": null
+    },
+    {
+      "err": {
+        "code": "INVALID_PRICE",
+        "detail": "LIMIT requires price_e4 > 0 and no protect",
+        "field": "price_e4"
+      },
+      "name": "bad_limit_missing_px",
+      "repay_unit_e4": null
+    }
+  ]
+}

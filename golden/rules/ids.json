@@ -1,0 +1,194 @@
+{
+  "cases": [
+    {
+      "kind": "strategy_id",
+      "valid": true,
+      "value": "alpha_1"
+    },
+    {
+      "kind": "strategy_id",
+      "valid": true,
+      "value": "a"
+    },
+    {
+      "kind": "strategy_id",
+      "valid": false,
+      "value": "bad space"
+    },
+    {
+      "kind": "strategy_id",
+      "valid": false,
+      "value": "alpha_1\n"
+    },
+    {
+      "kind": "strategy_id",
+      "valid": false,
+      "value": ""
+    },
+    {
+      "kind": "broker_id",
+      "valid": false,
+      "value": "qmt-prod_01"
+    },
+    {
+      "kind": "broker_id",
+      "valid": false,
+      "value": "bad/id"
+    },
+    {
+      "kind": "account_id",
+      "valid": true,
+      "value": "acct_1001"
+    },
+    {
+      "kind": "account_id",
+      "valid": false,
+      "value": "acct:1001"
+    },
+    {
+      "kind": "client_key",
+      "valid": true,
+      "value": "20260401:1:000001"
+    },
+    {
+      "kind": "client_key",
+      "valid": true,
+      "value": "c:20260401:1:000001"
+    },
+    {
+      "kind": "client_key",
+      "valid": false,
+      "value": ""
+    },
+    {
+      "kind": "symbol",
+      "valid": true,
+      "value": "600519.SH"
+    },
+    {
+      "kind": "symbol",
+      "valid": true,
+      "value": "000001.SZ"
+    },
+    {
+      "kind": "symbol",
+      "valid": false,
+      "value": "430047.BJ"
+    },
+    {
+      "kind": "symbol",
+      "valid": false,
+      "value": "600519.sh"
+    },
+    {
+      "kind": "symbol",
+      "valid": false,
+      "value": "600519.SH\n"
+    },
+    {
+      "kind": "trading_day",
+      "valid": true,
+      "value": "20260401"
+    },
+    {
+      "kind": "trading_day",
+      "valid": false,
+      "value": "2026040"
+    },
+    {
+      "kind": "repay_symbol",
+      "valid": true,
+      "value": ""
+    },
+    {
+      "kind": "repay_symbol",
+      "valid": true,
+      "value": "600519.SH"
+    },
+    {
+      "kind": "repay_symbol",
+      "valid": true,
+      "value": "CASH_REPAY"
+    },
+    {
+      "kind": "repay_symbol",
+      "valid": false,
+      "value": "bad/sym"
+    },
+    {
+      "kind": "source_id",
+      "valid": false,
+      "value": "tickflow-cn"
+    },
+    {
+      "kind": "source_id",
+      "valid": false,
+      "value": "bad source"
+    },
+    {
+      "kind": "short_str",
+      "valid": true,
+      "value": "ok label"
+    },
+    {
+      "kind": "short_str",
+      "valid": false,
+      "value": "bad\u0000char"
+    },
+    {
+      "kind": "sha256_hex",
+      "valid": true,
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "kind": "sha256_hex",
+      "valid": false,
+      "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "kind": "hex16",
+      "valid": true,
+      "value": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "kind": "hex16",
+      "valid": false,
+      "value": "0123456789abcde"
+    },
+    {
+      "kind": "run_id",
+      "valid": true,
+      "value": "1:1"
+    },
+    {
+      "kind": "run_id",
+      "valid": false,
+      "value": "0:1"
+    },
+    {
+      "kind": "run_id",
+      "valid": false,
+      "value": "run-001"
+    },
+    {
+      "kind": "session_gen",
+      "valid": true,
+      "value": "2:3"
+    },
+    {
+      "kind": "session_gen",
+      "valid": false,
+      "value": "gen_001"
+    },
+    {
+      "kind": "request_key",
+      "valid": true,
+      "value": "req-2026-0001"
+    },
+    {
+      "kind": "request_key",
+      "valid": false,
+      "value": "bad key"
+    }
+  ]
+}
