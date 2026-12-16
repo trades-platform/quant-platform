@@ -1,0 +1,356 @@
+# 02 · 领域契约（`qp_contracts`）、`qp-link/1` 与 `qp-ctl/1`
+
+> 本文是**数据类型、规则表、端口签名、统一策略接口与双线协议（`qp-link/1`、`qp-ctl/1`）**的唯一口径。执行与账本见 03，持久化与恢复见 04，数据/对账/仿真见 05，Web 与部署见 06。
+> 所有契约结构均继承 `QpStruct(msgspec.Struct, frozen=True, kw_only=True, omit_defaults=True, forbid_unknown_fields=False)`（子类必须显式重复 `kw_only=True`；`qp-ctl/1` 写参数额外设 `forbid_unknown_fields=True`）。序列字段一律使用 `tuple[T, ...]`（不用 `list`）；线上消息禁用 `set`/`frozenset`；禁止 `float`；禁止多 `str` 子类型直接 Union；`None` 永远表示“缺失”，**绝不等同于 0**。
+
+## 1. 模块布局与包内分层
+
+```text
+packages/qp-contracts/src/qp_contracts/
+  __init__.py          # 仅 docstring + __version__
+  ids.py               # 受约束标识、ClientKey 格式化/解析、ASCII 正则
+  money.py             # 定点数运算（与 Gateway domain/money.py 逐位对拍）
+  enums.py             # 平台自有 StrEnum 与 Literal 类型
+  canonical.py         # 规范 JSON（order="sorted"）、payload_sha256、profile_id、spec_hash
+  rules.py             # 纯函数规则表（RULE_VER="rules/1"）：品种、申报单位、价格矩阵、BizGroup、费用上界、参考事实
+  algo.py              # ExecAlgo 插件协议（AlgoAction / SliceEvent / AlgoContext / ExecAlgo）
+  strategy_api.py      # 统一策略接口契约（Strategy / StrategyContext / Rng / BoundedKV / ReadOnlyFiles）
+  lifecycle.py         # 无票据停机排空谓词、轮次隔离与冷启动计划纯函数
+  model/               # __init__.py 仅 docstring；全部领域 DTO 与视图在此定义（ports 只做再导出）
+    base.py            # QpStruct, validate()
+    common.py          # ExecDomain, SessionToken, StreamCoord, Observed
+    target.py          # AlgoParams, ExecProfile, TargetLeg, StrategyTarget, TargetAck, BookView, BookConfig, GenerationSpec
+    order.py           # OrderIntent, OrderRequest, CancelRequest, Placed/NotSent/Unknown/CancelAck
+    facts.py           # OrderKey*, TradeKey, OrderFact...BrokerFact
+    caps.py            # BrokerCaps, DataCaps, Visibility
+    account.py         # AssetView, PositionView, DebtView, AccountView, PageReq, *Page, OrderLookup
+    market.py          # Quote, Bar, SourceSegment, BarBatch, TickBatch, InstrumentMeta, DataStatusEvent, TradingCalendar...
+    ctl_views.py       # qp-ctl/1 单套全量视图 DTO、ObsStatus、LongOperationView 等
+  ports/               # __init__.py 严格零字节（b""），禁止聚合再导出
+    broker.py          # BrokerPort, BrokerEventSink
+    monitor.py         # MonitorEventPort, MonitorSink
+    control.py         # ExecControlPort（仅 freeze）
+    ledger.py          # LedgerReadPort, CtlReadPort
+    data_source.py     # MarketDataSource, Subscription
+    datafeed.py        # DataFeed, Clock
+  wire/                # link 与 ctl 共享的严格线格式（中立模块，满足 R8）
+    errors.py          # WireCode, WireError
+    prescan.py         # msgpack 严格预扫描（嵌套≤32、拒重复键/float/bin/ext/控制字符/uint64 溢出）
+    frame.py           # 4B 大端长度头 + Envelope + FrameDecoder（读头即拒超限，默认 4 MiB）
+  link/                # qp-link/1（L3 ↔ L2，继承 stdio + 内存回环）
+    errors.py, messages.py, connection.py, lease.py, stream.py, loopback.py
+  ctl/                 # qp-ctl/1（本机回环 TCP 无鉴权控制与观测协议）
+    errors.py, scope.py, canonical.py, actions.py, messages.py, client.py, server.py
+```
+
+**包内依赖方向（G2 AST 强测）**：
+- `ids, money, enums` → `model.base` → `model.*` → `rules, canonical, algo, lifecycle` → `ports.*`, `strategy_api`；
+- `wire` 不依赖任何业务模块；`link` 与 `ctl` 共用 `wire`；
+- **`ctl`、`model.*`、`wire` 严禁导入 `ports.*` 与 `link`**（保证 R8 成立，`qp-web` 仅接触 `ctl`/`wire`/`model`/`ids`/`enums`/`money`）。
+
+## 2. 标识、定点数与费用上界
+
+### 2.1 标识（显式 ASCII 正则，禁 `\d`/`\w`/`\s`；控制字符由 `wire.prescan` 与 `ids.is_valid` 拒绝）
+
+| 类型 | 约束 | 说明 |
+|---|---|---|
+| `StrategyId` | `^[A-Za-z][A-Za-z0-9_.-]{0,63}$` | 策略实例 ID（与 `entry_point` 分开，同一入口点可建多实例） |
+| `BookId` | `^[a-z0-9_]{1,16}$` | 子组合（M1 每策略 1 个固定 book，默认 `main`） |
+| `ProfileName` | `^[a-z0-9_]{1,32}$` | `ExecProfile` 名称 |
+| `BrokerId` | `^[a-z0-9_]{1,16}$` | 券商实例 ID（如 `qmt_htsc`、`sim`） |
+| `AccountId` | `^[a-z0-9_]{1,32}$` | 平台逻辑账户，与物理账户 1:1 |
+| `ClientKey` | `^[A-Za-z0-9_.:-]{1,64}$` | `cid = "{day}:{actor_no}:{seq:06d}"`、`cancel_key = "c:" + cid`（`actor_no >= 1` 终身不回收、`seq >= 1` 跨日单调） |
+| `Symbol` | `^[0-9]{6}\.(?:SH\|SZ)$` | A 股规范代码（暂不支持 `.BJ`） |
+| `RepaySymbol` | `^[0-9A-Za-z._]{0,16}$` | `DIRECT_REPAY` 专用代码（可空；不与 `Symbol` 做 str Union，由 `rules.check_order_request` 二次校验） |
+| `TradingDay` | `^[0-9]{8}$` | 交易日历日期 |
+| `SourceId` | `^[a-z0-9_]{1,32}$` | 数据源标识（如 `qmt_qpd`、`tickflow`） |
+| `Generation` / `TargetId` | `int64`、`≥ 1` | 策略代次 / 目标序号（无代次 0） |
+| `Sha256Hex` | `^[0-9a-f]{64}$` | 规范化小写 hex 摘要 |
+| `RunId` / `SessionGen` | `"<boot_seq>:<n>"` | 进程实例 ID / 券商会话坐标（`boot_seq >= 1`, `n >= 1`） |
+
+**键规则**：book 归因键（目标、子账本、预占、book 配额）统一用 `(strategy_id, book)`；活动单索引为 `(account_id, strategy_id, book, symbol)`；账户级资源（现金、可卖量、互锁、账户撤单桶）以 `account_id` 为键。
+
+### 2.2 定点数与 `FeeSchedule`
+
+| 后缀 | 刻度 | 用途 |
+|---|---|---|
+| `_e4` | 1 元 = `10_000` | 价格、金额、费用、资产、负债；`CENT_E4 = 100`；`MAX_VALID_LIMIT_PRICE_E4 = 1_000_000 * E4` |
+| `_e8` | 1.0 = `100_000_000` | 无量纲高精度：权重、`SPLIT` 份额（合计 `10⁸`）、复权因子、细粒度费率（`FeeComponent.rate_e8`，如万 0.85 = `8_500`） |
+| `_bp` | 1 bp = `10⁻⁴` | 滑点、补发上限、维持担保比例（`maintenance_ratio_bp`） |
+| `qty` / `_us` / `_ms` | 整数股/张、微秒、毫秒 | 数量与时间；比较前显式统一单位 |
+
+- **唯一十进制入口**：`money.to_e4(value: str | Decimal) -> int`（拒绝 `float`/`int`/`bool`，有效小数位 > 4 报 `PRECISION`，按 `ROUND_HALF_UP` 量化超 int64 报 `RANGE`，与 Gateway `domain/money.py` 逐位一致）。
+- **核心算术**：`notional_e4 = px * qty`；`avg_price_e4` 远离 0 半舍入；买滑点 `(p*(10000+bp)+9999)//10000`、卖滑点 `(p*(10000-bp))//10000`；权重换算 `weight_to_shares = trunc(w * cap / (E8 * ref_px))`（向 0 截断到 1 股，不提前取整申报单位）。
+- **费用预占上界（`FeeSchedule`）**：
+  - `FeeComponent{name, side, rate_e8, min_e4}`；
+  - `fee_upper_bound_e4(side, px_e4, qty, n_orders)`：各分项按 `max(min_c * n_orders, ceil_to_cent_e4(rate_e8 * px_e4 * qty, E8) + (n_orders - 1) * CENT_E4)` 汇总（含 `(n_orders - 1)` 分的拆单舍入余量，由 Hypothesis 属性测试证明对任意拆单方式恒为上界），**唯一用于预占**；
+  - `fee_est_e4`（`ROUND_HALF_UP`）仅用于展示与盘中估算，严禁用于预占；
+  - 账本分列 `fee_est_e4`、`commission_obs_e4`（`None` 记 `commission_obs_missing_cnt`，严格区分缺失与 0）、`fee_settled_e4`、`fee_adj_e4`；
+  - **两档费用止损（M1 生效，持久化）**：**A 档**任一片实收超 `fee_upper_bound_e4` → 写 `FEE_OVERFLOW` 并冻结该物理账户全部新开仓（`OPEN_*`），须修正配置并确认解除；**B 档**扣费后 book 超 `budget_cap_e4` 或可用现金 < 0 → 如实全额记账并暂停该 `(strategy, book)` 新开仓（减仓与撤单照常允许），须追加预算或人工核销解除。
+
+## 3. 枚举、业务分组与规则表（`rules.py`）
+
+### 3.1 平台枚举（`StrEnum`，值 = 大写名称）
+
+- `AccountType`: `STOCK`, `CREDIT`
+- `Side`: `BUY`, `SELL`, `NONE`
+- `OrderBiz`: `BUY`, `SELL`, `COLLATERAL_BUY`, `COLLATERAL_SELL`, `MARGIN_BUY`, `SHORT_SELL`, `SELL_TO_REPAY`, `BUY_TO_RETURN`, `RETURN_STOCK`, `DIRECT_REPAY`（与 Gateway 显式双向映射，未映射 fail-closed）
+- `RiskClass`: `OPEN_LONG`, `OPEN_SHORT`, `REDUCE`, `NON_TRADE`
+- `PriceType`: `LIMIT`（M1 唯一）；M2+ 扩展 `LATEST`, `SH_BEST5_IOC`, `SH_BEST5_TO_LIMIT`, `COUNTER_BEST`, `OWN_BEST`, `SZ_IOC`, `SZ_BEST5_IOC`, `SZ_FOK`
+- `InstrumentClass`: `MAIN`, `STAR`, `GEM`, `ETF`, `CB`
+- `OrderState`: `SUBMITTING`, `SUBMITTED`, `ACCEPTED`, `PARTIALLY_FILLED`, `CANCEL_PENDING`, `UNKNOWN`, `FILLED`, `CANCELLED`, `REJECTED`, `EXPIRED`（终态为后 4 个；**无 `rank`，禁按 rank 合并**）
+- `StateSource`: `GATEWAY`, `BROKER`
+- `CancelState`: `NONE`, `DEFERRED`, `SENT`, `ACCEPTED`, `FAILED`, `DONE`
+- `Readiness`: `OFFLINE`, `RECONCILING`, `READY`, `DEGRADED`
+- `TargetState`: `ACCEPTED`, `WORKING`, `REJECTED`, `DONE`, `EXPIRED`, `SUPERSEDED`, `WITHDRAWN`, `ABORTED`
+- `DispatchState`: `PREPARED`, `DISPATCHING`, `UNKNOWN`, `ACKED`, `TERMINAL`, `ABORTED_BEFORE_SEND`
+- `BlockedReason`: `ACCOUNT_GATE_CLOSED`, `T1_UNSELLABLE`, `LIMIT_UP_DOWN`, `QUOTE_STALE`, `REF_UNAVAILABLE`, `SUSPENDED`, `UNSUPPORTED`, `QUOTA`, `INTERLOCK`
+- `PauseKind`: `MANUAL`, `SHUTDOWN`, `EMERGENCY`；`L2LifecycleState`: `RUNNING`, `DRAINING`, `STOPPING`, `STOPPED_CLEAN`；`L2State`: `RECOVERING`, `READY`, `PAUSED`；`HostState`: `WARMING`, `READY`, `DEGRADED`
+
+### 3.2 `BizGroup` 与 M1 启用矩阵
+
+| `BizGroup` | STOCK | CREDIT（显式担保品，禁别名） | Side | `RiskClass` | M1 |
+|---|---|---|---|---|:-:|
+| `OPEN_LONG_CASH` | `BUY` | `COLLATERAL_BUY` | BUY | `OPEN_LONG` | ✔ |
+| `CLOSE_LONG` | `SELL` | `COLLATERAL_SELL` | SELL | `REDUCE` | ✔ |
+| `OPEN_LONG_MARGIN` / `CLOSE_LONG_REPAY` / `OPEN_SHORT` / `CLOSE_SHORT` / `RETURN_STOCK` / `REPAY_CASH` | ✘ | 对应两融/非交易业务 | 见 03 §4 | `OPEN_*`/`REDUCE`/`NON_TRADE` | ✘（M2） |
+
+### 3.3 申报单位、价格与参考事实规则
+
+- **申报单位**：`MAIN`/`GEM`/`ETF` 买 100 股步长 100；`STAR` 买 ≥200 股步长 1；`CB` 买 10 张步长 10。卖单数量 > 0，零股仅限一次性清空全部持仓。
+- **限价与涨跌停**：`0 < down_e4 < up_e4 < MAX_VALID_LIMIT_PRICE_E4` 才有效；`tick_e4` 缺失或 ≤0、涨跌停缺失或无效、或 `suspended`/`lot` 缺失 → 阻塞 `REF_UNAVAILABLE`（**绝不回退默认 tick**）；`suspended == True` → `SUSPENDED`。限价单必须对齐 `tick_e4` 且落在 `[down_e4, up_e4]`，不得带 `protect_price_e4`。
+- **目标 → `OrderBiz` 固定顺序**：① 目标校验 → ② Router 基于实际持仓 `H` 分流（不迁仓、不提前取整，详见 03 §2）→ ③ Actor 内合并未落账成交与去重活动余量算净差量 → ④ 先过零（M1 拒负目标）→ ⑤ 再按申报单位取整 → ⑥ 选 `BizGroup` → ⑦ `rules.resolve_biz` + `BrokerCaps`（不降级）→ ⑧ 母单与 `ExecAlgo` → ⑨ 逐片定价、预占、跨账户互锁、`cid` 分配。
+
+## 4. 逻辑目标、`ExecProfile`、`BookConfig` 与代次规格
+
+### 4.1 `AlgoParams`（`tag_field="algo"`）、`ExecProfile` 与 `StrategyTarget`
+
+```python
+AlgoName = Literal["DirectLimit", "TwapFixed", "LimitWithChase"]
+PriceAnchor = Literal["LIMIT", "OWN_BEST", "COUNTER_BEST"]  # 仅用于算限价，M1 委托一律 PriceType.LIMIT
+
+class DirectLimitParams(QpStruct, tag_field="algo", tag="DirectLimit", kw_only=True):
+    price_anchor: PriceAnchor = "OWN_BEST"
+    offset_ticks: int = 0
+    max_slice_qty: PosI64 | None = None
+
+class TwapFixedParams(QpStruct, tag_field="algo", tag="TwapFixed", kw_only=True):
+    duration_ms: PosI64
+    num_slices: PosI64
+    price_anchor: PriceAnchor = "OWN_BEST"
+    offset_ticks: int = 0
+    catch_up_cap_bp: PosI64 = 15000
+    cancel_unfilled_prev: bool = True
+
+class LimitWithChaseParams(QpStruct, tag_field="algo", tag="LimitWithChase", kw_only=True):
+    init_offset_ticks: int = 0
+    reprice_interval_ms: Annotated[int, Meta(ge=3000)]
+    trigger_ticks: PosI64
+    chase_step_ticks: PosI64
+    max_chase_times: PosI64
+    max_slippage_bp: NonNegI64
+
+AlgoParams = DirectLimitParams | TwapFixedParams | LimitWithChaseParams
+
+class ExecProfile(QpStruct, kw_only=True):
+    name: ProfileName
+    params: AlgoParams
+    urgency: Literal["LOW", "NORMAL", "HIGH"] = "NORMAL"
+    price_guard_mode: Literal["CLAMP", "WAIT"] = "CLAMP"
+    max_quote_age_ms: PosI64 = 3000
+    profile_id: ShortStr | None = None        # 只读：由 L2 首次受理补齐冻结，L3 不得填写
+    params_canonical: str | None = None       # 只读：由 L2 补齐缺省值后规范化
+```
+
+- `StrategyTarget`：`strategy_id`、`book`、`generation`、`target_id`、`mode: Literal["FULL","DELTA"]`（M1 仅 `FULL`）、`asof_us`、`ttl_ms`（≥ 1000）、`not_after_us: Int64 | None`、`legs: tuple[TargetLeg, ...]`（≤ `max_legs`）、`exec: ExecProfile | None`、`tags: dict[str, str] | None`（≤ 8 项、UTF-8 编码开销 ≤ 1024 B）。
+- 受理截止：`abs_deadline_us = min(recv_us + ttl_ms * 1000, not_after_us)`；到期优先边界统一为 **`now_us >= abs_deadline_us`**。
+- `payload_sha256` 对原始请求规范 JSON 计算；同一 `(strategy_id, book, generation, target_id)` 重发同哈希返回原 `TargetAck`（不延 TTL、不受默认配置变更影响），异哈希返回 `E_CONFLICT`。
+
+### 4.2 `BookConfig` 与 `GenerationSpec`（配置即代次）
+
+`BookConfig` 在 M1 作为策略代次内容随 `strat_deploy` 持久化（不再硬编码在静态 `qp.toml`）：
+- **身份与资本**：`book: BookId`（M1 激活后固定不可改）、`capital_e4: PosI64`；
+- **路由（M1 仅 `SPLIT`）**：`routes: tuple[RouteEntry{account_id, share_e8, allocation_e4}, ...]`（无重复账户，`∑ share_e8 == 10⁸`）；
+- **标的池与业务**：`universe{markets, kinds, allow, deny}`、`enabled_biz: tuple[OrderBiz, ...]`；
+- **下单策略**：`exec_default: ExecProfile`、`exec_allowed: dict[ProfileName, ProfileBounds]`；
+- **配额与时效**：`max_gross_e4`、`max_name_e4`、`max_daily_buy_e4`、`max_orders_per_min`、`max_open_orders`、`max_cancels_per_min`、`max_signal_age_ms`、`max_ttl_ms`。
+
+`GenerationSpec` = `{wheel_sha256: Sha256Hex, entry_point: ShortStr, env_id: Sha256Hex, params_hash: Sha256Hex, book_cfg_hash: Sha256Hex}`，其规范化哈希为 `spec_hash`。`entry_point` 只存在于代次记录中。
+
+## 5. 统一策略接口契约（`strategy_api.py`）
+
+> `packages/qp-strategies` 内部的模块划分、具体策略实现与信号因子结构**推迟设计**。本文仅冻结平台与策略之间的唯一边界；接口验证使用合成最小 wheel。
+
+1. **静态发布与入口点**：策略代码随本仓库发布打包为静态 wheel + `<wheel>.lock.txt`，在 `quant_platform.strategies` entry_point 组下声明入口点；目录扫描只读 wheel `METADATA` 与 `entry_points.txt`，不执行策略代码。
+2. **参数 Schema 单一真相**：入口点对象暴露 msgspec `Struct` 类型 `Params`，同时驱动 Web 表单 Schema（`describe.json`）与宿主启动校验（`ctx.params`）。
+3. **运行时契约**：入口点构造符合 `Strategy` 协议的对象，仅通过 `StrategyContext` 与外部交互：
+   - `ctx.params`（校验后的 `Params`）、`ctx.clock`（虚拟/实盘时钟）、`ctx.rng`（确定性种子 RNG，`ctx.rng.numpy()`）、`ctx.data`（只读 `DataFeed`）、`ctx.state`（有界键值快照 `BoundedKV`）、`ctx.files`（声明的只读数据目录）、`ctx.book_view()`（最新 `BookView`）、`ctx.submit(target) -> TargetAck`、`ctx.withdraw(reason)`、`ctx.logger`。
+
+## 6. 核心端口协议（`qp_contracts.ports.*`）
+
+`ports/__init__.py` 保持严格 0 字节；全部领域结构定义在 `model.*`，端口模块仅按职责显式导出。
+
+### 6.1 公共流与观测类型、`BrokerCaps`（零 `float`）
+
+- `ExecDomain{broker_id, gateway_id, identity}`；
+- `SessionToken{domain, session_gen, conn_instance, authenticated_only: bool = False}`；
+- `StreamCoord{domain, session_gen, account_id, epoch: str | None, segment: NonNegI64, seq: NonNegI64, pseq: NonNegI64 | None}`；
+- `Observed[T]{value: T | None, obs_us: Int64 | None, fetched_us: Int64, freshness: Literal["FRESH","CACHED","UNKNOWN"], complete: bool}`；
+- **`BrokerCaps`**：含 `biz`, `price_types`, `markets`, `instrument_classes`, `repay_amount_unit_e4`, `lookup_by_cid`, `stream_replay`, `snapshot_watermark`, `debts_observed_at`, `empty_list_watermark`, `session_bound_send: Literal["VERIFIED","UNVERIFIED"]`, `auth_metadata_before_replay: Literal["VERIFIED","UNVERIFIED"]`, `external_order_visibility`, **`orders_per_min: PosI64`**, **`cancels_per_min: PosI64`**（整数每分钟，取代浮点每秒，节流 85% 保持精确有理数）, `cancel_propagation_ms: NonNegI64`, `cancel_all_idempotent: bool = False`。
+
+### 6.2 `BrokerPort`、G-SDK-1/2 与 C1/C2/C3 撤单栅栏
+
+- **结果三分类**：`Placed{order, duplicate}` | `NotSent{source, phase, code, retryable}`（可证明未入队或 Gateway 落单前拒绝；撤单白名单含 `E_RISK_CANCEL_RATE`）| `Unknown{source, phase, code}`（其余一切；下单 `Unknown` 同事务立即关账户门、保留预占与互锁、默认不重发）。
+- **前置门 G-SDK-1**：认证会话元数据（`gateway_id`, `seq_epoch`, `observe_all`）先于该会话任意 replay 回调交付；否则 `epoch=None` 且所有 `SERVER_RESYNC` 一律 `MANUAL_HOLD`。
+- **前置门 G-SDK-2**：`place`/`cancel` 传入提交前读取的 `SessionToken`，适配器在首个挂起点前同步核对底层活跃连接实例 `conn_instance`，连接已结束或更换立即返回 `NotSent`，严禁跨重连排队。
+- **三个独立撤单栅栏（均不代撤外部单）**：
+
+| 栅栏 | 适用 | `current_session` | 额外条件 |
+|---|---|---|---|
+| **C1 紧急撤单** | P0（强停）、P1（减险、TTL 到期、L3 断线、旧目标被替换清理） | `require_live=False`（已认证即可，允许 `DEFERRED`） | 本账户、本身份、`cid` 已知、本地非终态；**不卡 `READY` 与新单门** |
+| **C2 常规撤单** | P2（算法换槽/切片过期）、P3（算法追价） | `require_live=True`（必须 `LIVE`） | 账户 `READY`；P2 不卡新单门，P3 另需新单门 `OPEN`；受 `(strategy, book)` 撤单限额 |
+| **C3 终态查回** | 仅 `CancelAck` 丢失补绑 `cancel_uid` | `require_live=False` | **仅限同域同 scope 下 `is_closed == 1` 且 `state_source == BROKER` 实证终态单**；未实证终态、活动单、`UNKNOWN` 严禁发 C3 |
+
+### 6.3 `MonitorEventPort`、`ExecControlPort`、`MarketDataSource` 与 `DataFeed`
+
+- `MonitorEventPort`（`ports.monitor`）：`visibility()`, `subscribe(sink, accounts, start)`, `scan_orders(...)`, `scan_trades(...)`, `account_view(...)`, `close()`——类型层面无 `place`/`cancel`。
+- `ExecControlPort`（`ports.control`）：**唯一方法 `freeze(scope: FreezeScope, reason: FreezeReason, evidence: Evidence) -> FreezeAck`**（`FreezeReason`: `EXTERNAL_DIFF | FORCED_LIQUIDATION | SELLABLE_ENCROACHED | UNEXPLAINED_DEBT | WATCHDOG | OPERATOR`）。
+- `MarketDataSource`（`ports.data_source`）：`caps() -> DataCaps`、`history(...)`、`subscribe_quotes(...)`、`dividend_factors(...)`，以及 `REFERENCE` 专属 `calendar(...)`、`instrument(...)`、`snapshot(...)`（携带外层 `age_ms`/`stale` 与 `ref_gen`）。
+- `DataFeed`（`ports.datafeed`）：策略进程消费 `bars(..., require_single_source=...)`、`history(...)`、`subscribe(...)`、`on_status(...)`；L2 侧交易参考改由 `qp_exec.ref.RefCache` 直接经 `qpx` 的 `MarketDataSource` 订阅（03 §5）。
+
+## 7. 共享 `qp_contracts.wire` 严格帧格式
+
+`qp-link/1` 与 `qp-ctl/1` 共用同一套无业务依赖的帧编解码（`qp_contracts.wire`）：
+- **帧格式**：`[4 字节无符号大端 body 长度][msgpack body]`；`max_frame_bytes` 指 body 长度，默认 **4 MiB（4,194,304 B）**；`FrameDecoder` 读到长度头后、分配 body 缓冲前即拒绝 `0` 或超限帧（`E_FRAME_TOO_LARGE`/`E_BAD_FRAME`）。
+- **信封**：`Envelope{v: Literal[1], t: str, id: PosI64 | None, ts_us: Int64, p: msgspec.Raw}`。
+- **严格 `prescan`**：嵌套深度 ≤ 32；拒绝重复 map 键、非字符串 map 键、msgpack `float`/`bin`/`ext`、超 int64 整数、非法 UTF-8、任何 ASCII 控制字符（`U+0000–U+001F`、`U+007F`）及尾随字节。
+
+## 8. L3 ↔ L2 线协议：`qp-link/1`
+
+### 8.1 传输与派生握手（`L2 init → 宿主校验 → hello → welcome`）
+
+```mermaid
+sequenceDiagram
+  participant L2 as qp-l2 (qp-link 服务端)
+  participant Boot as L3 qp_boot.py (-I -S)
+  participant Host as L3 qp_cli.host + Strategy
+
+  L2->>Boot: 派生子进程 (继承 Job + 继承二进制 stdio 管道)
+  Note over Boot: 挂载任何目录之前先复制私有协议流<br/>标准 stdin→空设备, stdout→日志, stderr→crash.log
+  Boot->>Host: 仅挂载 env:env_id 并核对 manifest.json 后进入宿主
+  L2->>Host: init (strategy_id, book, generation, run_id, entry_point, params_canonical, params_hash, spec_hash, feed)
+  Note over Host: 核对 sha256(params_canonical)==params_hash<br/>验证 entry_point 存在并通过 Params 严格解码
+  Host->>L2: hello (strategy_id, book, run_id, generation, spec_hash, host_ver, codecs)
+  Note over L2: 逐项比对派生登记 + 按 strategy_id 获取内存租约 conn_gen
+  L2->>Host: welcome (session_id, conn_gen, active_generation, book_ver, last_target_id, hb 参数, l2_state)
+  loop OPEN 运行期 (HI 队列优先 FIFO, LO 按键合并)
+    Host->>L2: target (id 严格递增, StrategyTarget) [HI]
+    L2->>Host: target_ack (ACCEPTED/REJECTED, payload_sha256, book_ver) [HI]
+    L2-->>Host: target_status / book_view [LO 合并]
+    Host-->>L2: hb (HostHeartbeat) [LO]
+    L2-->>Host: hb (ServerHeartbeat) [LO]
+    opt qp-data 重启换端口
+      L2->>Host: feed_changed (addr, instance) [HI 有序]
+    end
+  end
+```
+
+- **传输**：M1 实盘使用 L2 派生子进程时**继承的二进制 stdio 管道**（无管道名可误连，Windows 与 POSIX 同构）；离线回测与单元测试使用内存回环 `loopback.shuttle`。宿主在挂载环境前必须先复制私有协议流并隔离普通 stdin/stdout（01 §4.2）。
+- **握手顺序（L2 主动发起）**：
+  1. L2 发送 `init{strategy_id, book, generation, run_id, entry_point, params_canonical, params_hash, spec_hash, feed{addr, instance}}`；
+  2. 宿主校验 `sha256(params_canonical) == params_hash`、入口点存在于当前封存环境且通过 `Params` 解码，随后回复 `hello{strategy_id, book, run_id, generation, spec_hash, host_ver, codecs}`；
+  3. L2 逐项比对 `run_id`、`strategy_id`、`book`、`generation`、`spec_hash` 并获取按 `strategy_id` 索引的内存租约 `conn_gen = "<l2_boot_id>:<n>"`，随后发送 `welcome{session_id, conn_gen, active_generation, book{book, last_target_id, book_ver}, hb_interval_ms, hb_timeout_ms, limits, l2_state}`。
+  4. `init` 后限时无 `hello`、重复 `init`/`hello`、`welcome` 前收到业务帧 → 立即关闭会话并回收子进程。
+
+### 8.2 消息分级、心跳与 `feed_changed`
+
+| `t` | 方向 | 级别 | 说明 |
+|---|---|---|---|
+| `init` / `hello` / `welcome` / `reject` | 双向握手 | HI | 建链与拒绝 |
+| `target` / `withdraw` | H→S | HI | 必须带单调递增信封 `id`；`target` 载荷解码失败保持连接并回 `reject{E_INVALID_TARGET, ref_id}` |
+| `target_ack` / `control` / `feed_changed` / `bye` | S→H（`bye` 双向） | HI | `feed_changed{addr, instance}` 通知 L3 `qp-data` 重启后的新地址（重置累计量并向策略发 `GAP`）；`bye` 必为最后一帧 |
+| `hb`（双向各异载荷）/ `target_status` / `book_view` | 双向 | LO | 按键合并（`"hb"`、`("ts", target_id)`、`"book_view"`），只保留最新值 |
+
+- 出站队列先 HI（FIFO，满则 `E_BACKPRESSURE` 断连）后 LO；任何入站帧刷新 `last_rx_us`，超时 `hb_timeout_ms` 断连并触发 P1 清理该策略挂单；OPEN 态遇到未知 `t` 忽略（前向兼容）。M1 禁用 `link_outbox`。
+
+## 9. 本机控制与观测协议：`qp-ctl/1`
+
+### 9.1 传输、防错接与公共写语义
+
+```mermaid
+flowchart TB
+  subgraph CLI_WEB["本机客户端 (qp-web / qp CLI)"]
+    CR["Conn-R: 读与 watch 连接<br/>(2s ping 判活)"]
+    CW["Conn-W: 专用写连接<br/>(透传 ctx + request_key)"]
+  end
+
+  H["握手防错接: hello(env, execution_group, db_id, proto_minor)<br/>不符即 reject; 双连接 welcome 须同 boot_seq"]
+
+  subgraph READ["只读路径 (零阻塞 Actor)"]
+    SNAP["提交后不可变内存快照<br/>(runtime_info / gates / catalog)"]
+    RO["独立 WAL 只读连接线程<br/>(activity / audit_tail / generations)"]
+    WATCH["watch 失效键集合合并<br/>(有界队列, 慢消费者直接断连)"]
+  end
+
+  subgraph WRITE["写请求串行管线"]
+    W1{"1. 校验 ctx<br/>(env/group/db_id/boot_seq)"}
+    W2{"2. 生命周期闸门<br/>STOPPING 拒全写<br/>DRAINING 仅许 abort/freeze"}
+    W3{"3. 查 audit_log.request_key<br/>(比较服务端重算摘要 D)"}
+    W4{"4. 精确版本 CAS<br/>(或状态幂等判定)"}
+    W5["5. 单事务原子写入<br/>audit_log + 业务变更 (+ long_operations)<br/>COMMIT(FULL) 后返回结果或 ACCEPTED+op_id"]
+    E_CTX["返回 E_STALE_CONTEXT"]
+    E_STOP["返回 E_STOPPING"]
+    E_REPLAY["同键同 D: 返回首次 result_json<br/>同键异 D: 返回 E_CONFLICT"]
+    E_CAS["版本/前提不符: 返回 E_CONFLICT / E_BUSY"]
+  end
+
+  CR & CW --> H
+  H -->|"读 / watch"| SNAP & RO & WATCH
+  H -->|"写 req"| W1
+  W1 -->|"不符"| E_CTX
+  W1 -->|"通过"| W2
+  W2 -->|"拦截"| E_STOP
+  W2 -->|"放行"| W3
+  W3 -->|"命中历史键"| E_REPLAY
+  W3 -->|"新请求"| W4
+  W4 -->|"失配"| E_CAS
+  W4 -->|"通过"| W5
+```
+
+- **传输**：仅监听 **`127.0.0.1:<端口>`** 回环 TCP（stdlib asyncio），共用 `qp_contracts.wire` 严格帧。**内部无鉴权，统一提供单套全量视图**；未知 `t` 关闭连接，写动作 `params` 设置 `forbid_unknown_fields=True`。
+- **握手防错接**：`hello{client, proto_minor, expected_env, expected_execution_group, expected_db_id?}` → `welcome{env, execution_group, db_id, boot_seq, l2_boot_id, proto_minor, lifecycle_state, limits, server_us}`；环境、执行组、`db_id` 或主次协议不兼容即 `reject`（防止仿真与实盘误连）。
+- **公共写语义（全写动作统一）**：
+  1. **实例上下文 `ctx{env, execution_group, db_id, boot_seq}`**：由发起方（浏览器或 CLI）传入当时所见值，L2 逐项比对，不符返 `E_STALE_CONTEXT`；
+  2. **持久请求键 `request_key`**：每次人为确认生成一次；服务端计算规范摘要 `D`（覆盖动作、规范化 `scope_key`、目标标识、期望版本、参数与证据摘要）。先按 `audit_log.request_key` 查重（同键同 `D` 返回首次业务结果，同键异 `D` 返回 `E_CONFLICT`），再做精确版本 CAS；不跨 `boot_seq` 重放；
+  3. **生命周期闸门**：`DRAINING` 仅允许针对当前 `(boot_seq, shutdown_attempt)` 的 `shutdown_abort` 与 `freeze`；`STOPPING` 及之后拒绝**全部**写动作；
+  4. **长动作**：`strat_start` / `strat_stop` / `strat_restart` / `strat_switch` / `shutdown` 同步受理返回 `ACCEPTED + operation_id`，受理与终结各记一条 `audit_log`（以 `operation_id` 关联），终态 `SUCCEEDED | FAILED(reason) | TIMED_OUT | INTERRUPTED`；同策略同时至多一个活跃长动作（冲突返 `E_BUSY{operation_id}`）。
+
+### 9.2 全量视图与 `watch` 订阅
+
+单套全量视图（均从不可变提交后快照或独立只读 WAL 连接读取，绝不阻塞 Actor）：
+
+| 视图 | 用途与上限 |
+|---|---|
+| `runtime_info` | 固定分段（`env`, `db_id`, `config`, `lifecycle`, `loop`, `journal`, `sessions[]`, `ref`, `recon`, `alert`, `ctl`, `gateway`, `data`）+ 有界数组（`actors[]≤64`, `children[]≤策略上限+2`, `data.sources[]≤16`）；每分段带 `obs{state: DISABLED\|UNOBSERVED\|OK\|STALE, sampled_us}`；编码 ≤ 128 KiB |
+| `account_gates` / `book_ledger` / `open_intents` | `LedgerReadPort` 交易门、子账本、活动单 |
+| `barriers` / `baselines` / `ledger_detail` / `risk_and_queues` | 屏障与 4 项 `trusted_origin` 诊断、基线与未核销异常、全量现金/持仓/预占/互锁、四级暂停与 P0–P3 队列 |
+| `strategy_sessions` / `strategy_catalog` / `strategy_generations` | 进程/租约/`link` 背压、三独立状态与 `last_run`、代次分页（`limit≤50`） |
+| `config_blob` / `platform_config` / `target_detail` | 参数或 book 配置规范原文（≤64 KiB）、静态平台配置（无凭据）、目标逐腿路由与算法进度 |
+| `activity` / `audit_tail` / `data_subscribers` / `operation(s)` / `env_refs` | 游标分页历史（`limit≤200`）、含 `BOOK` 范围的审计尾部、`qp-data` 订阅者分页、长动作查询、环境引用展示 |
+
+- **`watch` / `unwatch`**：主题包括 `gate_changed`, `barrier_updated`, `unknown_detected`, `anomaly_logged`, `strategy_changed`, `pause_changed`, `lifecycle_changed`, `module_changed`, `ledger_changed`, `operation_changed`, `audit_appended`；`watch` 应答带各主题当前 `topic_ver` 作为先订阅后取快照栅栏；队列内按主题合并受影响键集合（超限退化为整主题失效），慢消费者直接断连不反压 Actor。
+
+### 9.3 写动作与幂等/CAS 矩阵
+
+| 动作 | 幂等类别 | 钉住（除 `ctx` 与 `request_key` 外） | 入口限制 |
+|---|---|---|---|
+| `strat_validate` | 只读无副作用 | — | Web + CLI |
+| `strat_deploy` | 登记（内容寻址） | `strategy_id`, `expected_latest_generation`（新建为 `null`） | Web + CLI |
+| `strat_switch`（长） | 版本 CAS | `strategy_id`, `target_generation`, `expected_active_generation`, `expected_book_ver`（首次均 `null`） | Web + CLI |
+| `strat_start`（长） | 版本 CAS | `strategy_id`, `generation`, `expected_desired_ver` | Web + CLI |
+| `strat_stop` / `strat_restart`（长） | 版本 CAS | `strategy_id`, `generation`, `expected_desired_ver`, `run_id` | Web + CLI |
+| `withdraw` / `data_restart` | 版本/实例绑定 | 完整目标键 / `qp-data` `run_id` | Web + CLI |
+| `pause` / `freeze` | 状态幂等 | —（`pause(cancel_open=true)` 遇无撤单旧暂停必增 `pause_ver` 并撤单；`freeze` 新证据必增 `state_ver`） | Web + CLI |
+| `shutdown`（长） / `shutdown_abort` | 状态幂等 / 轮次绑定 | — / `shutdown_attempt`（仅 `DRAINING` 接受） | Web + CLI |
+| `resume`（`MANUAL`） | 版本 CAS | `pause_id`, `pause_ver`, `require_kind="MANUAL"`（L2 核对库内真实 `kind`） | Web（带预览）+ CLI |
+| `resume`（`SHUTDOWN`/`EMERGENCY`）、`shutdown_verify`、`barrier_close`、`unfreeze` | 版本 CAS + 核验/柜台证据 | 精确 `pause_id/pause_ver` 或 `barrier_id/state_ver` + 本地导入证据文件 | **仅 CLI**（无 Web 路径） |
