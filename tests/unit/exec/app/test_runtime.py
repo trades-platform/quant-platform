@@ -16,7 +16,9 @@ from qp_contracts.ctl.actions import (
     EmptyParams,
     InstanceCtx,
     OperationQueryParams,
+    ShutdownAbortParams,
     ShutdownParams,
+    ShutdownVerifyParams,
     StrategyOptParams,
     StratStartParams,
     StratStopParams,
@@ -24,11 +26,13 @@ from qp_contracts.ctl.actions import (
 )
 from qp_contracts.ctl.client import CtlClient, CtlClientEvent, CtlConnected, CtlRequestMeta, CtlResponseReceived
 from qp_contracts.ctl.messages import CtlResp
+from qp_contracts.model.account import TradePage
 from qp_contracts.model.common import ExecDomain as WireDomain
 from qp_contracts.model.facts import SessionFact
 from qp_contracts.model.target import StrategyTarget, TargetLeg
 from qp_exec.actor import AccountTargetBatch, AccountTargetLeg
 from qp_exec.app import FactRouter, read_status
+from qp_exec.app.drain import _pages
 from qp_exec.app.pump import ActorHost
 from qp_exec.journal import Journal, LockConflictError, pauses
 from qp_exec.journal.errors import IdentityMismatchError
@@ -457,3 +461,41 @@ def test_fact_router_drops_foreign_session_facts_and_freezes() -> None:
     assert seen == [] and len(reasons) == 1 and router.rejected == 1
     asyncio.run(router.on_fact(SessionFact(domain=own, session_gen="1:1", state="LIVE")))
     assert len(seen) == 1
+
+
+def test_multi_page_broker_scans_still_verify_and_stop_clean(stack_factory: Any) -> None:
+    async def body(st: Any) -> None:
+        rt = st.runtime
+        st.proxy.bulk_terminal = 1201  # 3 pages of 500 for both orders and trades
+        cli = await Ctl.open(rt.c.ctl.address)
+        await cli.ok("shutdown", ShutdownParams(reason="eod"))
+        await cli.ok("shutdown_abort", ShutdownAbortParams(shutdown_attempt=1, reason="verify first"))
+        risk = await cli.ok("risk_and_queues", EmptyParams())
+        (sd,) = [p for p in risk.pauses if p.kind == "SHUTDOWN"]
+        pages_before = st.proxy.scan_pages
+        await cli.ok("shutdown_verify", ShutdownVerifyParams(pause_id=sd.pause_id, pause_ver=sd.pause_ver, reason="ok"))
+        assert st.proxy.scan_pages - pages_before == 2 * 3  # two scans x three order pages
+        await cli.ok("shutdown", ShutdownParams(reason="eod"))
+        await asyncio.wait_for(rt.wait_stopped(), 20)
+        await cli.close()
+
+    st = _run(stack_factory, body)
+    status = read_status(st.config.status_path)
+    assert status is not None and status.lifecycle_state == "STOPPED_CLEAN"
+
+
+def test_paging_blocks_on_dead_end_or_stalled_offsets() -> None:
+    def page(next_offset: int | None, truncated: bool) -> TradePage:
+        return TradePage(items=(), next_offset=next_offset, truncated=truncated)
+
+    async def run(pages: dict[int, TradePage]) -> list[str]:
+        async def fetch(offset: int) -> TradePage:
+            return pages[offset]
+
+        return (await _pages(fetch, "a1/d: trade"))[1]
+
+    assert asyncio.run(run({0: page(500, True), 500: page(None, False)})) == []
+    assert asyncio.run(run({0: page(None, True)})) == ["a1/d: trade scan truncated without continuation"]
+    assert asyncio.run(run({0: page(500, True), 500: page(0, True)})) == [
+        "a1/d: trade scan offset did not advance (500 -> 0)"
+    ]

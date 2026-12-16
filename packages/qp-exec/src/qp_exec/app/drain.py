@@ -8,15 +8,17 @@ quiet window) before STOPPING / `verify_audit_id` may be committed.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from typing import TypeVar
 
 from qp_contracts.enums import OrderState, StateSource
-from qp_contracts.model.account import PageReq
+from qp_contracts.model.account import OrderPage, PageReq, TradePage
 from qp_contracts.ports.broker import BrokerPort
 
 TERMINAL = frozenset({OrderState.FILLED, OrderState.CANCELLED, OrderState.REJECTED, OrderState.EXPIRED})
 MAX_PAGES = 1000
+P = TypeVar("P", OrderPage, TradePage)
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,42 +29,49 @@ class ScanResult:
     blockers: tuple[str, ...] = field(default_factory=tuple)
 
 
+async def _pages(fetch: Callable[[int], Awaitable[P]], label: str) -> tuple[list[P], list[str]]:
+    """Follow `next_offset` to the final page. `truncated` with a continuation is normal paging; it is a blocker
+    only when no `next_offset` is offered, or when the offsets stop advancing / exceed `MAX_PAGES`."""
+    pages: list[P] = []
+    offset: int | None = 0
+    seen: set[int] = set()
+    while offset is not None:
+        if len(pages) >= MAX_PAGES:
+            return pages, [f"{label} scan exceeded {MAX_PAGES} pages"]
+        seen.add(offset)
+        page = await fetch(offset)
+        pages.append(page)
+        nxt = page.next_offset
+        if nxt is None:
+            return pages, [f"{label} scan truncated without continuation"] if page.truncated else []
+        if nxt <= offset or nxt in seen:
+            return pages, [f"{label} scan offset did not advance ({offset} -> {nxt})"]
+        offset = nxt
+    return pages, []
+
+
 async def _scan_orders(
     broker: BrokerPort, acct: str, day: str, owner: str, page_limit: int
 ) -> tuple[list[object], list[str]]:
+    async def fetch(offset: int) -> OrderPage:
+        return await broker.scan_orders(account_id=acct, trading_day=day, page=PageReq(offset=offset, limit=page_limit))
+
+    pages, blockers = await _pages(fetch, f"{acct}/{day}: order")
     sig: list[object] = []
-    blockers: list[str] = []
-    offset: int | None = 0
-    pages = 0
-    while offset is not None and pages < MAX_PAGES:
-        page = await broker.scan_orders(account_id=acct, trading_day=day, page=PageReq(offset=offset, limit=page_limit))
-        pages += 1
-        if page.truncated:
-            blockers.append(f"{acct}/{day}: order scan truncated")
+    for page in pages:
         for o in page.items:
             sig.append(("o", acct, o.order_key, o.version, o.state.value, o.filled_qty))
             if o.owner == owner and (o.state not in TERMINAL or o.state_source is not StateSource.BROKER):
                 blockers.append(f"{acct}/{day}: own order not broker-terminal ({o.state.value})")
-        offset = page.next_offset
-    if offset is not None:
-        blockers.append(f"{acct}/{day}: order scan exceeded {MAX_PAGES} pages")
     return sig, blockers
 
 
 async def _scan_trades(broker: BrokerPort, acct: str, day: str, page_limit: int) -> tuple[list[object], list[str]]:
-    sig: list[object] = []
-    blockers: list[str] = []
-    offset: int | None = 0
-    pages = 0
-    while offset is not None and pages < MAX_PAGES:
-        tp = await broker.scan_trades(account_id=acct, trading_day=day, page=PageReq(offset=offset, limit=page_limit))
-        pages += 1
-        if tp.truncated:
-            blockers.append(f"{acct}/{day}: trade scan truncated")
-        sig.extend(("t", acct, t.trade_key, t.qty, t.amount_e4) for t in tp.items)
-        offset = tp.next_offset
-    if offset is not None:
-        blockers.append(f"{acct}/{day}: trade scan exceeded {MAX_PAGES} pages")
+    async def fetch(offset: int) -> TradePage:
+        return await broker.scan_trades(account_id=acct, trading_day=day, page=PageReq(offset=offset, limit=page_limit))
+
+    pages, blockers = await _pages(fetch, f"{acct}/{day}: trade")
+    sig: list[object] = [("t", acct, t.trade_key, t.qty, t.amount_e4) for page in pages for t in page.items]
     return sig, blockers
 
 
