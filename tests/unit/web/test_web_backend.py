@@ -719,34 +719,179 @@ def test_observed_boot_seq_takes_latest_matching_db() -> None:
 # ---------------------------------------------------------------- deploy jobs (persisted on disk)
 
 
-def test_deploy_jobs_are_persisted_and_abandoned_is_detected(tmp_path: Path) -> None:
-    async def body() -> None:
-        tool = (sys.executable, "-c", "import sys; sys.exit(0)")
-        app = make_app(None, qp_home=tmp_path, deploy_command=tool)
-        r = await asgi(app, "POST", "/api/deploy/jobs", body={"kind": "build-env", "request": {"wheel": "x.whl"}})
-        assert r.status == 202
-        job_id = r.json()["job"]["job_id"]
-        from qp_web.runtime import _DETACHED
+# Stand-in for `qp deploy`: parses argv with the *real* qp_cli parser (a wrong flag exits 2) and mimics each
+# subcommand's documented output: one JSON line on stdout; build-env owns <home>/jobs/<id>/ and refuses an existing one.
+# job-status / cancel run the real `run_deploy` handler (they only need cfg.home). Every call is logged to calls.jsonl.
+FAKE_DEPLOY = r"""
+import json, os, sys, types
+from pathlib import Path
+from qp_cli.main import build_parser
+a = build_parser().parse_args(sys.argv[1:])
+assert a.cmd == "deploy", a
+home = a.config.parent
+with open(home / "calls.jsonl", "a") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\n")
+if a.deploy_cmd in ("job-status", "cancel"):
+    from qp_cli.commands.deploy import run_deploy
+    sys.exit(run_deploy(types.SimpleNamespace(home=home), a))
+if a.deploy_cmd == "list":
+    print(json.dumps([{"wheel": "alpha-1.0-py3-none-any.whl", "sha256": "ab" * 32, "usable": True}]))
+elif a.deploy_cmd == "gc":
+    print(json.dumps({"refs_known": False, "envs": [{"env_id": "e1", "bytes": 12, "refs": [], "state": "SEALED"}]}))
+elif a.deploy_cmd == "check-params":
+    raw = a.params_file.read_bytes()
+    if b"bad" in raw:
+        print(json.dumps({"ok": False, "errors": ["params: bad"], "warnings": []}))
+        sys.exit(5)
+    print(json.dumps({"ok": True, "errors": [], "warnings": [], "params_hash": "c" * 64, "echo": raw.decode()}))
+elif a.deploy_cmd == "build-env":
+    if a.wheel == "missing.whl":
+        sys.stderr.write("wheel missing.whl not found in wheelhouse\n")
+        sys.exit(1)
+    d = home / "jobs" / a.job_id
+    d.mkdir(parents=True, exist_ok=False)
+    st = {"job_id": a.job_id, "kind": "build-env", "state": "SUCCEEDED", "pid": os.getpid(), "started_us": 5}
+    (d / "state.json").write_text(json.dumps(st))
+    print(json.dumps({"env_id": "e1", "job_id": a.job_id, "path": str(d), "reused": False}))
+else:
+    sys.exit(2)
+"""
 
-        for proc in list(_DETACHED):
-            proc.wait(5)
+
+def _fake_deploy(home: Path) -> tuple[str, ...]:
+    return (sys.executable, "-c", FAKE_DEPLOY, "deploy", "--config", str(home / "qp.toml"))
+
+
+def _tool_calls(home: Path, sub: str) -> list[list[str]]:
+    lines = (home / "calls.jsonl").read_text().splitlines()
+    return [c for c in map(json.loads, lines) if sub in c]
+
+
+def _wait_detached() -> None:
+    from qp_web.runtime import _DETACHED
+
+    for proc in list(_DETACHED.values()):
+        proc.wait(10)
+
+
+def test_every_deploy_argv_parses_with_the_real_qp_cli() -> None:
+    from qp_cli.main import build_parser
+    from qp_web.runtime import DEPLOY_TOOLS, build_env_argv, job_argv, tool_argv
+
+    pf = Path("/srv/qp/run/web/check-params-1.json")
+    built = {
+        "catalog": (tool_argv("catalog"), "list", {}),
+        "envs": (tool_argv("envs"), "gc", {"list": True}),
+        "check-params": (
+            tool_argv("check-params", env_id="e" * 64, entry_point="alpha", params_file=pf),
+            "check-params",
+            {"env_id": "e" * 64, "entry_point": "alpha", "params_file": pf},
+        ),
+        "build-env": (
+            build_env_argv({"wheel": "alpha-1.0+l1-py3-none-any.whl"}, "1700-ab12"),
+            "build-env",
+            {"wheel": "alpha-1.0+l1-py3-none-any.whl", "job_id": "1700-ab12", "mode": None, "host_wheel": []},
+        ),
+        "build-env-offline": (
+            build_env_argv({"wheel": "a.whl", "mode": "offline"}, "1700-ab12"),
+            "build-env",
+            {"mode": "offline"},
+        ),
+        "job-status": (job_argv("job-status", "1700-ab12"), "job-status", {"job_id": "1700-ab12"}),
+        "cancel": (job_argv("cancel", "1700-ab12"), "cancel", {"job_id": "1700-ab12"}),
+    }
+    assert set(DEPLOY_TOOLS) <= set(built)
+    parser = build_parser()
+    for argv, handler, fields in built.values():
+        for prefix in ([], ["--config", "/srv/qp/qp.toml"]):
+            ns = parser.parse_args(["deploy", *prefix, *argv])
+            assert (ns.cmd, ns.deploy_cmd) == ("deploy", handler), argv
+            assert {k: getattr(ns, k) for k in fields} == fields, argv
+    with pytest.raises(KeyError):
+        tool_argv("describe")
+    for bad in ({"wheel": "../x.whl"}, {"wheel": "-x.whl"}, {"wheel": "x.tar.gz"}, {"wheel": "x.whl", "mode": "y"}):
+        with pytest.raises(ValueError):
+            build_env_argv(bad, "1700-ab12")
+    with pytest.raises(ValueError):
+        tool_argv("check-params", env_id="--help", entry_point="alpha", params_file=pf)
+    for bad_id in ("-x", "_x", "a/b", ""):
+        with pytest.raises(ValueError):
+            job_argv("cancel", bad_id)
+    with pytest.raises(KeyError):
+        job_argv("gc", "1700-ab12")
+
+
+def test_deploy_jobs_follow_the_tool_owned_job_dir(tmp_path: Path) -> None:
+    async def body() -> None:
+        app = make_app(None, qp_home=tmp_path, deploy_command=_fake_deploy(tmp_path))
+        r = await asgi(app, "POST", "/api/deploy/jobs", body={"kind": "build-env", "request": {"wheel": "x.whl"}})
+        assert r.status == 202 and r.json()["job"]["state"] == "PENDING", r.json()
+        job_id = r.json()["job"]["job_id"]
+        _wait_detached()
+        got = (await asgi(app, "GET", f"/api/deploy/jobs/{job_id}")).json()["job"]
+        assert got["state"] == "SUCCEEDED" and isinstance(got["created_us"], str)
         state_file = tmp_path / "jobs" / job_id / "state.json"
-        assert json.loads(state_file.read_text())["state"] == "PENDING"
         st = json.loads(state_file.read_text())
         st.update({"state": "RUNNING", "pid": 999_999, "proc_create_us": 1})
         state_file.write_text(json.dumps(st))
         got = (await asgi(app, "GET", f"/api/deploy/jobs/{job_id}")).json()["job"]
         assert got["state"] == "ABANDONED" and got["pid"] == "999999"
+        assert got["cancel_requested"] is False and got["created_us"]
+        assert _tool_calls(tmp_path, "job-status")[-1][-3:] == ["job-status", "--job-id", job_id]
         assert (await asgi(app, "POST", f"/api/deploy/jobs/{job_id}/cancel", body={})).status == 202
-        assert (tmp_path / "jobs" / job_id / "cancel").exists()
+        assert _tool_calls(tmp_path, "cancel") == [
+            ["deploy", "--config", str(tmp_path / "qp.toml"), "cancel", "--job-id", job_id]
+        ]
+        assert (tmp_path / "jobs" / job_id / "cancel").exists()  # written by the tool's request_cancel
+        assert (await asgi(app, "GET", f"/api/deploy/jobs/{job_id}")).json()["job"]["cancel_requested"] is True
+
+        # The tool fails before recording the job (unknown wheel): the launch record turns FAILED with its stderr.
+        r = await asgi(app, "POST", "/api/deploy/jobs", body={"kind": "build-env", "request": {"wheel": "missing.whl"}})
+        failed_id = r.json()["job"]["job_id"]
+        _wait_detached()
+        changed = {j["job_id"]: j["state"] for j in app.state.runtime.jobs.poll_changes()}
+        assert changed.get(failed_id) == "FAILED"
+        got = (await asgi(app, "GET", f"/api/deploy/jobs/{failed_id}")).json()["job"]
+        assert got["state"] == "FAILED" and "not found" in got["log_tail"]
+        assert not (tmp_path / "jobs" / failed_id).exists()
         listing = (await asgi(app, "GET", "/api/deploy/jobs")).json()["jobs"]
-        assert [j["job_id"] for j in listing] == [job_id]
+        assert sorted(j["job_id"] for j in listing) == sorted([job_id, failed_id])
+        # The tool reports the job unknown (cancel_requested false, exit FAILED): not cancelled.
+        assert (await asgi(app, "POST", f"/api/deploy/jobs/{failed_id}/cancel", body={})).status == 404
+        assert len(_tool_calls(tmp_path, "cancel")) == 2
+        assert (await asgi(app, "GET", "/api/deploy/jobs/1700-nope")).status == 404
+
+        bad = await asgi(app, "POST", "/api/deploy/jobs", body={"kind": "build-env", "request": {"wheel": "../x.whl"}})
+        assert (bad.status, bad.json()["code"], bad.json()["field"]) == (400, "E_INVALID_PARAMS", "wheel")
         assert (await asgi(app, "GET", "/api/deploy/jobs/..%2F")).status == 404
         unconf = make_app(None, qp_home=tmp_path)
         r2 = await asgi(unconf, "POST", "/api/deploy/jobs", body={"kind": "build-env", "request": {}})
         assert (r2.status, r2.json()["code"]) == (501, "E_DEPLOY_UNCONFIGURED")
         tool_r = await asgi(unconf, "GET", "/api/deploy/catalog")
         assert tool_r.json()["code"] == "E_DEPLOY_UNCONFIGURED"
+        r3 = await asgi(unconf, "POST", f"/api/deploy/jobs/{job_id}/cancel", body={})
+        assert (r3.status, r3.json()["code"]) == (501, "E_DEPLOY_UNCONFIGURED")
+
+    run(body())
+
+
+def test_deploy_tools_run_real_subcommands_and_parse_their_output(tmp_path: Path) -> None:
+    async def body() -> None:
+        app = make_app(None, qp_home=tmp_path, deploy_command=_fake_deploy(tmp_path))
+        cat = await asgi(app, "GET", "/api/deploy/catalog")
+        assert cat.status == 200 and cat.json()["result"][0]["wheel"] == "alpha-1.0-py3-none-any.whl", cat.json()
+        envs = (await asgi(app, "GET", "/api/deploy/envs")).json()
+        assert envs["result"]["envs"][0]["bytes"] == "12"
+        assert (await asgi(app, "GET", "/api/deploy/describe")).status == 404
+        assert (await asgi(app, "POST", "/api/deploy/catalog", body={})).status == 405
+        req = {"env_id": "e1", "wheel_sha256": "ab" * 32, "entry_point": "alpha", "params_text": '{"n": 1}'}
+        ok = (await asgi(app, "POST", "/api/deploy/check-params", body=req)).json()
+        assert ok["result"]["params_hash"] == "c" * 64 and ok["result"]["echo"] == '{"n": 1}', ok
+        refused = await asgi(app, "POST", "/api/deploy/check-params", body={**req, "params_text": '"bad"'})
+        assert refused.status == 200 and refused.json()["result"]["ok"] is False
+        bad = await asgi(app, "POST", "/api/deploy/check-params", body={**req, "env_id": "-x"})
+        assert (bad.status, bad.json()["field"]) == (400, "env_id")
+        assert list((tmp_path / "run" / "web").iterdir()) == []
 
     run(body())
 

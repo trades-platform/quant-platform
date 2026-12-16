@@ -11,7 +11,7 @@ import { CliBlock, ConfirmDialog } from '../ui/dialog.js';
 import { OpRow } from '../ui/dock.js';
 import { useConn, useSnapshot, useView } from '../ui/context.js';
 import { pageCtx, submitWrite } from '../ui/writes.js';
-import { ActionButton, Page, writeBlock } from './common.js';
+import { ActionButton, Page, pauseBlock, writeBlock } from './common.js';
 
 /** Why the resume confirmation is unavailable, or null. Mirrors ARCH §3.4 conditions. */
 export function resumeBlock({ snap, pv, shown }) {
@@ -87,14 +87,13 @@ function ResumeDialog({ pause, ri, onClose }) {
   </${ConfirmDialog}>`;
 }
 
-function NewPauseDialog({ ri, onClose }) {
+function NewPauseDialog({ views, onClose }) {
   const snap = useSnapshot();
   const [scope, setScope] = useState('GLOBAL');
   const [cancel, setCancel] = useState(false);
-  const scopeOk = /^(GLOBAL|ACCOUNT:[a-z0-9_]{1,32}|STRATEGY:[A-Za-z][A-Za-z0-9_.-]{0,63}|BOOK:[A-Za-z][A-Za-z0-9_.-]{0,63}:[a-z0-9_]{1,16})$/.test(scope);
-  const caps = cancel ? ['scoped_writes', 'pause_cancel_open'] : ['scoped_writes'];
+  const ri = views.runtime_info;
   return html`<${ConfirmDialog} title="新建暂停" onClose=${onClose}
-      blockedWhy=${scopeOk ? writeBlock(snap, ri, { caps, allowStale: true }) : '范围无效（GLOBAL / ACCOUNT:a / STRATEGY:s / BOOK:s:b）'}
+      blockedWhy=${pauseBlock(snap, views, scope, { cancel })}
       onConfirm=${async (reason) => { await submitWrite(snap, pageCtx(snap, ri), 'pause', scope, { reason, cancel_open: cancel }, `暂停 ${scope}`); onClose(); }}>
     <label>范围 <input value=${scope} onInput=${(e) => setScope(e.currentTarget.value.trim())} /></label>
     <label><input type="checkbox" checked=${cancel} onChange=${(e) => setCancel(e.currentTarget.checked)}
@@ -123,6 +122,7 @@ export function ControlPage() {
   const refs = useView('env_refs');
   const [dlg, setDlg] = useState(null);
   const life = ri.data?.lifecycle;
+  const views = { runtime_info: ri, risk_and_queues: rq, operations: ops };
   return html`<${Page} title="运维">
     <${Card} title="暂停" v=${rq} testid="card-pauses" actions=${html`<${ActionButton} label="新建暂停…" block=${writeBlock(snap, ri, { allowStale: true })} onClick=${() => setDlg({ newPause: true })} />`}>
       <${Grid} rows=${rq.data?.pauses} stale=${rq.state === 'STALE'} cols=${[
@@ -139,8 +139,8 @@ export function ControlPage() {
     </${Card}>
     <${Card} title="停机" v=${ri}>
       ${life ? html`<${KV} rows=${[['生命周期', life.state], ['轮次', life.shutdown_attempt], ['阶段', life.phase], ['剩余挂单', life.open_orders_left]]} />
-        ${life.state === 'RUNNING' ? html`<${ActionButton} label="停机…" block=${writeBlock(snap, ri)} onClick=${() => setDlg({ shutdown: true })} />` : null}
-        ${life.state === 'DRAINING' ? html`<${ActionButton} label="中止停机…" block=${writeBlock(snap, ri, { allowDraining: true })} onClick=${() => setDlg({ abort: life.shutdown_attempt })} />` : null}
+        ${life.state === 'RUNNING' ? html`<${ActionButton} label="停机…" block=${writeBlock(snap, ri, { views })} onClick=${() => setDlg({ shutdown: true })} />` : null}
+        ${life.state === 'DRAINING' ? html`<${ActionButton} label="中止停机…" block=${writeBlock(snap, ri, { allowDraining: true, views })} onClick=${() => setDlg({ abort: life.shutdown_attempt })} />` : null}
         ${['STOPPING', 'STOPPED_CLEAN'].includes(life.state) ? html`<p><small>停机中：拒绝全部写入。</small></p>` : null}` : null}
     </${Card}>
     <${Card} title="长动作" v=${ops}>
@@ -160,10 +160,10 @@ export function ControlPage() {
     </${Card}>
     <${Panel} title="部署任务（磁盘状态）"><${Jobs} /></${Panel}>
     ${dlg?.resume ? html`<${ResumeDialog} pause=${dlg.resume} ri=${ri} onClose=${() => setDlg(null)} />` : null}
-    ${dlg?.newPause ? html`<${NewPauseDialog} ri=${ri} onClose=${() => setDlg(null)} />` : null}
-    ${dlg?.shutdown ? html`<${ConfirmDialog} title="停机" blockedWhy=${writeBlock(snap, ri)} ack="排空后 L2 自停；策略不会自动恢复" onClose=${() => setDlg(null)}
+    ${dlg?.newPause ? html`<${NewPauseDialog} views=${views} onClose=${() => setDlg(null)} />` : null}
+    ${dlg?.shutdown ? html`<${ConfirmDialog} title="停机" blockedWhy=${writeBlock(snap, ri, { views })} ack="排空后 L2 自停；策略不会自动恢复" onClose=${() => setDlg(null)}
         onConfirm=${async (reason) => { await submitWrite(snap, pageCtx(snap, ri), 'shutdown', 'GLOBAL', { reason }, '停机'); setDlg(null); }}><p>范围 GLOBAL</p></${ConfirmDialog}>` : null}
-    ${dlg?.abort ? html`<${ConfirmDialog} title=${`中止停机（第 ${dlg.abort} 轮）`} blockedWhy=${writeBlock(snap, ri, { allowDraining: true })} onClose=${() => setDlg(null)}
+    ${dlg?.abort ? html`<${ConfirmDialog} title=${`中止停机（第 ${dlg.abort} 轮）`} blockedWhy=${writeBlock(snap, ri, { allowDraining: true, views })} onClose=${() => setDlg(null)}
         onConfirm=${async (reason) => { await submitWrite(snap, pageCtx(snap, ri), 'shutdown-abort', 'GLOBAL', { shutdown_attempt: dlg.abort, reason }, '中止停机'); setDlg(null); }}>
       <p>回到 RUNNING；SHUTDOWN 暂停保留，策略不会自动重启。</p></${ConfirmDialog}>` : null}
   </${Page}>`;

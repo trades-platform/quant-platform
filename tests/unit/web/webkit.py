@@ -84,6 +84,10 @@ def preview(held: str | None = None, pause_ver: int = 2) -> ResumePreviewView:
 
 Handler = Callable[[ValidatedCtlRequest], Any]
 
+# A simulated hang (answer_pings=False) leaves the liveness ping *and* qp-web's pinned runtime_info reads/retries
+# unanswered: any reply frame on the read connection would refresh l2_fresh_us and flip the link back to live.
+HANG_ACTIONS = frozenset({"ping", "runtime_info"})
+
 
 @dataclass
 class FakeL2:
@@ -159,7 +163,7 @@ class FakeL2:
                     if not isinstance(ev, ValidatedCtlRequest):
                         continue
                     self.requests.append(ev)
-                    if ev.action == "ping" and not self.answer_pings:
+                    if ev.action in HANG_ACTIONS and not self.answer_pings:
                         continue
                     if ev.spec.kind == "write" and self.drop_on_write:
                         return

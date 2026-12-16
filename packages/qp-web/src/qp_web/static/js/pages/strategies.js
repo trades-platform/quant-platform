@@ -7,6 +7,7 @@ import { parseJson, stringifyJson } from '../lib/jsonl.js';
 import { STRATEGY_ID_RE, STRATEGY_NEW_HREF, strategyDeployHref, strategyHref } from '../lib/router.js';
 import { Card, Panel } from '../ui/card.js';
 import { Grid, KV } from '../ui/grid.js';
+import { Num } from '../ui/num.js';
 import { Placeholder, StatusBadge } from '../ui/status.js';
 import { CliBlock, ConfirmDialog } from '../ui/dialog.js';
 import { OpRow } from '../ui/dock.js';
@@ -190,6 +191,14 @@ function GenerationDiff({ strategyId, gens }) {
   </div>`;
 }
 
+/** A money column: `*_e4` wire strings always render through Num kind="e4", never as raw integers. */
+export const e4Col = (key, label) => ({ key, label, num: true, render: (r) => html`<${Num} kind="e4" v=${r[key]} />` });
+
+export const LEDGER_CASH_COLS = Object.freeze([
+  { key: 'account_id', label: '账户' }, { key: 'book', label: 'book' },
+  e4Col('settled_cash_e4', '结算现金'), e4Col('reserved_cash_e4', '预占'), e4Col('realized_pnl_e4', '已实现盈亏'),
+]);
+
 export function StrategyPage({ strategyId, onNavigate }) {
   const snap = useSnapshot();
   const catalog = useView(viewKey('strategy_catalog', { strategy_id: strategyId }));
@@ -253,11 +262,7 @@ export function StrategyPage({ strategyId, onNavigate }) {
       ${gens.data ? html`<${GenerationDiff} strategyId=${strategyId} gens=${gens.data.items} />` : null}
     </${Card}>
     <${Card} title="子账本" v=${ledger}>
-      <${Grid} rows=${ledger.data?.cash_rows} cols=${[
-        { key: 'account_id', label: '账户' }, { key: 'book', label: 'book' },
-        { key: 'settled_cash_e4', label: '结算现金', num: true }, { key: 'reserved_cash_e4', label: '预占', num: true },
-        { key: 'realized_pnl_e4', label: '已实现盈亏', num: true },
-      ]} />
+      <${Grid} rows=${ledger.data?.cash_rows} cols=${LEDGER_CASH_COLS} />
     </${Card}>
     <${Card} title="审计（STRATEGY 与 BOOK 范围）" v=${audit}>
       <${Grid} rows=${audit.data?.items} cols=${[
@@ -311,11 +316,14 @@ export function WizardPage({ strategyId = null }) {
   const [step, setStep] = useState(0);
   const [sid, setSid] = useState(strategyId ?? '');
   const [code, setCode] = useState({ wheel_sha256: '', entry_point: '', env_id: '' });
+  const [wheel, setWheel] = useState('');
   const [paramsText, setParamsText] = useState('{}');
   const [bookText, setBookText] = useState('');
   const [hashes, setHashes] = useState({ params_hash: '', book_cfg_hash: '' });
   const [out, setOut] = useState({});
   const say = (k, v) => setOut((o) => ({ ...o, [k]: v }));
+  // `qp deploy build-env --wheel` takes the wheelhouse file name; default it from the catalog entry with that sha256.
+  const wheelName = wheel || ((Array.isArray(out.catalog?.result) ? out.catalog.result : []).find((w) => w.sha256 === code.wheel_sha256)?.wheel ?? '');
   const idOk = STRATEGY_ID_RE.test(sid);
   const cas = deployExpect(catalog, sid);
   const spec = { ...code, ...hashes };
@@ -325,8 +333,8 @@ export function WizardPage({ strategyId = null }) {
       <button type="button" class="secondary" onClick=${async () => say('catalog', (await getJson('/api/deploy/catalog')).body)}>读取制品目录</button>
       ${out.catalog?.code === 'E_DEPLOY_UNCONFIGURED' ? html`<p><${Placeholder} kind="NOT_WIRED" /> 部署工具未配置</p>` : null}
       ${field(code, setCode, 'wheel_sha256')} ${field(code, setCode, 'entry_point')}</div>`,
-    html`<div>${field(code, setCode, 'env_id')}
-      <button type="button" class="secondary" onClick=${async () => { const r = await postJson('/api/deploy/jobs', { kind: 'build-env', request: { wheel_sha256: code.wheel_sha256, entry_point: code.entry_point } }); say('build', r.body?.job?.job_id ?? r.body?.code); }}>构建环境</button>
+    html`<div><label>wheel <input value=${wheelName} onInput=${(e) => setWheel(e.currentTarget.value)} /></label> ${field(code, setCode, 'env_id')}
+      <button type="button" class="secondary" onClick=${async () => { const r = await postJson('/api/deploy/jobs', { kind: 'build-env', request: { wheel: wheelName } }); say('build', r.body?.job?.job_id ?? r.body?.code); }}>构建环境</button>
       <p>${out.build ? `任务 ${out.build}` : ''}</p>
       ${snap.jobs.map((j) => html`<p><code>${j.job_id}</code> ${j.state} ${j.stage ?? ''}</p>`)}</div>`,
     html`<div><${JsonEditor} label="参数（JSON 原文直交校验，浏览器不重新序列化）" text=${paramsText} onText=${setParamsText} />

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,7 +33,16 @@ from qp_contracts.ids import REQUEST_KEY_PATTERN
 from qp_contracts.model.ctl_views import ResumePreviewView
 from qp_web.ctlconn import CtlDisconnected
 from qp_web.intcodec import IntCodecError, from_wire, to_wire
-from qp_web.runtime import SubError, ViewError, WebRuntime, run_tool, to_wire_job
+from qp_web.runtime import (
+    DEPLOY_TOOLS,
+    TOOL_REFUSED_EXIT,
+    SubError,
+    ViewError,
+    WebRuntime,
+    run_tool,
+    to_wire_job,
+    tool_argv,
+)
 from qp_web.views import BadKey, parse_full_key, parse_view_key
 
 _REQUEST_KEY = re.compile(REQUEST_KEY_PATTERN)
@@ -439,46 +449,87 @@ class Api:
         try:
             state = self.rt.jobs.create(body["kind"], body["request"])
         except SubError as exc:
-            return web_error(exc.status, exc.code)
+            return tool_error(exc)
+        except OSError as exc:
+            return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
         return jresp({"job": to_wire_job(state)}, 202)
 
     async def deploy_job(self, request: Request) -> Response:
-        job = self.rt.jobs.get(request.path_params["job_id"])
+        try:
+            job = await self.rt.jobs.get(request.path_params["job_id"])
+        except SubError as exc:
+            return tool_error(exc)
+        except OSError as exc:
+            return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
         if job is None:
             return web_error(404, "E_NOT_FOUND")
         return jresp({"job": to_wire_job(job)})
 
     async def deploy_cancel(self, request: Request) -> Response:
-        if not self.rt.jobs.cancel(request.path_params["job_id"]):
+        try:
+            cancelled = await self.rt.jobs.cancel(request.path_params["job_id"])
+        except SubError as exc:
+            return tool_error(exc)
+        except OSError as exc:
+            return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
+        if not cancelled:
             return web_error(404, "E_NOT_FOUND")
         return jresp({"cancel_requested": True}, 202)
 
     async def deploy_tool(self, request: Request) -> Response:
         sub = request.path_params["tool"]
-        if sub not in ("catalog", "envs", "describe", "check-params"):
+        if sub not in DEPLOY_TOOLS:
             return web_error(404, "E_NOT_FOUND")
         cmd = self.rt.cfg.deploy_command
         if cmd is None:
             return web_error(501, "E_DEPLOY_UNCONFIGURED")
-        args = [sub, "--json"]
-        stdin = None
-        if sub == "describe":
-            for k in ("env_id", "wheel_sha256", "entry_point"):
-                v = request.query_params.get(k)
-                if v is None or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", v):
-                    return web_error(400, "E_INVALID_PARAMS", field=k)
-                args += [f"--{k.replace('_', '-')}", v]
-        if sub == "check-params":
-            if request.method != "POST":
+        if sub != "check-params":
+            if request.method != "GET":
                 return web_error(405, "E_METHOD")
-            stdin = await request.body()
-        elif request.method != "GET":
+            try:
+                out = await run_tool(cmd, tool_argv(sub))
+            except SubError as exc:
+                return tool_error(exc)
+            except OSError as exc:
+                return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
+            return jresp({"origin": "tool", "result": _ints(out)})
+        if request.method != "POST":
             return web_error(405, "E_METHOD")
+        run_dir = self.rt.cfg.run_dir
+        if run_dir is None:
+            return web_error(501, "E_DEPLOY_UNCONFIGURED")
         try:
-            out = await run_tool(cmd, args, stdin)
+            body = await read_json_body(request)
+        except _BodyError as exc:
+            return web_error(400, str(exc))
+        if not isinstance(body, dict) or not isinstance(body.get("params_text"), str):
+            return web_error(400, "E_INVALID_BODY")
+        params_file = (run_dir / "web" / f"check-params-{secrets.token_hex(8)}.json").resolve()
+        try:
+            args = tool_argv(
+                sub, env_id=body.get("env_id"), entry_point=body.get("entry_point"), params_file=params_file
+            )
+        except ValueError as exc:
+            return web_error(400, "E_INVALID_PARAMS", field=str(exc))
+        try:
+            params_file.parent.mkdir(parents=True, exist_ok=True)
+            params_file.write_bytes(body["params_text"].encode("utf-8"))
+            out = await run_tool(cmd, args, ok_codes=(0, TOOL_REFUSED_EXIT), timeout_s=120.0)
         except SubError as exc:
-            return web_error(exc.status, exc.code)
+            return tool_error(exc)
+        except OSError as exc:
+            return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
+        finally:
+            params_file.unlink(missing_ok=True)
         return jresp({"origin": "tool", "result": _ints(out)})
+
+
+def tool_error(exc: SubError) -> Response:
+    if exc.code == "E_INVALID_PARAMS" and exc.detail is not None:
+        return web_error(exc.status, exc.code, field=exc.detail)
+    if exc.detail is not None:
+        return web_error(exc.status, exc.code, detail=exc.detail)
+    return web_error(exc.status, exc.code)
 
 
 def _ints(value: Any) -> Any:

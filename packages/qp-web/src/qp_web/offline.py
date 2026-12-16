@@ -112,6 +112,12 @@ def _windows_create_us(pid: int) -> int | None | bool:
         kernel32.CloseHandle(handle)
 
 
+def process_create_us(pid: int) -> int | None:
+    """Creation time (epoch µs) of a live pid, or None when it cannot be read."""
+    got = _windows_create_us(pid) if sys.platform == "win32" else _linux_create_us(pid)
+    return None if got is None or isinstance(got, bool) else got
+
+
 def process_alive(pid: int | None, create_us: int | None) -> bool | None:
     """True/False when (pid, creation time) can be checked; None when liveness cannot be established."""
     if pid is None or pid <= 0 or create_us is None:
