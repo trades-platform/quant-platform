@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -19,12 +20,20 @@ from qp_contracts.ctl.actions import (
     StrategyOptParams,
     StratStartParams,
     StratStopParams,
+    StratSwitchParams,
 )
 from qp_contracts.ctl.client import CtlClient, CtlClientEvent, CtlConnected, CtlRequestMeta, CtlResponseReceived
 from qp_contracts.ctl.messages import CtlResp
-from qp_exec.app import read_status
+from qp_contracts.model.common import ExecDomain as WireDomain
+from qp_contracts.model.facts import SessionFact
+from qp_contracts.model.target import StrategyTarget, TargetLeg
+from qp_exec.actor import AccountTargetBatch, AccountTargetLeg
+from qp_exec.app import FactRouter, read_status
+from qp_exec.app.pump import ActorHost
 from qp_exec.journal import Journal, LockConflictError, pauses
+from qp_exec.journal.errors import IdentityMismatchError
 from qp_exec.journal.model import JournalIdentity
+from qp_exec.link import LinkSessionInfo
 
 
 class Ctl:
@@ -232,3 +241,219 @@ def test_second_l2_on_same_db_is_refused_by_the_lifecycle_lock(stack_factory: An
         assert st.runtime.journal.boot_seq == 1
 
     _run(stack_factory, body)
+
+
+def _orders(rt: Any) -> list[tuple[Any, ...]]:
+    return rt.journal.conn.execute(
+        "SELECT generation, is_closed, dispatch_state FROM outbound_orders WHERE strategy_id = 's1' ORDER BY 1"
+    ).fetchall()
+
+
+async def _place_gen1_order(st: Any) -> None:
+    """Fast-path one gen-1 order through intake while a lease is held, then drop the lease (no live child)."""
+    rt = st.runtime
+    await rt.c.ref.ensure_instruments(["600519.SH"])
+    await rt.c.ref.subscribe(["600519.SH"])
+    for host in rt.c.hosts.values():
+        await host.refresh_cash(rt.broker)
+    await asyncio.sleep(0.05)
+    conn_gen = rt.c.hub._leases.acquire("s1")
+    info = LinkSessionInfo(strategy_id="s1", book="main", generation=1, run_id="1:1", conn_gen=conn_gen, session_id="x")
+    tgt = StrategyTarget(
+        strategy_id="s1",
+        book="main",
+        generation=1,
+        target_id=1,
+        mode="FULL",
+        legs=(TargetLeg(symbol="600519.SH", qty=200, limit_px_e4=100_000),),
+        asof_us=st.clk.now_us(),
+        ttl_ms=120_000,
+    )
+    assert (await rt.c.intake.submit(info, tgt)).ack.status == "ACCEPTED"
+    rt.c.hub._leases.release("s1", conn_gen)
+    await _eventually(lambda: _orders(rt) == [(1, 0, "ACKED")])
+
+
+def test_drain_needs_live_session_and_two_quiet_broker_scans(stack_factory: Any) -> None:
+    async def body(st: Any) -> None:
+        rt = st.runtime
+        cli = await Ctl.open(rt.c.ctl.address)
+        st.proxy.ghost_open = True
+        await cli.ok("shutdown", ShutdownParams(reason="eod"))
+        await asyncio.sleep(0.4)
+        assert rt.lifecycle_state() == "DRAINING"
+        st.proxy.ghost_open = False
+        st.proxy.offline = True
+        await asyncio.sleep(0.4)
+        assert rt.lifecycle_state() == "DRAINING"
+        st.proxy.offline = False
+        await asyncio.wait_for(rt.wait_stopped(), 20)
+        await cli.close()
+
+    st = _run(stack_factory, body)
+    status = read_status(st.config.status_path)
+    assert status is not None and status.lifecycle_state == "STOPPED_CLEAN"
+
+
+def test_switch_from_stopped_strategy_still_cancels_old_generation_orders(stack_factory: Any) -> None:
+    async def body(st: Any) -> None:
+        rt = st.runtime
+        cfg = st.deploy_and_activate()
+        await _place_gen1_order(st)
+        assert st.register_generation(cfg) == 2
+        cli = await Ctl.open(rt.c.ctl.address)
+        sw = StratSwitchParams(strategy_id="s1", target_generation=2, expected_active_generation=1, expected_book_ver=0)
+        op = await cli.ok("strat_switch", sw, "STRATEGY:s1")
+        assert (await cli.wait_op(op.operation_id)).state == "SUCCEEDED"
+        assert [r[:2] for r in _orders(rt)] == [(1, 1)]
+        cat = (await cli.ok("strategy_catalog", StrategyOptParams(strategy_id="s1"))).items[0]
+        assert (cat.active_generation, cat.cleared) == (2, True)
+        await cli.close()
+
+    _run(stack_factory, body)
+
+
+def test_switch_conflict_on_running_strategy_leaves_it_stopped(stack_factory: Any) -> None:
+    async def body(st: Any) -> None:
+        rt = st.runtime
+        cfg = st.deploy_and_activate()
+        assert st.register_generation(msgspec.structs.replace(cfg, book="other")) == 2
+        cli = await Ctl.open(rt.c.ctl.address)
+        cat = (await cli.ok("strategy_catalog", StrategyOptParams(strategy_id="s1"))).items[0]
+        start = StratStartParams(strategy_id="s1", generation=1, expected_desired_ver=cat.desired_ver)
+        assert (
+            await cli.wait_op((await cli.ok("strat_start", start, "STRATEGY:s1")).operation_id)
+        ).state == "SUCCEEDED"
+        sw = StratSwitchParams(strategy_id="s1", target_generation=2, expected_active_generation=1, expected_book_ver=0)
+        op = await cli.wait_op((await cli.ok("strat_switch", sw, "STRATEGY:s1")).operation_id)
+        assert (op.state, op.reason) == ("FAILED", "E_CONFLICT")
+        cat = (await cli.ok("strategy_catalog", StrategyOptParams(strategy_id="s1"))).items[0]
+        assert (cat.desired_state, cat.stop_reason, cat.active_generation) == ("STOPPED", "SWITCH_CONFLICT", 1)
+        assert rt.c.children.current("s1") is None
+        await cli.close()
+
+    _run(stack_factory, body, mode="idle")
+
+
+def test_journal_fault_freezes_every_gate_fail_closed(stack_factory: Any) -> None:
+    async def body(st: Any) -> None:
+        rt = st.runtime
+        st.deploy_and_activate()
+        await rt.c.ref.ensure_instruments(["600519.SH"])
+        await rt.c.ref.subscribe(["600519.SH"])
+        await rt.c.hosts["a1"].refresh_cash(rt.broker)
+        await asyncio.sleep(0.05)
+        rt._on_fault(sqlite3.OperationalError("disk I/O error"))
+        host = rt.c.hosts["a1"]
+        assert host.frozen and not host.gate_open and not rt.accounts()[0].actor_ready
+        conn_gen = rt.c.hub._leases.acquire("s1")
+        info = LinkSessionInfo(
+            strategy_id="s1", book="main", generation=1, run_id="1:1", conn_gen=conn_gen, session_id="x"
+        )
+        tgt = StrategyTarget(
+            strategy_id="s1",
+            book="main",
+            generation=1,
+            target_id=1,
+            mode="FULL",
+            legs=(TargetLeg(symbol="600519.SH", qty=200, limit_px_e4=100_000),),
+            asof_us=st.clk.now_us(),
+            ttl_ms=60_000,
+        )
+        assert (await rt.c.intake.submit(info, tgt)).ack.code == "E_NOT_READY"
+        batch = AccountTargetBatch(
+            "s1",
+            "main",
+            1,
+            1,
+            conn_gen,
+            st.clk.now_us(),
+            60_000,
+            st.clk.now_us() + 60_000_000,
+            500_000 * 10_000,
+            rt.c.intake.book_config("s1", 1).exec_default,
+            (AccountTargetLeg("600519.SH", 200, limit_px_e4=100_000),),
+        )
+        res = await host.submit(batch)
+        assert res.status in ("BLOCKED", "ABORTED") and _orders(rt) == []
+        await asyncio.sleep(0.1)
+        assert _orders(rt) == []
+
+    _run(stack_factory, body)
+
+
+def test_mailbox_depth_counts_the_running_call_until_its_rpc_returns(stack_factory: Any) -> None:
+    async def body(st: Any) -> None:
+        shared = st.runtime.c.hosts["a1"]
+        host = ActorHost(shared.spec, shared.actor, st.runtime.journal, clock=st.clk.now_us)  # no background pump
+        gate = asyncio.Event()
+
+        async def slow(_actor: Any) -> int:
+            await gate.wait()
+            return 1
+
+        task = asyncio.ensure_future(host.call(slow))
+        await asyncio.sleep(0.02)
+        assert host.mailbox_depth == 1
+        gate.set()
+        assert await task == 1
+        assert host.mailbox_depth == 0
+
+    _run(stack_factory, body)
+
+
+def test_c1_cleanup_is_retried_after_reconnect_until_broker_terminal(stack_factory: Any) -> None:
+    async def body(st: Any) -> None:
+        rt = st.runtime
+        st.deploy_and_activate()
+        await _place_gen1_order(st)
+        host = rt.c.hosts["a1"]
+        st.port.disconnect()
+        await asyncio.sleep(0.05)
+        assert host.enqueue_cleanup(1, "s1") == 1
+        await _eventually(lambda: host.actor.cancel_scheduler.pending_count == 0)
+        assert host.enqueue_cleanup(1, "s1") == 0  # within the retry gap
+        await asyncio.sleep(0.4)  # > cleanup_retry_ms of sim time at the driver's 10x pace
+        await st.port.reconnect()
+
+        retried = 0
+
+        async def retry_until_closed() -> None:
+            nonlocal retried
+            while _orders(rt)[0][1] == 0:
+                retried += host.enqueue_cleanup(1, "s1")
+                await asyncio.sleep(0.05)
+
+        # well inside the 120s target TTL (12s real), so only the C1 retry can close the order
+        await asyncio.wait_for(retry_until_closed(), 4)
+        assert retried >= 1
+
+    _run(stack_factory, body)
+
+
+def test_gateway_identity_mismatch_refuses_boot(stack_factory: Any) -> None:
+    st = stack_factory(gateway="gw_wrong")
+
+    async def main() -> None:
+        with pytest.raises(IdentityMismatchError):
+            await st.runtime.start()
+
+    asyncio.run(main())
+    assert not st.runtime.started
+
+
+def test_fact_router_drops_foreign_session_facts_and_freezes() -> None:
+    seen: list[Any] = []
+    reasons: list[str] = []
+
+    class _Actor:
+        async def on_fact(self, fact: Any) -> None:
+            seen.append(fact)
+
+    own = WireDomain(broker_id="sim", gateway_id="gw1", identity="qpx-g1")
+    router = FactRouter({"a1": _Actor()}, own, reasons.append)  # type: ignore[dict-item]
+    foreign = SessionFact(domain=msgspec.structs.replace(own, gateway_id="gw2"), session_gen="1:1", state="LIVE")
+    asyncio.run(router.on_fact(foreign))
+    assert seen == [] and len(reasons) == 1 and router.rejected == 1
+    asyncio.run(router.on_fact(SessionFact(domain=own, session_gen="1:1", state="LIVE")))
+    assert len(seen) == 1

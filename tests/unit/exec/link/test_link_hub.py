@@ -292,3 +292,20 @@ def test_handler_failure_rejects_target_without_dropping_session() -> None:
 
     code, _, _ = _run(scenario)
     assert code is LinkCode.E_FENCED
+
+
+def test_feed_moved_during_handshake_is_delivered_right_after_welcome() -> None:
+    async def scenario(hub: LinkHub, handler: Handler, host: Host, clock: Clock) -> None:
+        init = await host.until(lambda e: isinstance(e, InitReceived))
+        assert isinstance(init, InitReceived) and init.init.feed.instance == "d1"
+        assert hub.broadcast_feed_changed(FeedEndpoint(addr="127.0.0.1:7009", instance="d9")) == 0
+        host.conn.send_hello(_hello(), now_us=clock())
+        await host.flush()
+        assert isinstance(await host.until(lambda e: isinstance(e, Established)), Established)
+        fc = await host.until(lambda e: isinstance(e, MessageReceived) and e.t == "feed_changed")
+        assert isinstance(fc, MessageReceived) and isinstance(fc.payload, FeedChanged)
+        assert (fc.payload.addr, fc.payload.instance) == ("127.0.0.1:7009", "d9")
+        hub.fence("s1")
+
+    code, _, _ = _run(scenario)
+    assert code is LinkCode.E_FENCED

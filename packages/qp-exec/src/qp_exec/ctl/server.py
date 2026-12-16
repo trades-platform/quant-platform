@@ -220,7 +220,7 @@ class CtlServer:
             elif req.spec.kind == "write":
                 async with self._write_lock:
                     self.stats.writes_total += 1
-                    result = self._service.handle_write(req, st.conn.client_name or "")
+                    result = await self._service.handle_write(req, st.conn.client_name or "")
             else:
                 self.stats.reads_total += 1
                 result = await self._service.handle_read(req)

@@ -113,6 +113,7 @@ class _Session:
     info: LinkSessionInfo | None = None
     stats: SessionStats = field(default_factory=SessionStats)
     close_code: LinkCode | None = None
+    init_feed: FeedEndpoint | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,13 +240,17 @@ class LinkHub:
         return True
 
     def broadcast_feed_changed(self, feed: FeedEndpoint) -> int:
-        """qp-data restarted: remember the endpoint for future `init` and tell every open L3 (HI, ordered)."""
+        """qp-data restarted: remember the endpoint for future `init` and tell every open L3 (HI, ordered).
+
+        Sessions still in handshake are reconciled right after their `welcome` (see `_on_hello`).
+        """
         self._feed = feed
         sent = 0
         for sid in sorted(self._sessions):
             s = self._open_session(sid)
             if s is not None:
                 self._send(s, FeedChanged(addr=feed.addr, instance=feed.instance))
+                s.init_feed = feed
                 sent += 1
         return sent
 
@@ -283,7 +288,7 @@ class LinkHub:
             hb_interval_ms=self._cfg.hb_interval_ms,
             hb_timeout_ms=self._cfg.hello_timeout_ms,
         )
-        s = _Session(reg, LinkConnection("server", now_us=now, config=cfg))
+        s = _Session(reg, LinkConnection("server", now_us=now, config=cfg), init_feed=self._feed)
         self._sessions[reg.strategy_id] = s
         s.conn.start_init(
             Init(
@@ -410,6 +415,9 @@ class LinkHub:
             ),
             now_us=now,
         )
+        if s.init_feed != self._feed:
+            self._send(s, FeedChanged(addr=self._feed.addr, instance=self._feed.instance))
+        s.init_feed = self._feed
         self._handler.on_established(info)
 
     async def _on_message(self, s: _Session, ev: MessageReceived, now: int) -> None:

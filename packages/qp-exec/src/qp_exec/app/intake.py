@@ -287,7 +287,7 @@ class TargetIntake:
 
     def _gate_open(self, account_id: str) -> bool:
         host = self._d.hosts.get(account_id)
-        if host is None or host.actor.state != "READY":
+        if host is None or not host.gate_open:
             return False
         return orders.account_gate(self._conn, account_id).open
 
@@ -371,6 +371,8 @@ class TargetIntake:
         prior = self._prior(target, jsha, psha)
         if prior is not None:
             return prior
+        if self._d.journal.faulted or any(h.frozen for h in self._d.hosts.values()):
+            raise _Reject("E_NOT_READY", "journal")
         self._check_identity(target)
         cfg = self.book_config(target.strategy_id, target.generation)
         if target.ttl_ms > cfg.max_ttl_ms:

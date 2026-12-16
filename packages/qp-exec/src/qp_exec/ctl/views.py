@@ -6,32 +6,68 @@ on a dedicated read-only connection so history queries never block the Actor wri
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Literal, cast
 
-from qp_contracts.ctl.actions import AuditTailParams, OperationQueryParams
+from qp_contracts.ctl.actions import (
+    ActivityParams,
+    AuditTailParams,
+    OpenIntentsResult,
+    OperationQueryParams,
+    TargetDetailParams,
+)
 from qp_contracts.ctl.errors import CtlCode
-from qp_contracts.enums import AccountType, LongOpState, PauseKind, Readiness
+from qp_contracts.enums import (
+    AccountType,
+    CancelState,
+    DispatchState,
+    LongOpState,
+    OrderBiz,
+    OrderState,
+    PauseKind,
+    Readiness,
+    TargetState,
+)
 from qp_contracts.model.ctl_views import (
     AccountGateView,
+    ActivityPage,
+    ActivityRecordView,
+    AnomalyRowView,
     AuditEntryView,
     AuditTailPage,
     BarrierRowView,
     BarriersView,
+    BaselinesView,
+    BookCashRowView,
+    BookLedgerView,
+    BookPositionRowView,
     ConfigBlobView,
+    DataSubscribersPage,
+    DirectionLockView,
+    EnvRefItem,
+    EnvRefsView,
     GenerationSummaryView,
     LastRunRef,
+    LedgerDetailView,
     LongOperationsView,
     LongOperationView,
+    ManualBaselineView,
+    OpenIntentView,
+    ParentProgressView,
     PauseRowView,
     ReplayMarkRowView,
     StrategyCatalogItem,
     StrategyCatalogView,
     StrategyGenerationsPage,
+    TargetDetailView,
+    TargetLegRouteView,
+    UnallocatedView,
     WatermarkRowView,
 )
+from qp_contracts.rules import biz_side
 from qp_exec.ctl.errors import CtlError
-from qp_exec.journal import orders
+from qp_exec.journal import orders, strategies
 from qp_exec.journal.model import ExecDomain
 from qp_exec.journal.rows import as_int, as_opt_int, as_opt_str, as_str, fetch_all, fetch_one, scalar_int
 
@@ -306,4 +342,344 @@ def config_blob(conn: sqlite3.Connection, kind: str, digest: str) -> ConfigBlobV
         raise CtlError(CtlCode.E_NOT_FOUND, "sha256")
     return ConfigBlobView(
         kind=cast(Literal["PARAMS", "BOOK_CONFIG"], kind), sha256=digest, body=as_str(row[0]), created_us=as_int(row[1])
+    )
+
+
+# ----------------------------------------------------------------------------- ledger / intents / baselines
+
+_CASH_SELECT = (
+    "SELECT account_id, strategy_id, book_id, budget_cap_e4, settled_cash_e4, reserved_cash_e4, pending_fill_cash_e4,"
+    " fee_est_e4, commission_obs_e4, commission_obs_missing_cnt, fee_settled_e4, fee_adj_e4, realized_pnl_e4"
+    " FROM book_ledger_cash "
+)
+_POS_SELECT = (
+    "SELECT account_id, strategy_id, book_id, symbol, total_qty, yesterday_sellable_qty, today_bought_qty,"
+    " reserved_sell_qty, pending_fill_signed_qty, avg_cost_e4 FROM book_ledger_positions "
+)
+_INTENT_SELECT = (
+    "SELECT cid, account_id, strategy_id, book_id, generation, target_id, symbol, biz, qty, filled_qty, price_e4,"
+    " dispatch_state, gateway_state, cancel_state, created_us FROM outbound_orders "
+)
+
+
+def _cash_rows(rows: list[tuple[object, ...]]) -> tuple[BookCashRowView, ...]:
+    return tuple(
+        BookCashRowView(
+            account_id=as_str(r[0]),
+            strategy_id=as_str(r[1]),
+            book=as_str(r[2]),
+            budget_cap_e4=as_int(r[3]),
+            settled_cash_e4=as_int(r[4]),
+            reserved_cash_e4=as_int(r[5]),
+            pending_fill_cash_e4=as_int(r[6]),
+            fee_est_e4=as_int(r[7]),
+            commission_obs_e4=as_int(r[8]),
+            commission_obs_missing_cnt=as_int(r[9]),
+            fee_settled_e4=as_int(r[10]),
+            fee_adj_e4=as_int(r[11]),
+            realized_pnl_e4=as_int(r[12]),
+        )
+        for r in rows
+    )
+
+
+def _pos_rows(rows: list[tuple[object, ...]]) -> tuple[BookPositionRowView, ...]:
+    return tuple(
+        BookPositionRowView(
+            account_id=as_str(r[0]),
+            strategy_id=as_str(r[1]),
+            book=as_str(r[2]),
+            symbol=as_str(r[3]),
+            total_qty=as_int(r[4]),
+            yesterday_sellable_qty=as_int(r[5]),
+            today_bought_qty=as_int(r[6]),
+            reserved_sell_qty=as_int(r[7]),
+            pending_fill_signed_qty=as_int(r[8]),
+            avg_cost_e4=as_int(r[9]),
+        )
+        for r in rows
+    )
+
+
+def book_ledger(conn: sqlite3.Connection, account_id: str) -> BookLedgerView:
+    cash = fetch_all(conn, _CASH_SELECT + "WHERE account_id = ? ORDER BY strategy_id, book_id", (account_id,))
+    pos = fetch_all(conn, _POS_SELECT + "WHERE account_id = ? ORDER BY strategy_id, book_id, symbol", (account_id,))
+    return BookLedgerView(account_id=account_id, cash_rows=_cash_rows(cash), position_rows=_pos_rows(pos))
+
+
+def _pos_or_none(value: object) -> int | None:
+    v = as_opt_int(value)
+    return v if v is not None and v > 0 else None
+
+
+def open_intents(conn: sqlite3.Connection, account_id: str, *, limit: int = 1000) -> OpenIntentsResult:
+    rows = fetch_all(
+        conn,
+        _INTENT_SELECT + "WHERE account_id = ? AND is_closed = 0 AND dispatch_state != 'ABORTED_BEFORE_SEND'"
+        " ORDER BY local_order_id LIMIT ?",
+        (account_id, limit),
+    )
+    items: list[OpenIntentView] = []
+    for r in rows:
+        biz = OrderBiz(as_str(r[7]))
+        gw = as_opt_str(r[12])
+        items.append(
+            OpenIntentView(
+                cid=as_str(r[0]),
+                account_id=as_str(r[1]),
+                strategy_id=as_str(r[2]),
+                book=as_str(r[3]),
+                generation=as_int(r[4]),
+                target_id=as_int(r[5]),
+                symbol=as_opt_str(r[6]),
+                biz=biz,
+                side=biz_side(biz),
+                qty=_pos_or_none(r[8]),
+                filled_qty=as_int(r[9]),
+                price_e4=_pos_or_none(r[10]),
+                dispatch_state=DispatchState(as_str(r[11])),
+                gateway_state=None if gw is None else OrderState(gw),
+                cancel_state=CancelState(as_str(r[13])),
+                created_us=as_int(r[14]),
+            )
+        )
+    return OpenIntentsResult(items=tuple(items))
+
+
+def ledger_detail(conn: sqlite3.Connection, strategy_id: str | None) -> LedgerDetailView:
+    where, args = ("WHERE strategy_id = ? ", (strategy_id,)) if strategy_id is not None else ("", ())
+    cash = fetch_all(conn, _CASH_SELECT + where + "ORDER BY account_id, strategy_id, book_id", args)
+    pos = fetch_all(conn, _POS_SELECT + where + "ORDER BY account_id, strategy_id, book_id, symbol", args)
+    locks = fetch_all(
+        conn,
+        "SELECT l.entity_id, l.symbol, l.side, l.account_id, l.local_order_id FROM symbol_direction_locks l"
+        " JOIN outbound_orders o ON o.local_order_id = l.local_order_id"
+        " WHERE ? IS NULL OR o.strategy_id = ? ORDER BY l.entity_id, l.symbol, l.local_order_id",
+        (strategy_id, strategy_id),
+    )
+    un_cash = {
+        as_str(r[0]): as_int(r[1]) for r in fetch_all(conn, "SELECT account_id, cash_delta_e4 FROM unallocated_cash")
+    }
+    un_pos: dict[str, list[tuple[str, int]]] = {}
+    for r in fetch_all(
+        conn, "SELECT account_id, symbol, total_qty FROM unallocated_positions ORDER BY account_id, symbol"
+    ):
+        un_pos.setdefault(as_str(r[0]), []).append((as_str(r[1]), as_int(r[2])))
+    unallocated = tuple(
+        UnallocatedView(account_id=a, cash_delta_e4=un_cash.get(a, 0), positions=tuple(un_pos.get(a, ())))
+        for a in sorted(set(un_cash) | set(un_pos))
+    )
+    return LedgerDetailView(
+        cash_rows=_cash_rows(cash),
+        position_rows=_pos_rows(pos),
+        direction_locks=tuple(
+            DirectionLockView(
+                entity_id=as_str(r[0]),
+                symbol=as_str(r[1]),
+                side=cast(Literal["BUY", "SELL"], as_str(r[2])),
+                account_id=as_str(r[3]),
+                local_order_id=as_int(r[4]),
+            )
+            for r in locks
+        ),
+        unallocated=unallocated,
+    )
+
+
+def baselines(conn: sqlite3.Connection, *, limit: int = 500) -> BaselinesView:
+    mb = fetch_all(
+        conn,
+        "SELECT baseline_id, barrier_id, account_id, scope_level, symbol, covered_seq, evidence_sha256, evidence_ref,"
+        " operator, approved_us FROM manual_baselines ORDER BY approved_us DESC LIMIT ?",
+        (limit,),
+    )
+    an = fetch_all(
+        conn,
+        "SELECT anomaly_id, account_id, kind, symbol, resolved, detected_us FROM external_anomaly_audit"
+        " WHERE resolved = 0 ORDER BY anomaly_id LIMIT ?",
+        (limit,),
+    )
+    return BaselinesView(
+        manual_baselines=tuple(
+            ManualBaselineView(
+                baseline_id=as_str(r[0]),
+                barrier_id=as_int(r[1]),
+                account_id=as_str(r[2]),
+                scope_level=cast(Literal["ACCOUNT", "SYMBOL"], as_str(r[3])),
+                symbol=as_opt_str(r[4]),
+                covered_seq=as_opt_int(r[5]),
+                evidence_sha256=as_str(r[6]),
+                evidence_ref=as_str(r[7]),
+                operator=as_str(r[8]),
+                approved_us=as_int(r[9]),
+            )
+            for r in mb
+        ),
+        open_anomalies=tuple(
+            AnomalyRowView(
+                anomaly_id=as_int(r[0]),
+                account_id=as_str(r[1]),
+                kind=as_str(r[2]),
+                symbol=as_opt_str(r[3]),
+                resolved=bool(as_int(r[4])),
+                detected_us=as_int(r[5]),
+            )
+            for r in an
+        ),
+    )
+
+
+# ----------------------------------------------------------------------------- target detail / activity / env refs
+
+
+def _signed_open_for_target(conn: sqlite3.Connection, key: tuple[object, ...]) -> dict[tuple[str, str], int]:
+    rows = fetch_all(
+        conn,
+        "SELECT account_id, symbol, SUM(CASE WHEN biz IN ('BUY','COLLATERAL_BUY') THEN qty - filled_qty"
+        " ELSE filled_qty - qty END) FROM outbound_orders WHERE is_closed = 0"
+        " AND dispatch_state != 'ABORTED_BEFORE_SEND' AND strategy_id = ? AND book_id = ? AND generation = ?"
+        " AND target_id = ? GROUP BY account_id, symbol",
+        key,
+    )
+    return {(as_str(r[0]), as_str(r[1])): as_int(r[2]) for r in rows if r[1] is not None}
+
+
+def target_detail(conn: sqlite3.Connection, p: TargetDetailParams) -> TargetDetailView:
+    key = (p.strategy_id, p.book, p.generation, p.target_id)
+    row = fetch_one(
+        conn,
+        "SELECT state, state_ver, abs_deadline_us, payload FROM strategy_targets WHERE strategy_id = ? AND book_id = ?"
+        " AND generation = ? AND target_id = ?",
+        key,
+    )
+    if row is None:
+        raise CtlError(CtlCode.E_NOT_FOUND, "target_id")
+    payload = json.loads(as_str(row[3]))
+    legs = {str(leg["symbol"]): leg.get("qty") for leg in payload.get("legs", []) if isinstance(leg, dict)}
+    accounts = [r.account_id for r in strategies.book_config_for(conn, p.strategy_id, p.generation).routes]
+    held = {
+        (as_str(r[0]), as_str(r[1])): as_int(r[2])
+        for r in fetch_all(
+            conn,
+            "SELECT account_id, symbol, total_qty FROM book_ledger_positions WHERE strategy_id = ? AND book_id = ?",
+            (p.strategy_id, p.book),
+        )
+    }
+    flight = _signed_open_for_target(conn, key)
+    symbols = sorted(set(legs) | {s for (_, s), q in held.items() if q} | {s for (_, s) in flight})
+    routes: list[TargetLegRouteView] = []
+    for acct in accounts:
+        for sym in symbols:
+            h, f = held.get((acct, sym), 0), flight.get((acct, sym), 0)
+            want = legs.get(sym)
+            # per-account desired is only exact for a single-route book; otherwise report the committed path
+            desired = want if len(accounts) == 1 and isinstance(want, int) else h + f
+            routes.append(TargetLegRouteView(account_id=acct, symbol=sym, desired=desired, held=h, in_flight=f))
+    parents = fetch_all(
+        conn,
+        "SELECT o.parent_id, o.account_id, o.symbol, o.algo_name, p.total_qty, COUNT(*), SUM(o.filled_qty),"
+        " MAX(CASE WHEN o.is_closed = 0 THEN o.cid END), p.state FROM outbound_orders o"
+        " JOIN parent_orders p ON p.parent_id = o.parent_id WHERE o.strategy_id = ? AND o.book_id = ?"
+        " AND o.generation = ? AND o.target_id = ? GROUP BY o.parent_id ORDER BY o.parent_id",
+        key,
+    )
+    return TargetDetailView(
+        strategy_id=p.strategy_id,
+        book=p.book,
+        generation=p.generation,
+        target_id=p.target_id,
+        state=TargetState(as_str(row[0])),
+        state_ver=as_int(row[1]),
+        abs_deadline_us=as_opt_int(row[2]),
+        routes=tuple(routes),
+        parents=tuple(
+            ParentProgressView(
+                parent_id=as_str(r[0]),
+                account_id=as_str(r[1]),
+                symbol=as_str(r[2]),
+                algo_name=as_str(r[3]),
+                total_qty=as_int(r[4]),
+                emitted_slices=as_int(r[5]),
+                filled_qty=as_int(r[6]),
+                active_cid=as_opt_str(r[7]),
+                state=as_str(r[8]),
+            )
+            for r in parents
+        ),
+    )
+
+
+def _activity_rows(conn: sqlite3.Connection, p: ActivityParams) -> list[tuple[object, ...]]:
+    args: tuple[object, ...] = (p.strategy_id, p.strategy_id, p.before, p.before, p.limit + 1)
+    if p.kind == "targets":
+        return fetch_all(
+            conn,
+            "SELECT strategy_id || '/' || book_id || '/' || generation || '/' || target_id, created_us, NULL,"
+            " strategy_id, book_id, generation, target_id, NULL, state || ' ' || mode FROM strategy_targets t"
+            " WHERE (? IS NULL OR strategy_id = ?) AND (? IS NULL OR created_us < ?)"
+            " AND (? IS NULL OR EXISTS (SELECT 1 FROM outbound_orders o WHERE o.account_id = ?"
+            " AND o.strategy_id = t.strategy_id AND o.book_id = t.book_id AND o.target_id = t.target_id))"
+            " ORDER BY created_us DESC, target_id DESC LIMIT ?",
+            (*args[:4], p.account_id, p.account_id, args[4]),
+        )
+    if p.kind == "orders":
+        return fetch_all(
+            conn,
+            "SELECT cid, created_us, account_id, strategy_id, book_id, generation, target_id, symbol,"
+            " biz || ' ' || COALESCE(qty, 0) || '@' || COALESCE(price_e4, 0) || ' ' || dispatch_state"
+            " FROM outbound_orders WHERE (? IS NULL OR strategy_id = ?) AND (? IS NULL OR created_us < ?)"
+            " AND (? IS NULL OR account_id = ?) ORDER BY created_us DESC, local_order_id DESC LIMIT ?",
+            (*args[:4], p.account_id, p.account_id, args[4]),
+        )
+    return fetch_all(
+        conn,
+        "SELECT 't' || t.id, t.applied_us, t.account_id, o.strategy_id, o.book_id, o.generation, o.target_id,"
+        " t.symbol, t.side || ' ' || t.qty || '@' || t.price_e4 FROM applied_trades t JOIN outbound_orders o"
+        " ON o.cid = t.cid AND o.broker_id = t.broker_id AND o.gateway_id = t.gateway_id"
+        " AND o.exec_identity = t.exec_identity WHERE (? IS NULL OR o.strategy_id = ?)"
+        " AND (? IS NULL OR t.applied_us < ?) AND (? IS NULL OR t.account_id = ?)"
+        " ORDER BY t.applied_us DESC, t.id DESC LIMIT ?",
+        (*args[:4], p.account_id, p.account_id, args[4]),
+    )
+
+
+def activity(conn: sqlite3.Connection, p: ActivityParams) -> ActivityPage:
+    rows = _activity_rows(conn, p)
+    items = tuple(
+        ActivityRecordView(
+            kind=p.kind,
+            record_id=as_str(r[0])[:64],
+            ts_us=as_int(r[1]),
+            account_id=as_opt_str(r[2]),
+            strategy_id=as_str(r[3]),
+            book=as_str(r[4]),
+            generation=as_int(r[5]),
+            target_id=as_int(r[6]),
+            symbol=as_opt_str(r[7]),
+            summary=as_str(r[8])[:64],
+        )
+        for r in rows[: p.limit]
+    )
+    nxt = items[-1].ts_us if len(rows) > p.limit and items else None
+    return ActivityPage(items=items, next_before=nxt)
+
+
+def data_subscribers() -> DataSubscribersPage:
+    """qp-data per-subscriber metrics are not part of any wired control frame yet: report an honest empty page."""
+    return DataSubscribersPage(items=())
+
+
+def env_refs(conn: sqlite3.Connection, env_id: str | None) -> EnvRefsView:
+    rows = fetch_all(
+        conn,
+        "SELECT env_id, strategy_id, generation FROM strategy_generations WHERE ? IS NULL OR env_id = ?"
+        " ORDER BY env_id, strategy_id, generation",
+        (env_id, env_id),
+    )
+    refs: dict[str, list[str]] = {}
+    for r in rows:
+        refs.setdefault(as_str(r[0]), []).append(f"{as_str(r[1])}@{as_int(r[2])}")
+    return EnvRefsView(
+        catalog_ver=scalar_int(conn, "SELECT COUNT(*) FROM strategy_generations"),
+        items=tuple(EnvRefItem(env_id=e, refs=tuple(v)) for e, v in sorted(refs.items())),
     )

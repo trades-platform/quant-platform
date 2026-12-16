@@ -54,6 +54,8 @@ class FakeHooks:
     committed: list[CommittedWrite] = field(default_factory=list)
     run_ids: dict[str, str] = field(default_factory=dict)
     data_run: str | None = None
+    quiet_blockers: list[str] = field(default_factory=list)
+    scans: int = 0
 
     def runtime_info(self) -> RuntimeInfoView:
         raise NotImplementedError
@@ -84,6 +86,10 @@ class FakeHooks:
 
     def after_write(self, committed: CommittedWrite) -> None:
         self.committed.append(committed)
+
+    async def broker_quiet_blockers(self) -> list[str]:
+        self.scans += 1
+        return list(self.quiet_blockers)
 
 
 class Client:
