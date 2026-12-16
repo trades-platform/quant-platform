@@ -419,10 +419,14 @@ def test_c1_cleanup_is_retried_after_reconnect_until_broker_terminal(stack_facto
         host = rt.c.hosts["a1"]
         st.port.disconnect()
         await asyncio.sleep(0.05)
+        # Freeze sim time so "within the retry gap" never depends on the driver's real-time pace / runner speed.
+        await st.stop_driver()
+        enqueued_us = st.clk.now_us()
         assert host.enqueue_cleanup(1, "s1") == 1
         await _eventually(lambda: host.actor.cancel_scheduler.pending_count == 0)
         assert host.enqueue_cleanup(1, "s1") == 0  # within the retry gap
-        await asyncio.sleep(0.4)  # > cleanup_retry_ms of sim time at the driver's 10x pace
+        st.start_driver()
+        await _eventually(lambda: st.clk.now_us() - enqueued_us > 2_000_000)  # past cleanup_retry_ms of sim time
         await st.port.reconnect()
 
         retried = 0

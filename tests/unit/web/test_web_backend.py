@@ -100,6 +100,25 @@ def test_meta_reports_live_identity_and_negotiated_capabilities() -> None:
     run(body())
 
 
+def test_link_is_not_live_until_the_watch_is_answered() -> None:
+    async def body() -> None:
+        fake = FakeL2(watch_gate=asyncio.Event())
+        await fake.start()
+        app = make_app(fake)
+        rt = app.state.runtime
+        async with running(app):
+            await until(lambda: any(r.action == "watch" for r in fake.requests))
+            await asyncio.sleep(0.2)
+            assert not rt.link.connected and rt.l2_state() != "live"
+            assert fake.watch_gate is not None
+            fake.watch_gate.set()
+            await live(app)
+            assert rt.link.connected
+        await fake.stop()
+
+    run(body())
+
+
 def test_unresponsive_then_stale_when_pings_stop() -> None:
     async def body() -> None:
         fake = FakeL2()
