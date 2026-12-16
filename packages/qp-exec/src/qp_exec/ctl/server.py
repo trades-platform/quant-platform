@@ -213,6 +213,7 @@ class CtlServer:
             self.stats.rate_limited += 1
             st.conn.send_error(req.req_id, CtlCode.E_RATE, now_us=now)
             return
+        caps = st.conn.capabilities
         try:
             result: msgspec.Struct
             if req.spec.kind == "watch":
@@ -220,12 +221,13 @@ class CtlServer:
             elif req.spec.kind == "write":
                 async with self._write_lock:
                     self.stats.writes_total += 1
-                    result = await self._service.handle_write(req, st.conn.client_name or "")
+                    result = await self._service.handle_write(req, st.conn.client_name or "", caps)
             else:
                 self.stats.reads_total += 1
-                result = await self._service.handle_read(req)
+                result = await self._service.handle_read(req, caps)
         except CtlError as err:
-            st.conn.send_error(req.req_id, err.code, now_us=self._clock(), field=err.field)
+            detail = err.wire_detail() if "err_detail" in caps else None
+            st.conn.send_error(req.req_id, err.code, now_us=self._clock(), field=err.field, detail=detail)
             return
         st.conn.send_result(req.req_id, result, now_us=self._clock())
 

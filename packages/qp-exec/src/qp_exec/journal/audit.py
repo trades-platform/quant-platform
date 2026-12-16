@@ -8,19 +8,26 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from qp_exec.journal.canonical import canonical_json, request_digest
-from qp_exec.journal.errors import IdempotencyConflictError
+from qp_exec.journal.canonical import canonical_json, request_digest, sha256_hex
+from qp_exec.journal.errors import CrossBootReplayError, IdempotencyConflictError
 from qp_exec.journal.rows import as_int, as_opt_str, as_str, fetch_one
 
 if TYPE_CHECKING:
     from qp_exec.journal.db import UnitOfWork
 
 SYSTEM_USER = "system:l2"
+SYSTEM_KEY_PREFIX = "sys:"
 
 
 @dataclass(frozen=True, slots=True)
 class WriteRequest:
-    """A control-plane write: the digest `D` is recomputed server-side from these fields."""
+    """A control-plane write: the digest `D` is recomputed server-side from these fields.
+
+    External qp-ctl writes carry the CTL canonical envelope and its digest (`ValidatedCtlRequest`); those are
+    what `audit_log` stores and what replay compares, so `sha256(params_canonical) == digest` for every external
+    row. `target_ref` / `evidence_sha256` stay display-only columns for such rows. Internal system rows keep the
+    journal formula.
+    """
 
     request_key: str
     action: str
@@ -30,17 +37,27 @@ class WriteRequest:
     evidence_sha256: str | None = None
     os_user: str = SYSTEM_USER
     peer_pid: int = 0
+    ctl_canonical: str | None = None
+    ctl_digest: str | None = None
 
     def __post_init__(self) -> None:
         if not self.request_key or not self.action or not self.scope_key:
             raise ValueError("request_key, action and scope_key must be non-empty")
+        if (self.ctl_canonical is None) != (self.ctl_digest is None):
+            raise ValueError("ctl_canonical and ctl_digest must be given together")
+        if self.ctl_canonical is not None and sha256_hex(self.ctl_canonical) != self.ctl_digest:
+            raise ValueError("ctl_digest does not match sha256(ctl_canonical)")
 
     @property
     def digest(self) -> str:
+        if self.ctl_digest is not None:
+            return self.ctl_digest
         return request_digest(self.action, self.scope_key, self.target_ref, self.params, self.evidence_sha256)
 
     @property
     def params_canonical(self) -> str:
+        if self.ctl_canonical is not None:
+            return self.ctl_canonical
         return canonical_json(dict(self.params))
 
 
@@ -150,9 +167,20 @@ def check_replay(conn: sqlite3.Connection, req: WriteRequest) -> AuditRecord | N
     return record
 
 
+def same_boot_replay(conn: sqlite3.Connection, req: WriteRequest, boot_audit_id: int) -> AuditRecord | None:
+    """`check_replay` plus the boot fence: a record older than this boot's cold-start audit row is never replayed.
+
+    Shared by `Journal.execute` and the post-failure re-check so both decide exactly alike.
+    """
+    record = check_replay(conn, req)
+    if record is not None and record.audit_id < boot_audit_id:
+        raise CrossBootReplayError(f"request_key {req.request_key!r} belongs to an earlier boot_seq")
+    return record
+
+
 def system_key(boot_seq: int, *parts: object) -> str:
     """Deterministic system request key `sys:<boot_seq>:...`."""
-    return ":".join(["sys", str(boot_seq), *(str(p) for p in parts)])
+    return SYSTEM_KEY_PREFIX + ":".join([str(boot_seq), *(str(p) for p in parts)])
 
 
 def append_system(conn: sqlite3.Connection, req: WriteRequest, outcome: AuditOutcome, ts_us: int) -> int:

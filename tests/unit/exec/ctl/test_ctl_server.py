@@ -186,17 +186,22 @@ def test_draining_gate_allows_only_current_attempt_abort(ctl_env: Callable[[], A
     _run(ctl_env, body)
 
 
+ACCT = "ACCOUNT:a1"
+
+
 def test_freeze_closes_gate_and_cli_barrier_close_reopens_it(ctl_env: Callable[[], Any]) -> None:
     async def body(env: Any) -> None:
         cli = await env.connect()
         frz = env.result(
-            await cli.call("freeze", FreezeParams(account_id="a1", reason=FreezeReason.OPERATOR)), "freeze"
+            await cli.call("freeze", FreezeParams(account_id="a1", reason=FreezeReason.OPERATOR), scope=ACCT), "freeze"
         )
         same = env.result(
-            await cli.call("freeze", FreezeParams(account_id="a1", reason=FreezeReason.OPERATOR)), "freeze"
+            await cli.call("freeze", FreezeParams(account_id="a1", reason=FreezeReason.OPERATOR), scope=ACCT), "freeze"
         )
         assert (same.barrier_id, same.barrier_state_ver) == (frz.barrier_id, 1)
-        missing = await cli.call("freeze", FreezeParams(account_id="zz", reason=FreezeReason.OPERATOR))
+        missing = await cli.call(
+            "freeze", FreezeParams(account_id="zz", reason=FreezeReason.OPERATOR), scope="ACCOUNT:zz"
+        )
         assert missing.code is CtlCode.E_NOT_FOUND
 
         gates = env.result(await cli.call("account_gates", AccountOptParams(account_id="a1")), "account_gates").items
@@ -209,8 +214,8 @@ def test_freeze_closes_gate_and_cli_barrier_close_reopens_it(ctl_env: Callable[[
         )
         close = BarrierCloseParams(barrier_id=frz.barrier_id, barrier_state_ver=1, evidence=evidence, reason="checked")
         web = await env.connect(name="qp-web")
-        assert (await web.call("barrier_close", close)).code is CtlCode.E_UNSUPPORTED
-        closed = env.result(await cli.call("barrier_close", close), "barrier_close")
+        assert (await web.call("barrier_close", close, scope=ACCT)).code is CtlCode.E_UNSUPPORTED
+        closed = env.result(await cli.call("barrier_close", close, scope=ACCT), "barrier_close")
         assert closed.barrier_state_ver == 2 and closed.baseline_id
         gates = env.result(await cli.call("account_gates", AccountOptParams(account_id="a1")), "account_gates").items
         assert gates[0].gate_open
@@ -225,12 +230,15 @@ def test_deploy_validates_hashes_and_long_op_is_busy_per_strategy(ctl_env: Calla
         cli = await env.connect()
         book = _book()
         bad = StratDeployParams(strategy_id="s1", spec=_spec(book, "{}"), params_canonical=PARAMS, book_config=book)
-        assert (await cli.call("strat_deploy", bad)).code is CtlCode.E_INVALID_PARAMS
+        assert (await cli.call("strat_deploy", bad, scope="STRATEGY:s1")).code is CtlCode.E_INVALID_PARAMS
 
         good = StratDeployParams(strategy_id="s1", spec=_spec(book), params_canonical=PARAMS, book_config=book)
-        dep = env.result(await cli.call("strat_deploy", good, key="dep1"), "strat_deploy")
+        dep = env.result(await cli.call("strat_deploy", good, key="dep1", scope="STRATEGY:s1"), "strat_deploy")
         assert dep.generation == 1
-        assert env.result(await cli.call("strat_deploy", good, key="dep1"), "strat_deploy").audit_id == dep.audit_id
+        assert (
+            env.result(await cli.call("strat_deploy", good, key="dep1", scope="STRATEGY:s1"), "strat_deploy").audit_id
+            == dep.audit_id
+        )
         cat = env.result(await cli.call("strategy_catalog", StrategyOptParams(strategy_id="s1")), "strategy_catalog")
         assert cat.items[0].latest_generation == 1 and cat.items[0].active_generation is None
 
@@ -321,7 +329,7 @@ def test_all_ledger_and_history_views_are_served(ctl_env: Callable[[], Any]) -> 
 
         book = _book()
         dep = StratDeployParams(strategy_id="s1", spec=_spec(book), params_canonical=PARAMS, book_config=book)
-        await cli.call("strat_deploy", dep)
+        await cli.call("strat_deploy", dep, scope="STRATEGY:s1")
         refs = env.result(await cli.call("env_refs", EnvRefsParams()), "env_refs")
         assert refs.catalog_ver == 1 and [(i.env_id, i.refs) for i in refs.items] == [("e" * 64, ("s1@1",))]
         await cli.close()

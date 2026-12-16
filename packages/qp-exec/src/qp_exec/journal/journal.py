@@ -13,9 +13,17 @@ from types import TracebackType
 from qp_exec.journal import audit, lifecycle, long_ops, meta, pauses, schema, strategies
 from qp_exec.journal.audit import WriteBody, WriteRequest, WriteResult
 from qp_exec.journal.canonical import derived_id
-from qp_exec.journal.db import Clock, FaultHandler, GateListener, TxManager, UnitOfWork, open_reader, open_writer
+from qp_exec.journal.db import (
+    Clock,
+    FaultHandler,
+    GateListener,
+    PostCommitErrorHandler,
+    TxManager,
+    UnitOfWork,
+    open_reader,
+    open_writer,
+)
 from qp_exec.journal.errors import (
-    CrossBootReplayError,
     DatabaseUnavailableError,
     JournalError,
     JournalFaultError,
@@ -76,7 +84,7 @@ class Journal:
     # ------------------------------------------------------------------ open / close
 
     @classmethod
-    def open(
+    def open(  # noqa: PLR0913 - keyword-only listeners and the optional pre-acquired lock
         cls,
         db_path: Path,
         identity: JournalIdentity,
@@ -84,8 +92,11 @@ class Journal:
         clock: Clock = wall_clock_us,
         on_fault: FaultHandler = _ignore_fault,
         on_gate_frozen: GateListener | None = None,
+        on_post_commit_error: PostCommitErrorHandler | None = None,
+        lock: ExecDbLock | None = None,
     ) -> Journal:
-        lock = ExecDbLock.acquire(db_path)
+        """Open the DB; `lock` may be pre-acquired by the caller (it is then owned by the journal)."""
+        lock = ExecDbLock.acquire(db_path) if lock is None else lock
         conn: sqlite3.Connection | None = None
         try:
             if not db_path.is_file():
@@ -93,7 +104,14 @@ class Journal:
             conn = open_writer(db_path)
             schema.verify_schema(conn)
             db_id = meta.verify_identity(conn, identity)
-            tx = TxManager(conn, clock, identity.domain, on_fault, on_gate_frozen)
+            tx = TxManager(
+                conn,
+                clock,
+                identity.domain,
+                on_fault,
+                on_gate_frozen=on_gate_frozen,
+                on_post_commit_error=on_post_commit_error,
+            )
             journal = cls(lock, conn, tx, db_path, db_id)
             journal._cold_start()
         except (sqlite3.Error, JournalFaultError) as exc:
@@ -180,16 +198,27 @@ class Journal:
         """Control-plane write: lifecycle gate -> request_key/D replay -> body -> audit -> finalize, one commit."""
         with self.transaction() as uow:
             lifecycle.assert_write_allowed(uow.conn, req)
-            replay = audit.check_replay(uow.conn, req)
+            replay = audit.same_boot_replay(uow.conn, req, self.cold_start_report.audit_id)
             if replay is not None:
-                if replay.audit_id < self.cold_start_report.audit_id:
-                    raise CrossBootReplayError(f"request_key {req.request_key!r} belongs to an earlier boot_seq")
                 return WriteResult(replay.audit_id, replay.result_code, replay.result, True)
             produced = body(uow)
             audit_id = audit.append(uow.conn, req, produced.outcome, uow.now_us)
             if produced.finalize is not None:
                 produced.finalize(uow, audit_id)
         return WriteResult(audit_id, produced.outcome.result_code, dict(produced.outcome.result), False)
+
+    def recheck(self, req: WriteRequest) -> audit.AuditRecord | None:
+        """After an unconfirmed outcome: the same replay decision as `execute`, on an independent read connection.
+
+        Same key + same `D` in this boot -> the committed record; same key + different `D` ->
+        `IdempotencyConflictError`; earlier boot -> `CrossBootReplayError`; no row -> None.
+        """
+        with self.reader() as conn:
+            return audit.same_boot_replay(conn, req, self.cold_start_report.audit_id)
+
+    @property
+    def post_commit_errors(self) -> int:
+        return self._tx.post_commit_errors
 
     @contextmanager
     def reader(self, timeout_ms: int = 1000) -> Iterator[sqlite3.Connection]:

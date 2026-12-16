@@ -25,9 +25,24 @@ from qp_contracts.ctl.client import (
 from qp_contracts.ctl.errors import CtlCode
 from qp_contracts.ctl.messages import CtlEvent, CtlResp
 from qp_contracts.ctl.server import CtlServerIdentity
-from qp_contracts.enums import AccountType, L2LifecycleState, Readiness
-from qp_contracts.model.ctl_views import PlatformConfigView, QueueDepthView, RuntimeInfoView, StrategySessionsView
-from qp_exec.ctl import AccountInfo, CommittedWrite, CtlServer, CtlService, TopicBus
+from qp_contracts.enums import AccountType, L2LifecycleState, L2State, Readiness
+from qp_contracts.model.ctl_views import (
+    DataSubscriberView,
+    PlatformConfigView,
+    QueueDepthView,
+    RuntimeInfoView,
+    StrategySessionsView,
+)
+from qp_exec.ctl import (
+    CTL_SERVER_CAPABILITIES,
+    AccountInfo,
+    CommittedWrite,
+    CtlServer,
+    CtlService,
+    LiveFacts,
+    StrategyLive,
+    TopicBus,
+)
 from qp_exec.journal import Journal, barriers, initialize_database, lifecycle, orders, streams
 from qp_exec.journal.model import ExecDomain, JournalIdentity
 
@@ -56,6 +71,9 @@ class FakeHooks:
     data_run: str | None = None
     quiet_blockers: list[str] = field(default_factory=list)
     scans: int = 0
+    session_live: bool = True
+    leases: dict[str, StrategyLive] = field(default_factory=dict)
+    subscribers: tuple[DataSubscriberView, ...] = ()
 
     def runtime_info(self) -> RuntimeInfoView:
         raise NotImplementedError
@@ -91,6 +109,17 @@ class FakeHooks:
         self.scans += 1
         return list(self.quiet_blockers)
 
+    def live_facts(self) -> LiveFacts:
+        return LiveFacts(
+            l2_state=L2State.PAUSED,
+            session_live=self.session_live,
+            readiness={a.account_id: a.readiness for a in self.accounts_list},
+            strategies=dict(self.leases),
+        )
+
+    def data_subscribers(self) -> tuple[DataSubscriberView, ...]:
+        return self.subscribers
+
 
 class Client:
     """Minimal asyncio driver around the sans-IO `CtlClient`."""
@@ -103,9 +132,11 @@ class Client:
         self.keys = 0
 
     @classmethod
-    async def connect(cls, addr: tuple[str, int], *, name: str = "qp-cli", env: str = ENV) -> Client:
+    async def connect(
+        cls, addr: tuple[str, int], *, name: str = "qp-cli", env: str = ENV, caps: tuple[str, ...] = ()
+    ) -> Client:
         reader, writer = await asyncio.open_connection(*addr)
-        cc = CtlClient(client_name=name, expected_env=env, expected_execution_group=GROUP)
+        cc = CtlClient(client_name=name, expected_env=env, expected_execution_group=GROUP, capabilities=caps)
         cli = cls(reader, writer, cc)
         cc.start(now_us=1)
         await cli._flush()
@@ -190,8 +221,8 @@ class CtlEnv:
         assert self.server is not None
         return self.server.address
 
-    async def connect(self, name: str = "qp-cli", env: str = ENV) -> Client:
-        return await Client.connect(self.addr, name=name, env=env)
+    async def connect(self, name: str = "qp-cli", env: str = ENV, caps: tuple[str, ...] = ()) -> Client:
+        return await Client.connect(self.addr, name=name, env=env, caps=caps)
 
     @staticmethod
     def result(resp: CtlResp, action: str) -> Any:
@@ -205,6 +236,7 @@ class CtlEnv:
             boot_seq=self.journal.boot_seq,
             l2_boot_id=L2_BOOT_ID,
             lifecycle_state=L2LifecycleState(lifecycle.lifecycle_state(self.journal.conn)),
+            capabilities=CTL_SERVER_CAPABILITIES,
         )
 
 

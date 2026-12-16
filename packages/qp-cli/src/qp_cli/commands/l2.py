@@ -6,7 +6,10 @@ never touches the gateway SDK). Only the `[exec]` section of `secrets.toml` is e
 
 Strategy children are launched from their sealed environment (`<qp_home>/envs/<env_id>/`) as
 `<env python> -I -m qp_cli.host`; qp-data is launched as `python -I -m qp_cli data run` with its stdout as the
-ready/health control channel.
+ready/health control channel; its latest `health` frame feeds `runtime_info.data` and `data_subscribers`.
+
+In sim mode the out-of-band monitor (`qp_cli.monitoring.MonitorWiring`: reconciler + dead-man watchdog) runs
+on an independent observe-all `qpm` session over the same simulated counter.
 """
 
 from __future__ import annotations
@@ -30,15 +33,25 @@ from qp_cli.output import note
 from qp_cli.secrets import SecretResolver, SectionedSecrets, is_secret_ref
 from qp_contracts.enums import AccountType, InstrumentClass, OrderBiz
 from qp_contracts.link.messages import FeedEndpoint
+from qp_contracts.model.ctl_views import DataSubscriberView, RuntimeDataView
 from qp_contracts.model.market import InstrumentMeta, Quote, TradingCalendar
 from qp_contracts.ports.broker import BrokerPort
 from qp_contracts.ports.data_source import MarketDataSource
+from qp_contracts.ports.monitor import MonitorEventPort
 from qp_contracts.rules import FeeComponent, FeeSchedule, at_us
-from qp_exec.app import AccountSpec, AlertConfig, L2Config, L2Runtime, LaunchSpec, OuterJobError, RuntimePorts
+from qp_exec.app import (
+    AccountSpec,
+    AlertConfig,
+    L2Config,
+    L2Runtime,
+    LaunchSpec,
+    MonitorFactory,
+    OuterJobError,
+    RuntimePorts,
+)
 from qp_exec.app.children import DataReady
 from qp_exec.journal import initialize_database
 from qp_exec.journal.errors import BootRefusedError, DatabaseUnavailableError, LockConflictError
-from qp_exec.journal.lock import ExecDbLock
 from qp_exec.journal.model import ExecDomain, JournalIdentity
 from qp_exec.link import SpawnRegistration
 
@@ -154,8 +167,18 @@ def data_launch_spec(cfg: PlatformConfig) -> LaunchSpec:
 
 @dataclass
 class DataHealth:
+    """`qp_exec.app.DataHealthSource`: the latest qp-data stdio health frame (None until the first one)."""
+
     latest: Any = None
     frames: int = 0
+
+    def runtime_data(self) -> RuntimeDataView | None:
+        frame = self.latest
+        return None if frame is None else cast(RuntimeDataView, frame.to_runtime_data_view())
+
+    def subscribers(self) -> tuple[DataSubscriberView, ...]:
+        frame = self.latest
+        return () if frame is None else tuple(frame.subscribers)
 
 
 def make_data_channel(health: DataHealth) -> Callable[..., Awaitable[None]]:
@@ -208,6 +231,7 @@ class SimWiring:
     reference: MarketDataSource
     clock: Callable[[], int]
     drivers: list[Driver] = field(default_factory=list)
+    monitor_port: MonitorEventPort | None = None
 
 
 def build_sim(cfg: PlatformConfig, *, tick_s: float = 0.05) -> SimWiring:
@@ -219,6 +243,7 @@ def build_sim(cfg: PlatformConfig, *, tick_s: float = 0.05) -> SimWiring:
         SimDataset,
         SimExchange,
         SimMarketDataSource,
+        SimMonitorEventPort,
     )
     from qp_contracts.model.common import ExecDomain as WireDomain
 
@@ -243,6 +268,9 @@ def build_sim(cfg: PlatformConfig, *, tick_s: float = 0.05) -> SimWiring:
     ex = SimExchange(bcfg, clk)
     port = SimBrokerPort(ex)
     clk.add_pump(port.drain)
+    # the observe-all monitor session is a second consumer of the same counter: it needs its own pump
+    monitor = SimMonitorEventPort(ex)
+    clk.add_pump(monitor.drain)
     ds = SimDataset(calendar=TradingCalendar(market="CN_A", days=tuple(sim.calendar)), instruments=meta)
     ref = SimMarketDataSource(ds, clk, roles=frozenset({"REFERENCE"}))
     wall0 = time.time_ns() // 1000
@@ -278,7 +306,19 @@ def build_sim(cfg: PlatformConfig, *, tick_s: float = 0.05) -> SimWiring:
                         await rt.c.ref.on_quote(q)
             await asyncio.sleep(tick_s)
 
-    return SimWiring(port, ref, clk.now_us, [drive])
+    return SimWiring(port, ref, clk.now_us, [drive], monitor)
+
+
+def monitor_factory(cfg: PlatformConfig, port: MonitorEventPort, *, start: str = "STORED") -> MonitorFactory:
+    from qp_cli.monitoring import MonitorOptions, MonitorWiring
+
+    opts = MonitorOptions(
+        exec_owner=cfg.exec.identity,
+        monitor_identity=cfg.exec.monitor_identity,
+        trading_day=cfg.trading_day,
+        start=start,
+    )
+    return lambda rt: MonitorWiring(rt, port, opts)
 
 
 def _load_factory(spec: str) -> Callable[..., Any]:
@@ -303,10 +343,16 @@ def build_ports(
     use_data = cfg.data.enabled if with_data is None else with_data
     data_kw: dict[str, Any] = {}
     if use_data:
-        data_kw = {"data_launch": data_launch_spec(cfg), "data_channel": make_data_channel(health)}
+        data_kw = {
+            "data_launch": data_launch_spec(cfg),
+            "data_channel": make_data_channel(health),
+            "data_health": health,
+        }
     strat_launcher = launcher or EnvLauncher(cfg.home, cfg.log_dir, journal_env_lookup(holder))
     if cfg.is_sim:
         sim = build_sim(cfg)
+        if sim.monitor_port is not None:
+            data_kw["monitor_factory"] = monitor_factory(cfg, sim.monitor_port, start="EARLIEST")
         ports = RuntimePorts(
             reference=sim.reference,
             broker_factory=lambda _boot: sim.broker,
@@ -353,14 +399,8 @@ async def run_l2(
     stop: asyncio.Event | None = None,
     on_started: Callable[[L2Runtime], None] | None = None,
 ) -> int:
-    try:
-        # Probe before L2Runtime publishes STARTING: a refused second instance must not clobber the live
-        # instance's l2.status.json. Journal.open still takes the lock for real (the only arbiter).
-        if cfg.exec.db.exists():
-            ExecDbLock.acquire(cfg.exec.db).release()
-    except LockConflictError as exc:
-        note(f"L2 refused: exec.db lock is held by another instance ({exc})")
-        return exitcodes.LOCK_HELD
+    # L2Runtime.start takes exec.db.lock before it writes l2.status.json (STARTING): a refused second instance
+    # never clobbers the live instance's status file.
     holder: dict[str, Any] = {}
     l2cfg = build_l2_config(cfg, resolver)
     ports, clock, drivers, _health = build_ports(cfg, resolver, holder, launcher=launcher)

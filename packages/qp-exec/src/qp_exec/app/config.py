@@ -42,6 +42,7 @@ class TimingConfig:
     stop_grace_ms: int = 5_000
     status_sample_ms: int = 1_000
     cash_refresh_ms: int = 5_000
+    recon_interval_ms: int = 5_000
 
 
 @dataclass(frozen=True, slots=True)

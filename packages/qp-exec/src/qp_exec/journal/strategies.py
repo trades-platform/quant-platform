@@ -236,7 +236,7 @@ def set_desired(
     if row.desired_ver != expected_ver:
         raise StaleVersionError(f"desired_ver {row.desired_ver} != expected {expected_ver}")
     if desired_state == "RUNNING" and active_generation(uow.conn, strategy_id) is None:
-        raise ConflictError(f"strategy {strategy_id} has no active generation")
+        raise ConflictError(f"strategy {strategy_id} has no active generation", reason="NO_ACTIVE_GENERATION")
     uow.conn.execute(
         "UPDATE strategies SET desired_state = ?, desired_ver = desired_ver + 1, stop_reason = ?, updated_us = ?"
         " WHERE strategy_id = ?",
