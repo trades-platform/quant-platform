@@ -1,4 +1,4 @@
-"""Lightweight loopback TCP DataFeed & WindowFeed client for L3 hosts (doc/05 §2.3, R6)."""
+"""Lightweight loopback TCP DataFeed & WindowFeed client for strategy hosts (doc/05 §2.3, R6)."""
 
 from __future__ import annotations
 

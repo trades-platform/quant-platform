@@ -48,7 +48,7 @@ def _run(stack_factory: Any, body: Callable[[Any, LinkSessionInfo, TargetIntake]
             for host in rt.c.hosts.values():
                 await host.refresh_cash(rt.broker)
             await asyncio.sleep(0.05)
-            conn_gen = rt.c.hub._leases.acquire("s1")  # stand-in for a live L3 session holding the lease
+            conn_gen = rt.c.hub._leases.acquire("s1")  # stand-in for a live strategy-host session holding the lease
             assert isinstance(conn_gen, str)
             deps = IntakeDeps(
                 rt.journal,

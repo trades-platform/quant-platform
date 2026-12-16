@@ -1,4 +1,4 @@
-"""L3 strategy host: handshake, callbacks, submit/ack, triggers, feed changes and real stdio isolation."""
+"""Strategy host: handshake, callbacks, submit/ack, triggers, feed changes and real stdio isolation."""
 
 from __future__ import annotations
 

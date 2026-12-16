@@ -6,20 +6,20 @@
 
 ## 1. 定位与运行前提
 
-quant-platform 是 qmt-gateway（L0）的上游策略与执行平台，以独立仓库 `trades-platform/quant-platform` 交付，采用 uv workspace 多包结构。核心目标：
+quant-platform 是 qmt-gateway（下称 Gateway）的上游策略与执行平台，以独立仓库 `trades-platform/quant-platform` 交付，采用 uv workspace 多包结构。核心目标：
 
 - **多策略共用账户**：多个自有策略共享同一批券商物理账户（STOCK 普通账户与 CREDIT 信用账户），由平台负责策略级归因、预占、配额、互锁与安全停机。
 - **可信单机桌面运行前提（P0）**：
   - 平台运行在受控单机 Windows x64（含 Windows 家庭版）已登录桌面会话中，本机无不可信进程；
   - 全部策略为自有代码，内部模块与角色之间**不设鉴权、令牌与权限裁剪**；
-  - 进程边界**仅**出于四类工程理由设立：**故障域隔离**（第三方库/策略崩溃与泄漏不拖垮写者）、**性能隔离**（Python GIL 与事件循环争用）、**生命周期解耦**（换代/重启不连带写者）、**L0 会话约束**。
+  - 进程边界**仅**出于四类工程理由设立：**故障域隔离**（第三方库/策略崩溃与泄漏不拖垮写者）、**性能隔离**（Python GIL 与事件循环争用）、**生命周期解耦**（换代/重启不连带写者）、**Gateway 会话约束**。
 - **交易正确性红线零退让**：去鉴权不削弱任何交易安全与账本不变量（单写者、`synchronous=FULL`、`cid` 永不复用、双层预占、跨账户互锁、G-SDK-1/2、`UNKNOWN` 立即关门、冷启动默认关门、未排空不停机、契约零 `float`）。
 
-平台不替代 qmt-gateway，也不重写 L0 已有的能力（券商连接、补发、幂等、LVC 行情聚合、账户级硬风控）。
+平台不替代 qmt-gateway，也不重写 Gateway 已有的能力（券商连接、补发、幂等、LVC 行情聚合、账户级硬风控）。
 
 ## 2. 与 qmt-gateway 的职责边界
 
-| 能力 | qmt-gateway（L0） | quant-platform | 说明 |
+| 能力 | qmt-gateway（下称 Gateway） | quant-platform | 说明 |
 |---|:-:|:-:|---|
 | QMT/柜台接入、Agent 管理、`passorder` 映射 | ✔ | ✘ | 平台只通过北向 SDK 访问 |
 | 订单状态机、`(strategy_id, client_order_id)` 幂等（INV-6） | ✔ | 复用 | Gateway 幂等仅在同一个库内成立，丢库或换 epoch 后不保证；平台因此永不复用 `cid`，换执行域/epoch 禁止原键重放（02 §2.1） |
@@ -30,7 +30,7 @@ quant-platform 是 qmt-gateway（L0）的上游策略与执行平台，以独立
 | 策略信号、目标仓位、组合 | ✘ | ✔ | Gateway 中不得出现策略逻辑 |
 | 策略级配额、资金/可卖量/两融资源**预占**、跨账户互锁与归因 | ✘ | ✔ | Gateway 不原子预占现金、可卖量或券源 |
 | 下单算法（`ExecProfile` / `ExecAlgo`）、P0–P3 撤单调度 | ✘ | ✔ | 不同策略可配置不同下单算法 |
-| 运维强停：Gateway 账户/全局 pause | ✔（L0 运维面） | 告警 + 本地暂停/冻结/排空 | 外部/手工委托只能在券商侧处理，`qpx` 绝不代撤 |
+| 运维强停：Gateway 账户/全局 pause | ✔（Gateway 运维面） | 告警 + 本地暂停/冻结/排空 | 外部/手工委托只能在券商侧处理，`qpx` 绝不代撤 |
 
 依赖方向单向：**平台 → `qmt-gateway-sdk` wheel → `qgw-nb/1`**。Gateway 不知道平台策略的存在；平台全部委托在 Gateway 中统一归属执行身份 `qpx-<execution_group>`。
 
@@ -38,7 +38,7 @@ quant-platform 是 qmt-gateway（L0）的上游策略与执行平台，以独立
 
 | 编号 | 文件 | 负责口径 |
 |---|---|---|
-| 00 | `00-overview.md`（本文） | 定位与 P0 前提、L0 边界、对等进程拓扑、H1/H2 宿主、分期范围、全局不变量、术语、M1 验收最低清单 |
+| 00 | `00-overview.md`（本文） | 定位与 P0 前提、Gateway 边界、对等进程拓扑、H1/H2 宿主、分期范围、全局不变量、术语、M1 验收最低清单 |
 | 01 | `01-workspace-and-packaging.md` | uv workspace 9 包（8 核心 + `qp-web`）、import-linter R1–R9、ruff 策略禁用清单、不可变版本化 `venv-qp` 与策略环境 `envs/<env_id>/`、统一 `qp_boot.py`、SDK wheel 锁定、G1–G4 与 W0 门禁、分块 DPAPI `secrets.toml`、Job 托管 |
 | 02 | `02-contracts-and-link.md` | `qp_contracts` 领域模型、定点数、规则表、端口协议、统一策略接口契约、共享 `wire` 严格帧、`qp-link/1`（继承 stdio + `init → hello → welcome`）、`qp-ctl/1`（回环 TCP 视图/动作/事件） |
 | 03 | `03-exec-and-ledger.md` | `qp_exec` 执行中台：Router、Account Actor、双层预占、跨账户互锁、立即单片单次 `FULL` 提交、`ExecAlgo`、`RefCache`、P0–P3 撤单调度、守恒分账、子进程生命周期托管 |
@@ -50,7 +50,7 @@ quant-platform 是 qmt-gateway（L0）的上游策略与执行平台，以独立
 
 ## 4. 总体分层与进程拓扑
 
-平台逻辑上切分为三个独立故障域：**交互入口（`qp-web`）**、**交易面（`qp-exec` + Gateway + Agent）**、**信号面（`qp-data` + `L3 × N`）**。常驻进程共 **3 + N 个**，没有常驻监督器。
+平台逻辑上切分为三个独立故障域：**交互入口（`qp-web`）**、**交易面（`qp-exec` + Gateway + Agent）**、**信号面（`qp-data` + 策略宿主 × N）**。常驻进程共 **3 + N 个**，没有常驻监督器。
 
 ```mermaid
 flowchart TB
@@ -76,14 +76,14 @@ flowchart TB
     end
 
     DATA["子进程 qp-data<br/>TickFlow (SIGNAL) + qpd (兜底/策略参考)<br/>回环 TCP DataFeed · stdio 健康上报"]
-    L3A["子进程 L3: strategy A<br/>qp_cli.host + 封存环境 env_id"]
-    L3B["子进程 L3: strategy B"]
+    HOSTA["策略宿主子进程: strategy A<br/>qp_cli.host + 封存环境 env_id"]
+    HOSTB["策略宿主子进程: strategy B"]
     EXEC -- "派生 + Job 继承 + stdio 控制通道" --> DATA
-    EXEC -- "派生 + Job 继承 + 继承 stdio qp-link/1" --> L3A & L3B
-    DATA -- "DataFeed (127.0.0.1 TCP)" --> L3A & L3B
+    EXEC -- "派生 + Job 继承 + 继承 stdio qp-link/1" --> HOSTA & HOSTB
+    DATA -- "DataFeed (127.0.0.1 TCP)" --> HOSTA & HOSTB
   end
 
-  EXEC -- "qpx-group (交易+参考) / qpm-group (只读 observe_all)" --> GW["qmt-gateway (L0 · 独立进程/venv)"]
+  EXEC -- "qpx-group (交易+参考) / qpm-group (只读 observe_all)" --> GW["qmt-gateway (独立进程/venv)"]
   DATA -- "qpd-group (只读 allow_download)" --> GW
   EXT["外部行情源 (TickFlow)<br/>令牌仅 qp-data 解密"] --> DATA
   SIM["qp_broker_sim (仿真 BrokerPort)"] -. "离线回测/G3 内存回环替换" .-> ACT
@@ -94,24 +94,24 @@ flowchart TB
 ```mermaid
 flowchart LR
   subgraph HOT["下单关键路径 (共 3 个本机单向 IPC 边界)"]
-    L3["L3 策略进程<br/>submit(StrategyTarget)"]
+    HOST["策略宿主进程<br/>submit(StrategyTarget)"]
     EXEC["qp-exec Account Actor (串行零让出)<br/>本地读 RefCache (0 RPC)<br/>预占 + 互锁 + cid + 9 项复核<br/>立即单片 1×FULL (约 3-10ms/次)<br/>重验时间/conn_instance"]
-    GW["L0 qmt-gateway<br/>qpx SDK 入队<br/>G-SDK-2 活跃连接绑定"]
-    AG["L0 qmt_agent / 大 QMT<br/>Agent 泵拍 (预算 10-20ms)<br/>passorder"]
+    GW["qmt-gateway<br/>qpx SDK 入队<br/>G-SDK-2 活跃连接绑定"]
+    AG["qmt_agent / 大 QMT<br/>Agent 泵拍 (预算 10-20ms)<br/>passorder"]
     BRK["券商柜台<br/>(外部 50-300ms)"]
-    L3 -->|"跳 1 (平台唯一可控)<br/>继承 stdio qp-link/1<br/>预算 0.5/1.5ms"| EXEC
-    EXEC -->|"跳 2 (L0 边界)<br/>qgw-nb/1 SDK<br/>t0→tE 预算约 4/15ms"| GW
-    GW -->|"跳 3 (L0 边界)<br/>回环 TCP<br/>t0→tPass 预算约 18/43ms"| AG
+    HOST -->|"跳 1 (平台唯一可控)<br/>继承 stdio qp-link/1<br/>预算 0.5/1.5ms"| EXEC
+    EXEC -->|"跳 2 (Gateway 边界)<br/>qgw-nb/1 SDK<br/>t0→tE 预算约 4/15ms"| GW
+    GW -->|"跳 3 (Gateway 边界)<br/>回环 TCP<br/>t0→tPass 预算约 18/43ms"| AG
     AG --> BRK
   end
 
   subgraph OFF["热路径之外 (+0 跳 / +0 FULL)"]
     WEB["qp-web (127.0.0.1)<br/>只读不可变快照 + RO WAL 线程"]
-    DATA["qp-data (TickFlow + qpd)<br/>仅向 L3 扇出信号行情"]
+    DATA["qp-data (TickFlow + qpd)<br/>仅向策略宿主扇出信号行情"]
   end
 
   WEB -. "qp-ctl/1 快照与 SSE (不阻塞 Actor)" .-> EXEC
-  DATA -. "DataFeed 信号流 (故障不冻账户)" .-> L3
+  DATA -. "DataFeed 信号流 (故障不冻账户)" .-> HOST
 ```
 
 ### 4.1 逐进程职责与设立理由
@@ -121,13 +121,13 @@ flowchart LR
 | **`qp-web`** | 独立对等进程（入口与拉起者） | 故障隔离（Web 框架/HTTP/浏览器扇出不拖垮写者）+ 生命周期（qp-exec 挂掉时仍能看“最近已知”并重新拉起；交易时段可热升级 Web） | 崩溃对交易零影响，qp-exec 60s 后发 Webhook；重开即恢复 |
 | **`qp-exec`** | 交易进程树的根（唯一写者） | 唯一 SQLite 写者；只装第一方代码 + SDK + stdlib；自建 `KILL_ON_JOB_CLOSE` Job 回收全部子进程 | 重启必过冷启动与恢复屏障；**不自动拉起策略** |
 | **`qp-data`** | `qp-exec` 的子进程 | 故障隔离（TickFlow 第三方外网 SDK 崩溃/卡死/OOM 不碰写者）+ GIL（行情解码/聚合/N 路扇出不占 qp-exec 循环）+ 生命周期（重启/换源不连带 qp-exec） | 崩溃由 qp-exec 退避重启，策略收 `STALE + GAP`，qp-exec 定价与挂单不受影响 |
-| **`L3 × N`** | `qp-exec` 的子进程（每策略 1 个） | GIL 隔离（numpy/因子计算不卡死 qp-exec 与其他策略）+ 崩溃隔离 + 生命周期（**换代 = 换进程**，彻底释放内存与 C 扩展） | 崩溃转 `STOPPED(CRASHED)`，qp-exec 仅 P1 清理该策略挂单，**不自动重启** |
+| **策略宿主 × N** | `qp-exec` 的子进程（每策略 1 个） | GIL 隔离（numpy/因子计算不卡死 qp-exec 与其他策略）+ 崩溃隔离 + 生命周期（**换代 = 换进程**，彻底释放内存与 C 扩展） | 崩溃转 `STOPPED(CRASHED)`，qp-exec 仅 P1 清理该策略挂单，**不自动重启** |
 
 **为什么 `qp-monitor` 与交易参考报价留在 `qp-exec` 内**：
 - **对账器（`qp_monitor` 包）**：第一方纯 Python 代码、无额外原生依赖；数据路径独立靠单独的 `qpm` 会话，代码独立靠 R1 包边界（只拿到 `MonitorEventPort`、`LedgerReadPort`、`ExecControlPort.freeze`，拿不到解冻）。若 qp-exec 卡死或整机断电，独立本机进程也无法冻结任何东西，该看门狗职责改由**机外死人开关心跳**承担（覆盖面严格更大）。若实测出现争用，仅改 `qp_cli` 装配即可拆回子进程，契约不变。
 - **交易参考报价（`RefCache`）**：qp-exec 直接通过 `qpx` 会话订阅 WORKING 目标与在途持仓标的的参考报价、合约与日历，把 TickFlow 的故障域从交易可用性中彻底切除；若 X1 实测 `qpx` 叠加报价影响委托 RPC，退路为第二条只读网关连接，不回退 TickFlow。
 
-### 4.2 Gateway 三执行身份（L0 约束，口令两两不同）
+### 4.2 Gateway 三执行身份（Gateway 约束，口令两两不同）
 
 | 身份 | 持有进程 | `can_trade` | `observe_all` | `allow_download` | 用途 |
 |---|---|:-:|:-:|:-:|---|
@@ -139,7 +139,7 @@ flowchart LR
 
 ### 4.3 宿主模式（H1 首选 / H2 备选）与两类启动入口
 
-- **H1（M1 首选，已登录桌面进程）**：大 QMT 与 L0 Agent 本身运行在已登录桌面会话中。
+- **H1（M1 首选，已登录桌面进程）**：大 QMT 与 Gateway Agent 本身运行在已登录桌面会话中。
   - 开机启动项（`HKCU\...\Run` 或“启动”文件夹）只执行 **`qp up --web-only`**，仅确保 `qp-web` 运行，**绝不自动启动 qp-exec**；
   - 人工执行 `qp up` 或在 Web 页面点击“启动平台”，以脱离控制台、不继承句柄的方式拉起 `qp-exec`；
   - `qp-exec` 启动早期（建自己的 Job 之前）调用 `IsProcessInJob(GetCurrentProcess(), NULL, ...)`：生产配置下若已处于任意外层 Job（或查询失败）一律拒启，防止关闭终端或杀掉 Web 时连杀 qp-exec；通过后建立并加入自持的 `KILL_ON_JOB_CLOSE` Job，独自持有最后一个句柄，子进程继承成员关系；
@@ -147,9 +147,9 @@ flowchart LR
   - 计划停机由 `qp down` 或 Web 发出 `shutdown`，qp-exec 内部排空后写 `STOPPED_CLEAN/1` 自停；强杀、注销或断电一律按未清洁退出在冷启动关门。
 - **H2（备选，单 SCM 服务）**：仅在明确需要独立于桌面会话托管 qp-exec 时采用，不同时维护两套部署。将 `qp-exec` 包装为**唯一一个** Windows 原生 SCM 服务（纯 stdlib `ctypes` 宿主 `qp_cli.winsvc`，`DEMAND_START`，默认无自动重启），**永不向 SCM 开放外部停止控制**，停机同样只走 `qp-ctl` 的 `shutdown` 内部排空自停，系统关机通知只触发同一内部排空流程；qp-exec 核心代码与 H1 完全一致。
 
-**与 L0 `qmt-gateway-web` 的切分（X2 上线门）**：
-- `qp-web` 仅提供到 L0 Web 的外链，不反向代理、不共享凭据。
-- **生产环境禁止存在可访问、有效的 L0 `order_loop` 写路径**（基线 `qmt-gateway@28ec12d` 不运行包含该路由的生产 L0 Web），否则会以非 `qpx` 身份写入平台账户破坏单写者。由独立 L0 运维交付拒绝证据，平台只读核对。
+**与 `qmt-gateway-web` 的切分（X2 上线门）**：
+- `qp-web` 仅提供到 Gateway Web 的外链，不反向代理、不共享凭据。
+- **生产环境禁止存在可访问、有效的 Gateway `order_loop` 写路径**（基线 `qmt-gateway@28ec12d` 不运行包含该路由的生产 Gateway Web），否则会以非 `qpx` 身份写入平台账户破坏单写者。由独立 Gateway 运维交付拒绝证据，平台只读核对。
 
 ## 5. 分期范围
 
@@ -182,7 +182,7 @@ flowchart LR
 
 ## 6. 全局不变量（全系列共同遵守）
 
-1. **账户单写者**：每个物理账户只能由 `qp-exec` 内的唯一 `AccountActor` 写入；`<exec_db>.lock` 早于开库、晚于全部连接与任务关闭释放，绝不删锁；L3 永不绕过 qp-exec 下单；生产 L0 禁用 `order_loop`（X2）。
+1. **账户单写者**：每个物理账户只能由 `qp-exec` 内的唯一 `AccountActor` 写入；`<exec_db>.lock` 早于开库、晚于全部连接与任务关闭释放，绝不删锁；策略宿主永不绕过 qp-exec 下单；生产 Gateway 禁用 `order_loop`（X2）。
 2. **写前落盘与 `synchronous=FULL`**：目标、意图、`cid`、预占、方向锁、撤单键必须先提交 SQLite WAL `FULL` 事务，再调用 SDK；业务事件收件箱与投影提交后才推进 SDK 游标。允许对立即发出的单片合并提交减少屏障数，但绝不降低 `FULL` 耐久级别或先发后补账。
 3. **Fail-closed**：断线、游标缺口、resync、可见性变化、账户未就绪、对账未收敛、SQLite/I/O 写错、外部差额、`UNKNOWN`——只要出现任一不确定性，账户新单门立即关闭（`FROZEN`），禁止一切新单（含减仓新单）与 P3 改价撤单；本身份已知委托撤单走独立 C1/C2/C3 栅栏。证据不足时保持 `MANUAL_HOLD`。
 4. **`UNKNOWN` 立即关门不释放**：结果未知的委托同事务保留全部预占与方向锁并立即关闭该账户交易门，直到收敛为确定状态；默认不换键也不原键重发；告警阈值（30s/60s）仅用于升级，不是继续发单宽限期。
@@ -203,7 +203,7 @@ flowchart LR
 | `run_id` | 子进程实例标识 `"<boot_seq>:<n>"`，每个策略在一次 qp-exec 启动内单调递增，用于过滤迟到的派生/EOF/崩溃回调及钉住停止/重启目标 |
 | `conn_gen` | 策略会话内存租约 `"<exec_boot_id>:<n>"`（索引必须带 `strategy_id`），仅存于 qp-exec 内存，重启换 128 位 `exec_boot_id` 自动失效；意图列仅存审计与复核快照 |
 | `verified_seq` | 已核验水位：qp-exec 已证明“到此序号为止本身份可见事件已入账”，来源为 `EVENT \| REPLAY_DONE \| BARRIER_VERIFIED \| BASELINE`；`resync.next_seq - 1` 与标的级解冻均不抬高它 |
-| `StrategyTarget` | L3 提交的逻辑目标（book 级期望暴露 + `exec: ExecProfile \| None`），不含账户、业务类型或委托 |
+| `StrategyTarget` | 策略宿主提交的逻辑目标（book 级期望暴露 + `exec: ExecProfile \| None`），不含账户、业务类型或委托 |
 | `ExecProfile` / `ExecAlgo` | 目标携带的下单策略选择（`name`, `params: AlgoParams`, `urgency`, `price_guard_mode`, `max_quote_age_ms`）与 qp-exec 内纯状态机算法插件 |
 | `OrderIntent` / `OrderRequest` | qp-exec 持久化账户级意图 / 交给 `BrokerPort` 的中立委托；`cid` 对应 `client_order_id`，`cancel_key` 对应 `client_cancel_id` |
 | `BizGroup` | 券商无关业务分组（M1 仅启用 `OPEN_LONG_CASH`、`CLOSE_LONG`），在 Actor 内经 `rules.resolve_biz` 映射为显式 `OrderBiz` |
@@ -246,12 +246,12 @@ flowchart LR
 
 **W. Web 控制台、部署与 Job 托管**
 - [ ] **W1** 对等生死：`qp-web` 被杀或终端关闭时 `qp-exec` 继续运行；`qp-exec` 被杀时 `qp-web` 正常存活并按离线规则显示“最近已知 + `STALE`”（含“上轮清洁、本轮启动即崩”）；并发启动由 `<exec_db>.lock` 唯一裁定。
-- [ ] **W2** 外层 Job 自检与子树回收（W0-03）：无外层 Job 时正常启动，杀掉 `qp-exec` 后 `qp-data` 与全部 L3 全部退出；处于任意外层 Job（含嵌套）或查询失败时生产配置拒启。
+- [ ] **W2** 外层 Job 自检与子树回收（W0-03）：无外层 Job 时正常启动，杀掉 `qp-exec` 后 `qp-data` 与全部策略宿主全部退出；处于任意外层 Job（含嵌套）或查询失败时生产配置拒启。
 - [ ] **W3** `qp-ctl` 写语义：`ctx` 失配返 `E_STALE_CONTEXT`；`audit_log.request_key` 同键同摘要幂等、异参 `E_CONFLICT`；双策略激活共享配额串行拒超；`MANUAL` 暂停解除带影响预览，非 `MANUAL` 暂停与 `barrier_close`/`unfreeze` 无 Web 路径（HTTP 404）；整数 `> 2⁵³` 前后端往返无损；HTTP 防护拦截非法 `Host`/`Origin`/缺头/GET 写。
 - [ ] **W4** 不可变环境与 `qp_boot.py`：用合成 wheel 在空缓存断网完成 `RESOLVE → CREATE → INSTALL → SEAL_RUNTIME → DESCRIBE → PUBLISH`；单加载根来源核对区分 `app:<ver>` 与 `env:<env_id>`；`gc --list` 只读无删除路径。
 
 **E. 现场与上线门**
 - [ ] **E1** CREDIT 小额柜台字段、冻结解冻与实际费用核对。
 - [ ] **E2** 安全停机演练：`shutdown`（`boot_seq + shutdown_attempt`）→ P0 逐单撤单 → 静默双扫 → 串行提交点核验 → `STOPPING` → `STOPPED_CLEAN/1` 自停；`STOPPING` 后拒全部写；过期双扫回调不误完成新一轮；强杀/断电冷启动全账户 `MANUAL_HOLD` 并补 `SHUTDOWN`/`EMERGENCY`；`qp up` 不解除任何暂停。
-- [ ] **E3** **X2 上线门**：生产 L0 不运行含 `order_loop` 写路径的 Web 端点（独立 L0 运维交付证据）。
+- [ ] **E3** **X2 上线门**：生产 Gateway 不运行含 `order_loop` 写路径的 Web 端点（独立 Gateway 运维交付证据）。
 - [ ] **E4** **W0-07 磁盘与日志**：Windows Home 实盘 NTFS + Defender 开启下测得 `synchronous=FULL` 分位、防锁轮转日志不阻塞 Actor、WAL/游标写错 fail-closed、独立 `crash.log` 捕获早期崩溃。

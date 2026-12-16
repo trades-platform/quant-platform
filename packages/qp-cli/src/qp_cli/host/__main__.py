@@ -1,4 +1,4 @@
-"""`<env python> -I -m qp_cli.host ...` — L3 strategy host entry (stdio is isolated before anything else)."""
+"""`<env python> -I -m qp_cli.host ...` — strategy host entry (stdio is isolated before anything else)."""
 
 import sys
 

@@ -124,7 +124,7 @@ def build_exec_runtime_config(cfg: PlatformConfig, resolver: SecretResolver | No
 
 @dataclass
 class EnvLauncher:
-    """`StrategyLauncher`: L3 runs from its sealed environment only (single load root, doc/01 §4.2)."""
+    """`StrategyLauncher`: the strategy host runs from its sealed environment only (single load root, doc/01 §4.2)."""
 
     home: Path
     log_dir: Path

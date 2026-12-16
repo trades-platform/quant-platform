@@ -1,4 +1,4 @@
-"""Theme Registry and WCAG-locked semantic tokens (ARCH-FINAL §6.4), plus L0 dark-theme isolation."""
+"""Theme Registry and WCAG-locked semantic tokens (ARCH-FINAL §6.4), plus Gateway dark-theme isolation."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ APPEARANCE = {
     "--topbar-bg", "--topbar-fg", "--topbar-line", "--nav-active-bg", "--nav-active-fg", "--nav-active-bar",
     "--brand-bg", "--brand-fg",
 }  # fmt: skip
-L0_BG = "#0d1117"
+GATEWAY_BG = "#0d1117"
 
 
 def _blocks(css: str) -> dict[str, dict[str, str]]:
@@ -77,11 +77,11 @@ def test_presets_define_exactly_the_appearance_layer() -> None:
 
 
 @pytest.mark.parametrize("theme_id", ["warm-minimal", "warm-charcoal", "porcelain-slate", "warm-oat-gold"])
-def test_l0_isolation_light_canvas(theme_id: str) -> None:
+def test_gateway_isolation_light_canvas(theme_id: str) -> None:
     theme = THEMES[theme_id]
     for name in ("--bg", "--panel", "--panel-hd"):
         assert lum(theme[name]) > 0.7, (theme_id, name)
-        assert contrast(theme[name], L0_BG) > 14, (theme_id, name)
+        assert contrast(theme[name], GATEWAY_BG) > 14, (theme_id, name)
 
 
 TEXT_PAIRS = [

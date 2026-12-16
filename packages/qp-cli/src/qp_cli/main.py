@@ -1,6 +1,6 @@
 """`qp` console entry point.
 
-Subcommand modules are imported lazily so that `qp strat host` (the L3 strategy host, run inside a sealed
+Subcommand modules are imported lazily so that `qp strat host` (the strategy host, run inside a sealed
 strategy environment) isolates its inherited stdio before anything else is imported, and so that commands
 that never touch the execution core do not load it.
 """
@@ -91,7 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     strat = sub.add_parser("strat", help="strategy process helpers")
     sts = strat.add_subparsers(dest="strat_cmd", required=True)
-    sts.add_parser("host", help="L3 strategy host (spawned by qp-exec over inherited stdio)")
+    sts.add_parser("host", help="strategy host (spawned by qp-exec over inherited stdio)")
     return parser
 
 

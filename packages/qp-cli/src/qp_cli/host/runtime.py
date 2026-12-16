@@ -1,4 +1,4 @@
-"""L3 strategy host: drives one strategy instance over qp-link/1 (doc/02 §5, §8; doc/05 §2.3).
+"""Strategy host: drives one strategy instance over qp-link/1 (doc/02 §5, §8; doc/05 §2.3).
 
 Lifecycle: `init` (verify params hash, load the registered entry point, strict Params decode, trigger-plan
 normalization + capability check) -> `hello` -> `welcome` -> connect the qp-data feed -> `on_start` -> window

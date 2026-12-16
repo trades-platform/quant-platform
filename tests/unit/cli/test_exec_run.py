@@ -1,4 +1,7 @@
-"""`qp exec run` end to end in sim mode: real L3 host child over inherited stdio, qp-ctl start + drained shutdown."""
+"""`qp exec run` end to end in sim mode.
+
+Real strategy host child over inherited stdio, qp-ctl start + drained shutdown.
+"""
 
 from __future__ import annotations
 

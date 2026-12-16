@@ -1,6 +1,6 @@
 /* qp-web Theme Registry: appearance layer only (16 tokens per preset).
  * Every preset is a light canvas so the console is never confused with the
- * GitHub-Dark L0 Gateway workbench (#0d1117). The registry ids are fixed in
+ * GitHub-Dark Gateway workbench (#0d1117). The registry ids are fixed in
  * js/lib/theme.js; data-theme is only ever set on <html>.
  */
 :root,

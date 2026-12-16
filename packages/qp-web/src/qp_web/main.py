@@ -39,7 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help='JSON argv of the `qp deploy` prefix, e.g. ["qp","deploy","--config","qp.toml"]',
     )
-    parser.add_argument("--l0-url", default=None, help="external L0 Gateway workbench URL (plain link)")
+    parser.add_argument("--gateway-url", default=None, help="external Gateway workbench URL (plain link)")
     return parser
 
 
@@ -73,8 +73,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"qp-web: server dependencies missing ({exc.name}); install qp-web[server]\n")
         return EXIT_SERVER_EXTRA_MISSING
 
-    if args.l0_url is not None and not args.l0_url.startswith(("http://", "https://")):
-        sys.stderr.write("qp-web: --l0-url must be an http(s) URL\n")
+    if args.gateway_url is not None and not args.gateway_url.startswith(("http://", "https://")):
+        sys.stderr.write("qp-web: --gateway-url must be an http(s) URL\n")
         return EXIT_USAGE
     config = WebConfig(
         port=args.port,
@@ -83,7 +83,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ctl_port=args.ctl_port,
         launch_command=args.exec_command,
         deploy_command=args.deploy_command,
-        l0_url=args.l0_url,
+        gateway_url=args.gateway_url,
     )
     app = create_app(port=args.port, expected=expected, config=config)
     uvicorn.run(

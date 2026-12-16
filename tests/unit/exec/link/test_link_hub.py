@@ -83,7 +83,7 @@ class Handler:
 
 
 class Host:
-    """Test-side L3 host speaking qp-link/1 over the other end of a socketpair."""
+    """Test-side strategy host speaking qp-link/1 over the other end of a socketpair."""
 
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, clock: Clock) -> None:
         self.reader = reader

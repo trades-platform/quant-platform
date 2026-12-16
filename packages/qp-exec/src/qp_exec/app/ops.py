@@ -231,7 +231,10 @@ class StrategyOps:
         self._d.bus.publish("strategy_changed", (f"STRATEGY:{info.strategy_id}",))
 
     async def on_disconnect(self, info: LinkSessionInfo) -> None:
-        """L3 link lost: targets ABORTED{DISCONNECTED} and P1-cancel the strategy's orders (doc/03 §3.1 gate 3)."""
+        """Strategy-host link lost: targets ABORTED{DISCONNECTED} and P1-cancel the strategy's orders.
+
+        doc/03 §3.1 gate 3.
+        """
         self._abort_targets(info.strategy_id, AbortReason.DISCONNECTED)
         self._cleanup(info.strategy_id)
         self._d.bus.publish("strategy_changed", (f"STRATEGY:{info.strategy_id}",))
