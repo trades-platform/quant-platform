@@ -184,10 +184,10 @@ def test_websocket_is_closed() -> None:
     async def inner(scope: Any, receive: Any, send: Any) -> None:
         raise AssertionError("must not reach the app")
 
-    async def send(message: dict[str, Any]) -> None:
+    async def send(message: Any) -> None:
         sent.append(message)
 
-    async def receive() -> dict[str, Any]:
+    async def receive() -> Any:
         return {"type": "websocket.connect"}
 
     asyncio.run(GuardMiddleware(inner, port=PORT)({"type": "websocket", "headers": []}, receive, send))

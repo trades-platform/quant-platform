@@ -33,4 +33,6 @@ node_modules/
 packages/qp-web/frontend/.vite/
 packages/qp-web/frontend/coverage/
 test-results/
+playwright-report/
+blob-report/
 *.tsbuildinfo

@@ -112,3 +112,19 @@
   --scrim: rgb(9 8 7 / 0.7);
   --shadow: rgb(0 0 0 / 0.35);
 }
+
+:root[data-theme="warm-paper"],
+:root[data-theme="warm-charcoal"] {
+  --paper-surface: var(--surface);
+  --paper-edge: color-mix(in srgb, var(--line) 78%, transparent);
+  --paper-gradient: linear-gradient(
+    125deg,
+    color-mix(in srgb, var(--surface) 97%, white) 0%,
+    var(--surface) 68%,
+    var(--surface-2) 100%
+  );
+  --paper-shadow: 0 10px 24px -20px var(--shadow);
+  --paper-radius: 5px;
+  --table-pad-x: 14px;
+  --page-gutter: clamp(20px, 2vw, 28px);
+}
