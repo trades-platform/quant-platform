@@ -2348,17 +2348,32 @@
     color: var(--fg-3);
   }
 
-  .qp-write-ph {
+  .qp-write-btn {
     display: inline-flex;
     flex-direction: column;
     align-items: flex-start;
     gap: 2px;
   }
 
-  .qp-write-ph-hint {
+  .qp-write-why {
+    max-width: 28em;
     font-size: 12px;
     line-height: 16px;
     color: var(--fg-3);
+  }
+
+  .qp-write-scope {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px 12px;
+  }
+
+  .qp-cli-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 12px;
   }
 
   .qp-module-grid {
