@@ -329,3 +329,56 @@ def test_schedule_only_connection_sees_sealed_intraday_bars(kit: ModuleType) -> 
         assert [e for e in early.columns["bar_end_us"] if e > kit.t("09:00:00")] == [kit.t("09:35:00")]
 
     kit.run(scenario())
+
+
+def test_front_ratio_fails_closed_when_anchored_history_misses_pre_anchor_days(kit: ModuleType) -> None:
+    d0, d1, d2 = "20261214", "20261215", kit.DAY
+    days = (d0, d1, d2)
+    bars = (
+        [b for d in days for b in _bars(kit, kit.SYM, "1d", day=d)]
+        + [b for d in days for b in _bars(kit, kit.SYM, "5m", day=d)]
+        + [b for d in days for b in _bars(kit, kit.SYM2, "1d", day=d)]
+        + _bars(kit, SYM3, "1d", day=d2)  # listed on d2: no history before the anchor day
+    )
+
+    def dataset(fr: tuple[Bar, ...]) -> SimDataset:
+        return SimDataset(
+            calendar=TradingCalendar(market="CN_A", days=days),
+            instruments={},
+            bars=tuple(bars),
+            front_ratio_bars={d2: fr},
+        )
+
+    full = tuple(b for d in (d0, d1) for b in _bars(kit, kit.SYM, "1d", day=d))
+    clock = SimClock(kit.t("09:00:00"))
+
+    async def scenario() -> None:
+        src = SimMarketDataSource(dataset(full), clock)
+        snap = SimWindowFeed(src, clock).snapshot(0)
+        for sym, period in ((kit.SYM2, "1d"), (kit.SYM, "5m")):  # no anchored series for this (symbol, period)
+            with pytest.raises(SimDataError, match="E_HISTORY_UNAVAILABLE"):
+                await snap.bars(symbol=sym, period=period, count=100, adjust_mode="FRONT_RATIO")
+            with pytest.raises(SimDataError, match="E_HISTORY_UNAVAILABLE"):
+                await src.history(
+                    HistoryRequest(
+                        symbols=(sym,), period=period, start_us=0, end_us=kit.t("15:00:00"), adjust_mode="FRONT_RATIO"
+                    )
+                )
+        assert (
+            len(
+                (await snap.bars(symbol=kit.SYM, period="1d", count=100, adjust_mode="FRONT_RATIO")).columns["close_e4"]
+            )
+            == 2
+        )
+        ipo = await snap.bars(symbol=SYM3, period="1d", count=100, adjust_mode="FRONT_RATIO")
+        assert ipo.anchor_day == d2 and ipo.columns["close_e4"] == ()
+
+        partial = SimMarketDataSource(dataset(full[1:]), clock)  # d0 missing from the anchored series
+        with pytest.raises(SimDataError, match=r"E_HISTORY_UNAVAILABLE.*20261214"):
+            await (
+                SimWindowFeed(partial, clock)
+                .snapshot(0)
+                .bars(symbol=kit.SYM, period="1d", count=100, adjust_mode="FRONT_RATIO")
+            )
+
+    kit.run(scenario())
