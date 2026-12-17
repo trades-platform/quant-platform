@@ -1226,6 +1226,18 @@ def _scan_qp_web_contracts_allowlist(root: Path, findings: list[Finding]) -> Non
                         )
 
 
+_SDK_TEST_INTEGRATION_RE = re.compile(r"^tests/integration/test_[^/]*qmt[^/]*\.py$")
+
+
+def _is_sdk_import_allowed_test(rel: str) -> bool:
+    """Tests permitted by doc/01 §1.2 to import qmt_gateway directly."""
+    return (
+        rel.startswith("tests/unit/broker_qmt/")
+        or rel == "tests/contract/test_gateway_parity.py"
+        or bool(_SDK_TEST_INTEGRATION_RE.match(rel))
+    )
+
+
 def _scan_out_of_root_sdk(root: Path, findings: list[Finding]) -> None:
     """Scan Python files in tools/ and tests/ for direct qmt_gateway imports (dot boundary)."""
     for sub in ("tools", "tests"):
@@ -1238,6 +1250,8 @@ def _scan_out_of_root_sdk(root: Path, findings: list[Finding]) -> None:
             if not _is_within_root(file_path, root):
                 continue
             rel = _rel_posix(file_path, root)
+            if sub == "tests" and _is_sdk_import_allowed_test(rel):
+                continue
             try:
                 src = file_path.read_text(encoding="utf-8")
                 tree = ast.parse(src, filename=rel)

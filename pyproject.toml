@@ -7,8 +7,9 @@ required-version = ">=0.13.7,<0.14"
 [tool.uv.workspace]
 members = ["packages/*"]
 
-# [tool.uv.sources] — qmt-gateway-sdk source is added once the first release wheel is pinned.
+[tool.uv.sources]
 # NEVER commit a local path, directory, git, or local-file source here (G1: ci_gates lock).
+qmt-gateway-sdk = { url = "https://github.com/trades-platform/qmt-gateway/releases/download/v0.1.0-rc.1/qmt_gateway_sdk-0.1.0-py3-none-any.whl" }
 
 [dependency-groups]
 dev = [
@@ -23,9 +24,9 @@ e2e = ["playwright==1.66.0"]
 
 # ---------------------------------------------------------------- gates config
 [tool.qp-gates.sdk]
-required = false                    # Flips to true in the SAME PR that adds the SDK pin
-version = ""                        # e.g. "0.1.0"   (must equal qp-broker-qmt's ==pin)
-sha256 = ""                         # 64 hex, must equal uv.lock wheel hash
+required = true
+version = "0.1.0"
+sha256 = "07c78f09c93d2cfac988114867e04cc8b351e3068d20b5c279dd4526f6d8623f"
 allowed-url-prefixes = ["https://github.com/trades-platform/qmt-gateway/releases/download/"]
 allowed-indexes = []                # e.g. ["https://<private-index>/simple"] once qp-private exists
 
