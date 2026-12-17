@@ -51,6 +51,8 @@ jobs:
         run: uv run lint-imports
       - name: ci_gates (static policy & drift checks)
         run: uv run python tools/ci_gates.py --all
+      - name: ci_gates (online SDK SHA256SUMS check)
+        run: uv run python tools/ci_gates.py --check lock --online
       - name: verify uv.lock unmodified
         run: git diff --exit-code -- uv.lock
 
@@ -58,6 +60,8 @@ jobs:
     name: Unit & Contract Tests (${{ matrix.os }}, py${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      QP_REQUIRE_GATEWAY_PARITY: "1"
     strategy:
       fail-fast: false
       matrix:

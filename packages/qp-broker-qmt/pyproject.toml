@@ -3,7 +3,10 @@ name = "qp-broker-qmt"
 version = "0.1.0.dev0"
 description = "BrokerPort, MarketDataSource (qpd), and MonitorEventPort (qpm) adapters for qmt-gateway-sdk."
 requires-python = ">=3.11,<3.13"
-dependencies = ["qp-contracts"]
+dependencies = ["qp-contracts", "qmt-gateway-sdk==0.1.0"]
+
+[project.optional-dependencies]
+split = ["pyzmq>=26"]
 
 [tool.uv.sources]
 qp-contracts = { workspace = true }

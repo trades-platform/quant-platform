@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import re
 import shutil
 import subprocess
 import sys
@@ -173,8 +174,25 @@ def test_closure_fail_out_of_root_qmt_gateway_import(tmp_path: Path) -> None:
     _write(pkg / "__init__.py", '"""contracts."""\n')
     _write(root / "tools" / "bad_tool.py", "import qmt_gateway\n")
     _write(root / "tests" / "bad_test.py", "from qmt_gateway.sdk import Client\n")
-    findings = gates.check_closure(root)
-    assert sum(1 for f in findings if f.code == "C006") == 2
+    _write(root / "tests" / "unit" / "contracts" / "test_leak.py", "import qmt_gateway\n")
+    _write(root / "tests" / "unit" / "exec" / "test_leak.py", "from qmt_gateway import domain\n")
+    _write(root / "tests" / "contract" / "test_other.py", "import qmt_gateway\n")
+    _write(root / "tests" / "integration" / "test_other.py", "import qmt_gateway\n")
+    # Explicitly allowed test boundaries (doc/01 §1.2)
+    _write(root / "tests" / "unit" / "broker_qmt" / "test_adapter.py", "import qmt_gateway\n")
+    _write(root / "tests" / "unit" / "broker_qmt" / "sub" / "helper.py", "from qmt_gateway.sdk import client\n")
+    _write(root / "tests" / "contract" / "test_gateway_parity.py", "from qmt_gateway.domain import money\n")
+    _write(root / "tests" / "integration" / "test_qmt_gateway_adapter.py", "import qmt_gateway\n")
+
+    findings = [f for f in gates.check_closure(root) if f.code == "C006"]
+    assert {f.path for f in findings} == {
+        "tools/bad_tool.py",
+        "tests/bad_test.py",
+        "tests/unit/contracts/test_leak.py",
+        "tests/unit/exec/test_leak.py",
+        "tests/contract/test_other.py",
+        "tests/integration/test_other.py",
+    }
 
 
 def test_closure_ctl_isolation_and_web_contracts_allowlist(tmp_path: Path) -> None:
@@ -271,9 +289,11 @@ def test_meta_pass_and_fail_cases(tmp_path: Path) -> None:
     ws3 = _copy_minimal_workspace(tmp_path / "ws3")
     b_toml = ws3 / "packages" / "qp-broker-qmt" / "pyproject.toml"
     b_toml.write_text(
-        b_toml.read_text(encoding="utf-8").replace(
-            'dependencies = ["qp-contracts"]',
+        re.sub(
+            r"dependencies = \[[^\]]*\]",
             'dependencies = ["qp-contracts", "qmt-gateway-sdk==0.1.0; sys_platform == \'win32\'", "qmt-gateway"]',
+            b_toml.read_text(encoding="utf-8"),
+            count=1,
         ),
         encoding="utf-8",
     )
@@ -398,11 +418,13 @@ def test_lock_pass_and_fail_cases(tmp_path: Path) -> None:
     # L004/L005/L006: .vendor path source in pyproject.toml and uv.lock
     ws_path = _copy_minimal_workspace(tmp_path / "path_src")
     p_toml = ws_path / "pyproject.toml"
-    p_toml.write_text(
-        p_toml.read_text(encoding="utf-8")
-        + '\n[tool.uv.sources]\nqmt-gateway-sdk = { path = ".vendor/qmt_gateway_sdk-0.1.0-py3-none-any.whl" }\n',
-        encoding="utf-8",
-    )
+    p_txt = p_toml.read_text(encoding="utf-8")
+    bad_sdk_src = 'qmt-gateway-sdk = { path = ".vendor/qmt_gateway_sdk-0.1.0-py3-none-any.whl" }'
+    if "[tool.uv.sources]" in p_txt:
+        p_txt = re.sub(r"qmt-gateway-sdk\s*=\s*\{[^\n]*\}", bad_sdk_src, p_txt, count=1)
+    else:
+        p_txt += f"\n[tool.uv.sources]\n{bad_sdk_src}\n"
+    p_toml.write_text(p_txt, encoding="utf-8")
     l_path = ws_path / "uv.lock"
     l_path.write_text(
         l_path.read_text(encoding="utf-8")
@@ -438,53 +460,53 @@ def test_lock_sdk_phase_b_valid_and_failures(tmp_path: Path) -> None:
         "https://github.com/trades-platform/qmt-gateway/releases/download/v0.1.0/qmt_gateway_sdk-0.1.0-py3-none-any.whl"
     )
 
-    def _make_phase_b(name: str, *, wheel_hash: str, with_sdist: bool = False, cfg_hash: str = good_hash) -> Path:
+    def _make_phase_b(
+        name: str,
+        *,
+        wheel_hash: str,
+        with_sdist: bool = False,
+        cfg_hash: str = good_hash,
+        cfg_version: str = "0.1.0",
+        url: str = sdk_url,
+    ) -> Path:
         ws = _copy_minimal_workspace(tmp_path / name)
         # Update root pyproject.toml
         rp = ws / "pyproject.toml"
-        rp.write_text(
-            rp.read_text(encoding="utf-8")
-            .replace("required = false", "required = true")
-            .replace('version = ""', 'version = "0.1.0"')
-            .replace('sha256 = ""', f'sha256 = "{cfg_hash}"')
-            + f'\n[tool.uv.sources]\nqmt-gateway-sdk = {{ url = "{sdk_url}" }}\n',
-            encoding="utf-8",
-        )
+        rtxt = rp.read_text(encoding="utf-8")
+        rtxt = re.sub(r"required\s*=\s*(?:true|false)", "required = true", rtxt, count=1)
+        rtxt = re.sub(r'(?m)^version\s*=\s*"[^"]*"', f'version = "{cfg_version}"', rtxt, count=1)
+        rtxt = re.sub(r'(?m)^sha256\s*=\s*"[^"]*"', f'sha256 = "{cfg_hash}"', rtxt, count=1)
+        src_line = f'qmt-gateway-sdk = {{ url = "{url}" }}'
+        if "[tool.uv.sources]" in rtxt:
+            rtxt = re.sub(r"qmt-gateway-sdk\s*=\s*\{[^\n]*\}", src_line, rtxt, count=1)
+        else:
+            rtxt += f"\n[tool.uv.sources]\n{src_line}\n"
+        rp.write_text(rtxt, encoding="utf-8")
         # Update broker pyproject.toml
         bp = ws / "packages" / "qp-broker-qmt" / "pyproject.toml"
         bp.write_text(
-            bp.read_text(encoding="utf-8").replace(
-                'dependencies = ["qp-contracts"]',
+            re.sub(
+                r"dependencies = \[[^\]]*\]",
                 'dependencies = ["qp-contracts", "qmt-gateway-sdk==0.1.0"]',
+                bp.read_text(encoding="utf-8"),
+                count=1,
             ),
             encoding="utf-8",
         )
-        # Update uv.lock: attach SDK dep to qp-broker-qmt and append SDK package
+        # Update uv.lock: ensure broker depends on SDK and replace/append SDK package block
         lp = ws / "uv.lock"
-        old_broker = (
-            'name = "qp-broker-qmt"\n'
-            'version = "0.1.0.dev0"\n'
-            'source = { editable = "packages/qp-broker-qmt" }\n'
-            "dependencies = [\n"
-            '    { name = "qp-contracts" },\n'
-            "]"
+        lock_txt = lp.read_text(encoding="utf-8")
+        lock_txt = re.sub(
+            r'\n?\[\[package\]\]\nname = "qmt-gateway-sdk"\n[\s\S]*?(?=\n\[\[package\]\]|\Z)',
+            "",
+            lock_txt,
         )
-        new_broker = (
-            'name = "qp-broker-qmt"\n'
-            'version = "0.1.0.dev0"\n'
-            'source = { editable = "packages/qp-broker-qmt" }\n'
-            "dependencies = [\n"
-            '    { name = "qp-contracts" },\n'
-            '    { name = "qmt-gateway-sdk" },\n'
-            "]"
-        )
-        lock_txt = lp.read_text(encoding="utf-8").replace(old_broker, new_broker)
-        sdist_line = f'sdist = {{ url = "{sdk_url}", hash = "sha256:{wheel_hash}" }}\n' if with_sdist else ""
+        sdist_line = f'sdist = {{ url = "{url}", hash = "sha256:{wheel_hash}" }}\n' if with_sdist else ""
         lock_txt += (
             '\n[[package]]\nname = "qmt-gateway-sdk"\nversion = "0.1.0"\n'
-            f'source = {{ url = "{sdk_url}" }}\n'
+            f'source = {{ url = "{url}" }}\n'
             f"{sdist_line}"
-            f'wheels = [{{ url = "{sdk_url}", hash = "sha256:{wheel_hash}" }}]\n'
+            f'wheels = [{{ url = "{url}", hash = "sha256:{wheel_hash}" }}]\n'
         )
         lp.write_text(lock_txt, encoding="utf-8")
         return ws
@@ -500,6 +522,16 @@ def test_lock_sdk_phase_b_valid_and_failures(tmp_path: Path) -> None:
 
     ws_sdist = _make_phase_b("phase_b_sdist", wheel_hash=good_hash, with_sdist=True)
     assert "L013" in _codes(gates.check_lock(ws_sdist))
+
+    ws_bad_ver = _make_phase_b("phase_b_bad_ver", wheel_hash=good_hash, cfg_version="0.2.0")
+    assert "L011" in _codes(gates.check_lock(ws_bad_ver))
+
+    ws_bad_url = _make_phase_b(
+        "phase_b_bad_url",
+        wheel_hash=good_hash,
+        url="https://evil.example/releases/qmt_gateway_sdk-0.1.0-py3-none-any.whl",
+    )
+    assert {"L006", "L012"}.issubset(_codes(gates.check_lock(ws_bad_url)))
 
     # Member overriding root SDK source (even with marker) must fail L006
     ws_mem_ov = _make_phase_b("phase_b_mem_ov", wheel_hash=good_hash)
