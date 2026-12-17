@@ -37,6 +37,10 @@ const EMPTY_SLOT: ViewSlot = Object.freeze({
   stale: true,
   staleReason: null,
   errorCode: null,
+  fence: 0,
+  etag: null,
+  subscription: 'pending',
+  accepted: false,
 });
 
 export function useView<T = unknown>(key: string | null): ViewSlot<T> {

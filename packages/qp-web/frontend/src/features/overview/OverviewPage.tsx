@@ -24,7 +24,8 @@ import { TierAResumeDialog } from '@/components/domain/TierAResumeDialog';
 import { Button } from '@/components/ui/Button';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { useClock, useLink, useView } from '@/hooks/useRealtime';
-import { ageMsBetween, cmpDec, fmtStopwatchMs, fmtTsUs } from '@/lib/num';
+import { cmpDec } from '@/lib/num';
+import { ageMsBetween, fmtStopwatchMs, fmtTsUs } from '@/lib/time';
 import type {
   AccountGatesData,
   AuditTailData,
@@ -34,7 +35,7 @@ import type {
   RiskAndQueuesData,
   RuntimeInfoData,
   StrategySessionsData,
-} from '@/lib/types';
+} from '@/types/wire';
 
 interface ExceptionItem {
   readonly id: string;

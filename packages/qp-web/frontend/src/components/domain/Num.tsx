@@ -7,7 +7,7 @@ type NumProps =
 export function Num(props: NumProps) {
   const { value, signed = false, dir } = props;
   const nullish = value === null || value === undefined;
-  const text = props.kind === 'e4' ? fmtMoneyE4(value, signed) : fmtInt(value, signed);
+  const text = props.kind === 'e4' ? fmtMoneyE4(value, { signed }) : fmtInt(value, { signed });
   return (
     <span
       className="qp-num"
