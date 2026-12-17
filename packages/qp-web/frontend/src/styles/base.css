@@ -1,0 +1,70 @@
+/* Element-level defaults, focus ring, scroll lock and UA resets. Colours only via var() from tokens.css. */
+
+@layer base {
+  html {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 22px;
+    scrollbar-gutter: stable;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    margin: 0;
+    border-top: var(--strip-width) solid var(--strip);
+  }
+
+  /* Static background scroll lock while a modal dialog is open (pure CSS, nothing injected at runtime). */
+  :root:has(dialog[open]:modal) {
+    overflow: hidden;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  /* Programmatic focus targets (skip-link landing, page h1) are not controls: no ring around whole regions. */
+  main[tabindex="-1"]:focus-visible,
+  h1[tabindex="-1"]:focus-visible {
+    outline: none;
+  }
+
+  /* UA reset for native popovers; position comes from floating-ui via CSSOM. */
+  [popover] {
+    margin: 0;
+    inset: auto;
+    padding: 0;
+    border: 0;
+    color: inherit;
+    background: transparent;
+    overflow: visible;
+  }
+
+  dialog {
+    color: inherit;
+  }
+
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: var(--font-mono);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--ctl-border) transparent;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition-duration: 0ms !important;
+      animation-duration: 0ms !important;
+    }
+  }
+}

@@ -1,13 +1,36 @@
-import { fmtInt, fmtMoneyE4, type DecStr, type E4Str } from '@/lib/num';
+import { fmtInt, fmtMoneyE4, fmtPriceE4, fmtShareE8, type DecStr, type E4Str, type E8Str } from '@/lib/num';
 
-type NumProps =
-  | { kind?: 'int'; value: DecStr | string | null | undefined; signed?: boolean; dir?: 'up' | 'down' }
-  | { kind: 'e4'; value: E4Str | string | null | undefined; signed?: boolean; dir?: 'up' | 'down' };
+interface NumCommon {
+  readonly signed?: boolean;
+  readonly dir?: 'up' | 'down';
+  /** Minimum fraction digits, for decimal alignment within a column (see columnFracDigits). */
+  readonly frac?: number;
+}
+
+/** Discriminated by unit so a value of the wrong scale fails to compile. */
+export type NumProps =
+  | (NumCommon & { readonly kind?: 'int'; readonly value: DecStr | string | null | undefined })
+  | (NumCommon & { readonly kind: 'e4'; readonly value: E4Str | string | null | undefined })
+  | (NumCommon & { readonly kind: 'price'; readonly value: E4Str | string | null | undefined })
+  | (NumCommon & { readonly kind: 'e8'; readonly value: E8Str | string | null | undefined });
+
+function format(props: NumProps): string {
+  const opts = { signed: props.signed ?? false, ...(props.frac !== undefined ? { minFrac: props.frac } : {}) };
+  switch (props.kind) {
+    case 'e4':
+      return fmtMoneyE4(props.value, opts);
+    case 'price':
+      return fmtPriceE4(props.value, opts);
+    case 'e8':
+      return fmtShareE8(props.value, opts);
+    default:
+      return fmtInt(props.value, opts);
+  }
+}
 
 export function Num(props: NumProps) {
-  const { value, signed = false, dir } = props;
+  const { value, dir } = props;
   const nullish = value === null || value === undefined;
-  const text = props.kind === 'e4' ? fmtMoneyE4(value, { signed }) : fmtInt(value, { signed });
   return (
     <span
       className="qp-num"
@@ -15,7 +38,7 @@ export function Num(props: NumProps) {
       data-null={nullish ? 'true' : undefined}
       data-dir={nullish ? undefined : dir}
     >
-      {text}
+      {format(props)}
     </span>
   );
 }
