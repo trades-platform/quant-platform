@@ -167,12 +167,9 @@ export function StrategyWizardPage(props: StrategyWizardPageProps) {
     <section aria-label={title} className="flex flex-col gap-5" data-testid="strategy-wizard" data-mode={isNew ? 'create' : 'deploy'}>
       <PageMasthead
         eyebrow={
-          <>
-            <Link to="/strategies" className="qp-section-link">
-              策略与代次
-            </Link>
-            {isNew ? ' / 新建' : ` / ${props.strategyId} / 登记新代次`}
-          </>
+          <Link to="/strategies" className="qp-section-link">
+            策略与代次
+          </Link>
         }
         title={title}
         actions={

@@ -19,6 +19,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 
 import { Num } from '@/components/domain/Num';
+import { PageMasthead } from '@/components/domain/PageMasthead';
 import { StatusDot, StatusPill, type PillKind } from '@/components/domain/StatusPill';
 import { TierAResumeDialog } from '@/components/domain/TierAResumeDialog';
 import { Button } from '@/components/ui/Button';
@@ -248,44 +249,40 @@ export function OverviewPage() {
 
   return (
     <section aria-label="运行总览">
-      {/* Editorial Masthead */}
-      <div className="qp-masthead">
-        <div>
-          <p className="qp-eyebrow">
-            平台运行 · 第 {bootSeq} 轮 · 样本 {fmtTsUs(sampleUs)}
-          </p>
-          <h1 className="qp-page-title" tabIndex={-1}>
-            运行总览
-          </h1>
-          <p className="qp-masthead-sub">
-            执行态 <strong className="font-mono font-semibold text-[var(--fg)]">{ri.data?.exec_state ?? '—'}</strong>
-          </p>
-        </div>
-
-        <div className="qp-masthead-actions">
-          {manualPauses[0] ? (
-            <Button
-              variant="danger-outline"
-              disabled={!link.live || link.writesLocked}
-              data-testid="btn-open-resume-preview"
-              onClick={() => setResumeTarget(manualPauses[0] ?? null)}
-            >
-              <span>预览解除 MANUAL 暂停…</span>
-            </Button>
-          ) : null}
-          {startAllowed ? (
-            <Button variant="primary">
-              <UiIcon icon={Play} size={16} />
-              <span>启动平台…</span>
-            </Button>
-          ) : (
-            <Button variant="default" disabled={!canShutdown}>
-              <UiIcon icon={Power} size={16} />
-              <span>停机…</span>
-            </Button>
-          )}
-        </div>
-      </div>
+      <PageMasthead
+        title="运行总览"
+        sub={
+          <>
+            平台运行 · 第 {bootSeq} 轮 · 样本 {fmtTsUs(sampleUs)} · 执行态{' '}
+            <strong className="font-mono font-semibold text-[var(--fg)]">{ri.data?.exec_state ?? '—'}</strong>
+          </>
+        }
+        actions={
+          <>
+            {manualPauses[0] ? (
+              <Button
+                variant="danger-outline"
+                disabled={!link.live || link.writesLocked}
+                data-testid="btn-open-resume-preview"
+                onClick={() => setResumeTarget(manualPauses[0] ?? null)}
+              >
+                <span>预览解除 MANUAL 暂停…</span>
+              </Button>
+            ) : null}
+            {startAllowed ? (
+              <Button variant="primary">
+                <UiIcon icon={Play} size={16} />
+                <span>启动平台…</span>
+              </Button>
+            ) : (
+              <Button variant="default" disabled={!canShutdown}>
+                <UiIcon icon={Power} size={16} />
+                <span>停机…</span>
+              </Button>
+            )}
+          </>
+        }
+      />
 
       {/* Key Metric Ribbon (editorial hairline strip, no box wall) */}
       <div

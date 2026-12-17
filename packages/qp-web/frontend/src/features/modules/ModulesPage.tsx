@@ -288,7 +288,6 @@ export function ModulesPage() {
   return (
     <section aria-label="内部模块" className="qp-page">
       <PageMasthead
-        eyebrow={`第 ${d?.boot_seq ?? '—'} 轮`}
         title="内部模块"
       />
 

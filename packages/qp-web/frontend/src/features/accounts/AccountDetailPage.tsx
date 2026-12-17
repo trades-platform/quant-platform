@@ -301,12 +301,9 @@ export function AccountDetailPage({ accountId }: { accountId: string }) {
     <section aria-label={`账户 ${accountId}`} className="qp-page">
       <PageMasthead
         eyebrow={
-          <>
-            <Link to="/accounts" className="qp-inline-link">
-              账户与门控
-            </Link>{' '}
-            / {accountId}
-          </>
+          <Link to="/accounts" className="qp-section-link">
+            账户与门控
+          </Link>
         }
         title={`账户 ${accountId}`}
         actions={

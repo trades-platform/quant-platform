@@ -77,12 +77,9 @@ function DetailMasthead({ strategyId }: { strategyId: string }) {
   return (
     <PageMasthead
       eyebrow={
-        <>
-          <Link to="/strategies" className="qp-section-link">
-            策略与代次
-          </Link>{' '}
-          / {strategyId}
-        </>
+        <Link to="/strategies" className="qp-section-link">
+          策略与代次
+        </Link>
       }
       title={`策略 ${strategyId}`}
       actions={

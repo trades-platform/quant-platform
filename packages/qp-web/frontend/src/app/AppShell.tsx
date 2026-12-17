@@ -3,6 +3,7 @@ import { useLocation } from 'react-router';
 
 import { OFFLINE_EXEC_STATES } from '@/components/domain/ViewFrame';
 import { ReceiptDock } from '@/components/domain/ReceiptDock';
+import { RouteTitleSlot } from '@/components/domain/routeTitle';
 import { TooltipProvider } from '@/components/ui/Tooltip';
 import { useLink, useView } from '@/hooks/useRealtime';
 import type { BarriersData, RiskAndQueuesData } from '@/types/wire';
@@ -35,19 +36,22 @@ function GlobalMarkers() {
 export function AppShell({ children }: { children: ReactNode }) {
   const loc = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [titleSlot, setTitleSlot] = useState<HTMLElement | null>(null);
 
   return (
     <TooltipProvider delayDuration={300}>
       <div className="qp-shell">
         <SkipLink />
         <GlobalMarkers />
-        <TopBar onOpenDrawer={() => setDrawerOpen(true)} />
+        <TopBar onOpenDrawer={() => setDrawerOpen(true)} titleSlotRef={setTitleSlot} />
         <SideRail />
         <NavDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
         <ConnectionRibbon />
         <div className="qp-main-wrap">
           <main id="content" tabIndex={-1} className="qp-main">
-            <ErrorBoundary resetKey={loc.pathname}>{children}</ErrorBoundary>
+            <RouteTitleSlot.Provider value={titleSlot}>
+              <ErrorBoundary resetKey={loc.pathname}>{children}</ErrorBoundary>
+            </RouteTitleSlot.Provider>
           </main>
         </div>
         <ReceiptDock />

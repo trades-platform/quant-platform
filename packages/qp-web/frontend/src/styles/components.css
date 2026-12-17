@@ -297,50 +297,90 @@
   .qp-main {
     max-width: 1520px;
     margin-inline: auto;
-    padding: 0 var(--page-gutter) 48px;
+    padding: 18px var(--page-gutter) 48px;
   }
 
-  /* Page masthead */
-  .qp-masthead {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: end;
-    gap: 12px 24px;
-    padding: 28px 0 22px;
+  /* Route title: the current page's h1 sits in the top bar (filled through a portal). */
+  .qp-route-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    padding-left: 12px;
+    border-left: 1px solid var(--line);
   }
 
-  .qp-eyebrow {
+  .qp-route-title:empty {
+    display: none;
+  }
+
+  .qp-route-crumbs {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .qp-route-sep {
     font-size: 12px;
-    line-height: 18px;
-    font-weight: 600;
-    letter-spacing: 0.12em;
-    color: var(--brand);
-    margin: 0 0 8px;
+    color: var(--fg-3);
   }
 
+  .qp-route-h1 {
+    margin: 0;
+    min-width: 0;
+    font-family: var(--font-serif);
+    font-size: 16px;
+    line-height: 24px;
+    font-weight: 700;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Error fallback heading (rendered in <main> when a page crashes). */
   .qp-page-title {
     margin: 0;
     font-family: var(--font-serif);
-    font-size: clamp(28px, 2.2vw, 34px);
-    line-height: 1.2;
+    font-size: 22px;
+    line-height: 1.3;
     font-weight: 700;
-    letter-spacing: -0.025em;
     color: var(--fg);
   }
 
-  .qp-masthead-sub {
-    margin: 8px 0 0;
-    font-size: 14px;
-    line-height: 22px;
+  /* Compact page bar: optional status line + page actions (no standalone title row). */
+  .qp-page-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    padding-bottom: 14px;
+  }
+
+  .qp-page-bar .qp-route-title {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .qp-page-bar-sub {
+    margin: 0;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 18px;
     color: var(--fg-2);
   }
 
-  .qp-masthead-actions {
+  .qp-page-bar-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 10px;
     justify-content: flex-end;
+    margin-left: auto;
   }
 
   /* Editorial Metric Ribbon (replaces 4 equal wireframe boxes) */
@@ -1170,9 +1210,6 @@
     }
     .qp-metric-ribbon {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .qp-masthead {
-      grid-template-columns: 1fr;
     }
     .qp-btn {
       min-height: 44px;

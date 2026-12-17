@@ -37,7 +37,7 @@ def test_scenario6_hot_upgrade_locks_writes_and_routes_never_404(
     # Client-side navigation across all 8 route groups must NOT 404 (single-entry bundle, zero lazy chunks)
     for nav_label in ("策略与代次", "委托与队列", "账户与门控", "内部模块", "运维控制", "运行总览"):
         page.locator("aside.qp-rail").get_by_role("link", name=nav_label).click()
-        page.locator("main h1").first.wait_for(state="visible", timeout=5_000)
+        page.locator("h1").first.wait_for(state="visible", timeout=5_000)
         assert page.locator('.qp-ribbon[data-kind="hot-upgrade"]').is_visible()
 
     probes.assert_clean(page)
