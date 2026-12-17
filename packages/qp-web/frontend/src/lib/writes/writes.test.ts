@@ -188,8 +188,19 @@ describe('lib/writes classify, receipts, envelope, submit', () => {
     expect(led.blocking('strat-stop', 'STRATEGY:t')).toBeNull();
     expect(led.blocking('pause', 'GLOBAL')).toBeNull();
     expect(led.blocking('freeze', 'ACCOUNT:a')).toBeNull();
+    led.add({
+      request_key: 'web.3',
+      action: 'strat-start',
+      scope_key: 'STRATEGY:p',
+      state: 'UNKNOWN',
+      web_instance: 'w',
+      build_id: 'b',
+      boot_seq: '3',
+      audit_outcome: 'PRIOR_BOOT',
+    });
+    expect(led.blocking('strat-start', 'STRATEGY:p')).toBeNull();
     led.voidMismatched({ web_instance: 'w', build_id: 'b', boot_seq: '4' });
-    expect(led.list().map((r) => r.state)).toEqual(['VOID', 'VOID']);
+    expect(led.list().map((r) => r.state)).toEqual(['VOID', 'VOID', 'VOID']);
   });
 
   it('freezeEnvelope builds exact 4-key body, forbids reuse, and submitWrite aborts GETs + persists SHA-256 PENDING', async () => {

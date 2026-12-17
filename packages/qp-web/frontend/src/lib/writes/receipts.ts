@@ -112,9 +112,15 @@ export class ReceiptLedger {
   /**
    * An unresolved UNKNOWN receipt for the same (action, scope_key) blocks re-opening that write,
    * except pause and freeze which are always allowed as protective stop-loss actions.
+   * A PRIOR_BOOT audit outcome is resolved for this purpose and never blocks.
    */
   blocking(action: string, scopeKey: string): ReceiptRecord | null {
     if (action === 'pause' || action === 'freeze') return null;
-    return this.list().find((r) => r.state === 'UNKNOWN' && r.action === action && r.scope_key === scopeKey) ?? null;
+    return (
+      this.list().find(
+        (r) =>
+          r.state === 'UNKNOWN' && r.action === action && r.scope_key === scopeKey && r.audit_outcome !== 'PRIOR_BOOT',
+      ) ?? null
+    );
   }
 }
