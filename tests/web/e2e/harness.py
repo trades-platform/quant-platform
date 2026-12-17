@@ -15,21 +15,32 @@ from typing import Any
 import uvicorn
 from tests.unit.web.webkit import BOOT_ID, DB_ID, FakeExec
 
-from qp_contracts.ctl.actions import AccountGatesResult
+from qp_contracts.ctl.actions import AccountGatesResult, OpenIntentsResult
 from qp_contracts.ctl.canonical import with_resume_preview_digest
 from qp_contracts.enums import (
     AccountType,
     BlockedReason,
+    CancelState,
+    DispatchState,
     ExecLifecycleState,
     ExecState,
     HostState,
+    InstrumentClass,
+    OrderBiz,
+    OrderState,
     PauseKind,
+    PriceType,
     Readiness,
+    Side,
     TargetState,
 )
 from qp_contracts.model.common import ExecDomain
 from qp_contracts.model.ctl_views import (
+    AccountCapsView,
     AccountGateView,
+    AccountStaticView,
+    ActivityPage,
+    ActivityRecordView,
     ActorRuntimeView,
     AnomalyRowView,
     AuditEntryView,
@@ -37,13 +48,24 @@ from qp_contracts.model.ctl_views import (
     BarrierRowView,
     BarriersView,
     BaselinesView,
+    BookCashRowView,
+    BookLedgerView,
+    BookPositionRowView,
     ChildProcRuntimeView,
     CurrentTargetRef,
     DataSourceHealthView,
+    DataSubscribersPage,
+    DataSubscriberView,
+    DirectionLockView,
+    EnvRefItem,
+    EnvRefsView,
+    LedgerDetailView,
     LongOperationsView,
     LongOperationView,
     ObsStatus,
+    OpenIntentView,
     PauseRowView,
+    PlatformConfigView,
     PreviewAccount,
     PreviewLeg,
     PreviewPath,
@@ -65,6 +87,7 @@ from qp_contracts.model.ctl_views import (
     StrategyProcessView,
     StrategySessionsView,
     StrategySessionView,
+    UnallocatedView,
 )
 from qp_contracts.model.facts import ReadinessFact, SessionFact
 from qp_web.meta import Expected
@@ -73,6 +96,22 @@ from qp_web.server import create_app
 
 DOMAIN_MAIN = ExecDomain(broker_id="sim", gateway_id="gw_sh_01", identity="qpx-cn-a")
 DOMAIN_BACKUP = ExecDomain(broker_id="sim", gateway_id="gw_sz_02", identity="qpx-cn-b")
+ACCOUNTS = ("acc_alpha", "acc_beta", "acc_gamma")
+HEAD_CURSOR = (1 << 63) - 1
+CAPS = tuple(
+    AccountCapsView(
+        account_id=acc,
+        biz=(OrderBiz.BUY, OrderBiz.SELL)
+        if acc != "acc_gamma"
+        else (OrderBiz.COLLATERAL_BUY, OrderBiz.COLLATERAL_SELL, OrderBiz.MARGIN_BUY),
+        price_types=(PriceType.LIMIT, PriceType.SH_BEST5_IOC, PriceType.SZ_IOC),
+        markets=("SH", "SZ"),
+        instrument_classes=(InstrumentClass.MAIN, InstrumentClass.ETF),
+        orders_per_min=120,
+        cancels_per_min=60,
+    )
+    for acc in ACCOUNTS
+)
 
 
 def _now_us() -> int:
@@ -121,7 +160,7 @@ def build_fake_exec(scenario: str) -> FakeExec:
                 ReadinessFact(domain=DOMAIN_MAIN, account_id="acc_beta", readiness=Readiness.READY, state_ver=9),
                 ReadinessFact(domain=DOMAIN_BACKUP, account_id="acc_gamma", readiness=Readiness.READY, state_ver=4),
             ),
-            caps=(),
+            caps=CAPS,
             ref=RuntimeRefView(obs=obs_ok, subscribed_cnt=312, subscribe_cap=1000, ref_gen=8, stale_cnt=0),
             recon=RuntimeReconView(obs=obs_ok, last_verify_us=t - 25_000_000, open_anomalies=1 if is_hold else 0),
             alert=RuntimeAlertView(obs=obs_ok, queue_depth=0, last_heartbeat_us=t - 10_000_000),
@@ -453,6 +492,210 @@ def build_fake_exec(scenario: str) -> FakeExec:
             )
         )
 
+    def handle_open_intents(req: Any) -> OpenIntentsResult:
+        acc = req.params.account_id
+        t = now
+        rows: list[OpenIntentView] = []
+        if acc == "acc_alpha":
+            rows = [
+                OpenIntentView(
+                    cid="ae1:105:1092:1",
+                    account_id=acc,
+                    strategy_id="alpha_meanrev",
+                    book="main",
+                    generation=4,
+                    target_id=1092,
+                    symbol="600519.SH",
+                    biz=OrderBiz.BUY,
+                    side=Side.BUY,
+                    qty=9_007_199_254_740_993,
+                    filled_qty=200,
+                    price_e4=16_889_000,
+                    dispatch_state=DispatchState.ACKED,
+                    gateway_state=OrderState.PARTIALLY_FILLED,
+                    created_us=t - 40_000_000,
+                ),
+                OpenIntentView(
+                    cid="ae1:105:1092:2",
+                    account_id=acc,
+                    strategy_id="alpha_meanrev",
+                    book="main",
+                    generation=4,
+                    target_id=1092,
+                    symbol="510300.SH",
+                    biz=OrderBiz.SELL,
+                    side=Side.SELL,
+                    qty=5_000,
+                    price_e4=39_870,
+                    dispatch_state=DispatchState.UNKNOWN if is_hold else DispatchState.ACKED,
+                    gateway_state=None if is_hold else OrderState.ACCEPTED,
+                    cancel_state=CancelState.DEFERRED if is_hold else CancelState.NONE,
+                    created_us=t - 25_000_000,
+                ),
+            ]
+        elif acc == "acc_beta":
+            rows = [
+                OpenIntentView(
+                    cid="cr5:105:88:1",
+                    account_id=acc,
+                    strategy_id="csi500_rot",
+                    book="main",
+                    generation=2,
+                    target_id=88,
+                    symbol="000001.SZ",
+                    biz=OrderBiz.BUY,
+                    side=Side.BUY,
+                    qty=1_200,
+                    price_e4=118_500,
+                    dispatch_state=DispatchState.DISPATCHING,
+                    created_us=t - 3_000_000,
+                ),
+            ]
+        return OpenIntentsResult(items=tuple(rows), truncated=False, total=len(rows))
+
+    def cash_rows(acc: str) -> tuple[BookCashRowView, ...]:
+        if acc == "acc_gamma":
+            return ()
+        sid = "alpha_meanrev" if acc == "acc_alpha" else "csi500_rot"
+        return (
+            BookCashRowView(
+                account_id=acc,
+                strategy_id=sid,
+                book="main",
+                budget_cap_e4=20_000_000_000,
+                settled_cash_e4=9_007_199_254_740_993 if acc == "acc_alpha" else 8_123_456_700,
+                reserved_cash_e4=1_234_500,
+                pending_fill_cash_e4=-33_778_000,
+                fee_est_e4=4_210,
+                commission_obs_e4=3_900,
+                commission_obs_missing_cnt=0,
+                fee_settled_e4=12_500,
+                fee_adj_e4=0,
+                realized_pnl_e4=-25_000 if acc == "acc_alpha" else 1_843_300,
+            ),
+        )
+
+    def position_rows(acc: str) -> tuple[BookPositionRowView, ...]:
+        if acc != "acc_alpha":
+            return ()
+        return (
+            BookPositionRowView(
+                account_id=acc,
+                strategy_id="alpha_meanrev",
+                book="main",
+                symbol="600519.SH",
+                total_qty=300,
+                yesterday_sellable_qty=200,
+                today_bought_qty=100,
+                reserved_sell_qty=0,
+                pending_fill_signed_qty=200,
+                avg_cost_e4=16_889_000,
+            ),
+            BookPositionRowView(
+                account_id=acc,
+                strategy_id="alpha_meanrev",
+                book="main",
+                symbol="510300.SH",
+                total_qty=12_000,
+                yesterday_sellable_qty=12_000,
+                today_bought_qty=0,
+                reserved_sell_qty=5_000,
+                pending_fill_signed_qty=0,
+                avg_cost_e4=39_125,
+            ),
+        )
+
+    def handle_book_ledger(req: Any) -> BookLedgerView:
+        acc = req.params.account_id
+        return BookLedgerView(account_id=acc, cash_rows=cash_rows(acc), position_rows=position_rows(acc))
+
+    def handle_ledger_detail(_req: Any) -> LedgerDetailView:
+        return LedgerDetailView(
+            cash_rows=tuple(r for a in ACCOUNTS for r in cash_rows(a)),
+            position_rows=tuple(r for a in ACCOUNTS for r in position_rows(a)),
+            direction_locks=(
+                DirectionLockView(
+                    entity_id="ent_alpha", symbol="600519.SH", side="BUY", account_id="acc_alpha", local_order_id=77
+                ),
+            ),
+            unallocated=(UnallocatedView(account_id="acc_alpha", cash_delta_e4=-5_000, positions=()),),
+        )
+
+    def handle_activity(req: Any) -> ActivityPage:
+        t = now
+        kind = req.params.kind
+        older = req.params.before is not None and req.params.before < HEAD_CURSOR
+        base = t - (3_600_000_000 if older else 60_000_000)
+        items = tuple(
+            ActivityRecordView(
+                kind=kind,
+                record_id=f"{kind[0]}-{'old' if older else 'new'}-{i}",
+                ts_us=base - i * 30_000_000,
+                account_id="acc_alpha" if i % 2 == 0 else "acc_beta",
+                strategy_id="alpha_meanrev" if i % 2 == 0 else "csi500_rot",
+                book="main",
+                generation=4 if i % 2 == 0 else 2,
+                target_id=1090 - i,
+                symbol="600519.SH" if i % 2 == 0 else "000001.SZ",
+                summary=f"{kind} {'BUY 100 FILLED' if i % 2 == 0 else 'SELL 200 CANCELLED'}",
+            )
+            for i in range(3)
+        )
+        return ActivityPage(items=items, next_before=None if older else base - 3 * 30_000_000)
+
+    def handle_env_refs(_req: Any) -> EnvRefsView:
+        return EnvRefsView(
+            catalog_ver=3,
+            items=(
+                EnvRefItem(env_id="c4" * 32, refs=("alpha_meanrev@4", "csi500_rot@2")),
+                EnvRefItem(env_id="9e" * 32, refs=()),
+            ),
+        )
+
+    def handle_subscribers(_req: Any) -> DataSubscribersPage:
+        t = now
+        return DataSubscribersPage(
+            items=(
+                DataSubscriberView(
+                    strategy_id="alpha_meanrev", queue_depth=0, dropped_cnt=0, last_delivered_us=t - 200_000
+                ),
+                DataSubscriberView(
+                    strategy_id="csi500_rot", queue_depth=3, dropped_cnt=12, last_delivered_us=t - 900_000
+                ),
+            )
+        )
+
+    def handle_platform_config(_req: Any) -> PlatformConfigView:
+        return PlatformConfigView(
+            config_sha256="a1" * 32,
+            accounts=(
+                AccountStaticView(
+                    account_id="acc_alpha",
+                    account_type=AccountType.STOCK,
+                    entity_id="ent_alpha",
+                    enabled_biz=(OrderBiz.BUY, OrderBiz.SELL),
+                    capital_cap_e4=50_000_000_000,
+                ),
+                AccountStaticView(
+                    account_id="acc_beta",
+                    account_type=AccountType.STOCK,
+                    entity_id="ent_beta",
+                    enabled_biz=(OrderBiz.BUY, OrderBiz.SELL),
+                    capital_cap_e4=20_000_000_000,
+                ),
+                AccountStaticView(
+                    account_id="acc_gamma",
+                    account_type=AccountType.CREDIT,
+                    entity_id="ent_gamma",
+                    enabled_biz=(OrderBiz.COLLATERAL_BUY, OrderBiz.COLLATERAL_SELL, OrderBiz.MARGIN_BUY),
+                    capital_cap_e4=30_000_000_000,
+                ),
+            ),
+            enabled_algos=("twap", "pov"),
+            max_legs=8,
+            max_strategies=16,
+        )
+
     fx = FakeExec(boot_seq=105)
     fx.handlers = {
         "runtime_info": handle_runtime_info,
@@ -464,6 +707,13 @@ def build_fake_exec(scenario: str) -> FakeExec:
         "operations": handle_operations,
         "audit_tail": handle_audit,
         "resume_preview": handle_resume_preview,
+        "open_intents": handle_open_intents,
+        "book_ledger": handle_book_ledger,
+        "ledger_detail": handle_ledger_detail,
+        "activity": handle_activity,
+        "env_refs": handle_env_refs,
+        "data_subscribers": handle_subscribers,
+        "platform_config": handle_platform_config,
     }
     return fx
 
@@ -510,7 +760,15 @@ async def run_server(port: int, scenario: str) -> None:
                 "baselines",
                 "risk_and_queues",
                 "operations?active_only=true",
+                "operations",
                 "audit_tail",
+                "platform_config",
+                "ledger_detail",
+                "env_refs",
+                "data_subscribers",
+                *(f"open_intents?account_id={a}" for a in ACCOUNTS),
+                *(f"book_ledger?account_id={a}" for a in ACCOUNTS),
+                f"activity?before={HEAD_CURSOR}&kind=orders",
             ):
                 await rt.cache.read_through(parse_full_key(key))
                 await asyncio.sleep(0.2)
