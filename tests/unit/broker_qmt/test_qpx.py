@@ -494,7 +494,8 @@ def test_gsdk1_authenticated_precedes_replay_facts_and_handles_own_ext_and_resyn
         assert sink.facts[2].cid is None
 
         assert isinstance(sink.facts[3], ResyncFact)
-        assert sink.facts[3].coord.segment == 0
+        assert sink.facts[3].coord.segment == 1
+        assert sink.facts[3].coord.seq == 9
         assert sink.facts[3].next_seq == 10
         assert sink.facts[3].reason == "SERVER_RESYNC"
 
@@ -872,6 +873,69 @@ def test_scan_orders_trades_read_stream_and_account_view() -> None:
         assert client.debts_called == 1
         assert credit_view.debts.value is not None and len(credit_view.debts.value) == 1
         _assert_no_float(credit_view)
+
+        await port.close()
+
+    asyncio.run(run())
+
+
+def test_package_exports_and_segment_seeding() -> None:
+    import qp_broker_qmt
+
+    for name in (
+        "QmtBrokerConfig",
+        "QmtDataConfig",
+        "QmtMonitorConfig",
+        "QmtBrokerPort",
+        "QmtMarketDataSource",
+        "QmtMonitorEventPort",
+    ):
+        assert name in qp_broker_qmt.__all__
+        assert hasattr(qp_broker_qmt, name)
+
+    async def run() -> None:
+        port, box = _make_port(boot_seq=2)
+        with pytest.raises(ValueError, match="non-negative int"):
+            port.seed_segments({"acc_s1": -1})
+        with pytest.raises(ValueError, match="non-negative int"):
+            port.seed_segments({"acc_s1": True})
+
+        port.seed_segments({"acc_s1": 3})
+        sink = _RecordingSink()
+        await port.open(sink, ["acc_s1"], "STORED")
+        with pytest.raises(RuntimeError, match="open"):
+            port.seed_segments({"acc_s1": 4})
+
+        client = box[0]
+        client.simulate_establish(1, gateway_id="gw-1", session_epoch="ep-2", cursors={"acc_s1": 5})
+        assert client.handlers.on_event is not None
+        res = client.handlers.on_event(
+            NbEvent(
+                acc="acc_s1",
+                seq=6,
+                pseq=5,
+                type="order_update",
+                ts_us=1_700_000_001_000_000,
+                payload=_order_snap(),
+                own="qpx-g1",
+            )
+        )
+        assert res is not None
+        await res
+        client.simulate_live(cursors={"acc_s1": 6})
+        await asyncio.sleep(0)
+
+        order_fact = next(f for f in sink.facts if isinstance(f, OrderFact))
+        replay_done = next(f for f in sink.facts if isinstance(f, ReplayDoneFact))
+        assert order_fact.coord.segment == 3
+        assert replay_done.coord.segment == 3
+
+        assert client.handlers.on_resync is not None
+        r_res = client.handlers.on_resync("acc_s1", 1, "server_resync")
+        assert r_res is not None
+        await r_res
+        resync = next(f for f in sink.facts if isinstance(f, ResyncFact))
+        assert (resync.coord.segment, resync.coord.seq, resync.next_seq) == (4, 0, 1)
 
         await port.close()
 
