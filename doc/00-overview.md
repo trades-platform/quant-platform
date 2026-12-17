@@ -162,7 +162,7 @@ flowchart LR
 | 委托与算法 | 仅 `PriceType.LIMIT`；默认 `DirectLimit`（单 `(账户, strategy, book, 标的)` 至多 1 张活动单，支持 `max_slice_qty` 顺序切分）；`TwapFixed`、`LimitWithChase` 须通过 G3 仿真并在 book 白名单显式放行；越界拒收整个目标 | 市价/保护价、`VwapCurve`/`PovDynamic`/`Iceberg`、越界自动降级、算法进度跨重启恢复 |
 | 目标与路由 | 仅 `FULL` 目标；每策略 1 个固定 `book`（配置随代次版本化）；仅静态 `SPLIT` 路由（不迁仓、不提前取整）；禁止共享子单与内部划转（无可达代码路径） | `DELTA` 目标、多 book、`SHADOW` 影子代次、`PRIMARY_FAILOVER`、共享子单、内部划转 |
 | 链路与控制 | `qp-link/1` 走继承 stdio 管道 + `init → hello → welcome`；`DataFeed` 走回环 TCP + `feed_changed`；`qp-ctl/1` 走 `127.0.0.1` 回环 TCP（无鉴权、`ctx` 校验、`audit_log.request_key` 去重 + 精确版本 CAS）；禁用 `link_outbox` | 持久回报 `link_outbox` 重放、TLS/mTLS、远程访问鉴权 |
-| 数据源 | `qp-exec` 内 `RefCache` 直连网关获取 `REFERENCE`；`qp-data` 子进程对接 `TickFlow`（`SIGNAL` 静态绑定）与 `qmt_qpd`（兜底），按需拉取缓存、防混料、`SOURCE_CHANGED`+`GAP` | Parquet/DuckDB 历史库、ZMQ PUB/SUB 总线、离线批量下载、多源自动热切换 |
+| 数据源 | `qp-exec` 内 `RefCache` 直连网关获取 `REFERENCE`；`qp-data` 子进程对接 `TickFlow`（`SIGNAL` 静态绑定）与 `qmt_qpd`（兜底），按需拉取缓存、七周期（`1m`–`1d`）聚合、源头直取等比前复权（`NONE` / `FRONT_RATIO`，平台不本地复权）、防混料、`SOURCE_CHANGED`+`GAP` | Parquet/DuckDB 历史库、ZMQ PUB/SUB 总线、离线批量下载、多源自动热切换 |
 | Web 与策略部署 | `qp-web`（WM-A 只读与离线语义 + WM-B 关门/`MANUAL` 解除/停机/策略启停切代 + WM-C 静态 wheelhouse 创建向导、不可变 `envs/<env_id>/` 6 阶段构建、上次运行清单）；`warm-paper`（默认）/`warm-charcoal` 双主题（不跟随系统深色）；M1 禁破坏性环境删除（仅 `gc --list`） | 带互斥锁的环境删除（静态发布模型始终不在运行期构建源码） |
 | 告警与验证 | qp-exec 有界告警线程 → Webhook + 机外死人开关心跳；离线同仿真双跑规范化意图日志与期末账本等价验证（G3）；Windows Home 实机验证（G4） | 实时纸面、`qp replay` 逐输入实盘回放 |
 
@@ -171,7 +171,7 @@ flowchart LR
 - 按“账户 × `OrderBiz`”逐项解禁两融（须先完成柜台字段、券源、维持担保比例与异步释放实测）；
 - `SHADOW` 影子代次与晋升、`link_outbox` 回报重放、`DELTA` 目标、多 book、持久化算法进度；
 - `VwapCurve`/`PovDynamic`/`Iceberg` 算法插件、显式开关下的现金现货内部划转与完整 `merge_key` 共享子单；
-- `qp_data.store`（Parquet/DuckDB 原始不复权列存 + 动态复权）、ZMQ PUB/SUB 总线、多源优先级自动热切换；
+- `qp_data.store`（Parquet/DuckDB 历史落盘，只保存数据源给出的价格，不做本地复权）、ZMQ PUB/SUB 总线、多源优先级自动热切换；
 - 实时纸面与 `qp replay` 逐输入回放；满足跨进程互斥条件的环境 GC 删除。
 
 ### 5.3 M3+ · 跨机、多节点与多券商
