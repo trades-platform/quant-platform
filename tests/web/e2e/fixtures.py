@@ -52,6 +52,7 @@ from qp_contracts.model.ctl_views import (
     BookLedgerView,
     BookPositionRowView,
     ChildProcRuntimeView,
+    ConfigBlobView,
     CurrentTargetRef,
     DataSourceHealthView,
     DataSubscribersPage,
@@ -877,12 +878,25 @@ def build_fake_exec(state: HarnessState) -> FakeExec:
             next_before=None,
         )
 
+    def handle_config_blob(req: Any) -> ConfigBlobView:
+        t = state.now_us()
+        raw_kind = getattr(req.params, "kind", "PARAMS")
+        kind: Literal["PARAMS", "BOOK_CONFIG"] = "BOOK_CONFIG" if raw_kind == "BOOK_CONFIG" else "PARAMS"
+        sha = getattr(req.params, "sha256", "11" * 32)
+        body = (
+            '{"account_id":"acc_alpha","max_notional_e4":"50000000000"}'
+            if kind == "BOOK_CONFIG"
+            else '{"lookback":20,"threshold":1.5}'
+        )
+        return ConfigBlobView(kind=kind, sha256=sha, body=body, created_us=t - 7_200_000_000)
+
     fx = FakeExec(boot_seq=state.boot_seq, drop_on_write=(sc == "unknown"))
     fx.handlers = {
         "runtime_info": handle_runtime_info,
         "strategy_sessions": handle_sessions,
         "strategy_catalog": handle_catalog,
         "strategy_generations": handle_strategy_generations,
+        "config_blob": handle_config_blob,
         "account_gates": handle_gates,
         "open_intents": handle_open_intents,
         "book_ledger": handle_book_ledger,

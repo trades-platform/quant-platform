@@ -386,9 +386,10 @@ function JobLog({ jobId }: { jobId: string }) {
   const [state, setState] = useState<{ text: string | null; error: string | null } | null>(null);
   useEffect(() => {
     const ctl = new AbortController();
-    void getJson<DeployJobView>(`/api/deploy/jobs/${encodeURIComponent(jobId)}`, ctl.signal).then((r) => {
+    void getJson<{ job?: DeployJobView } & Partial<DeployJobView>>(`/api/deploy/jobs/${encodeURIComponent(jobId)}`, ctl.signal).then((r) => {
       if (ctl.signal.aborted) return;
-      setState(r.http === 200 && r.body ? { text: r.body.log_tail ?? null, error: null } : { text: null, error: `HTTP_${r.http ?? 'NETWORK'}` });
+      const job = r.body?.job ?? r.body;
+      setState(r.http === 200 && job ? { text: job.log_tail ?? null, error: null } : { text: null, error: `HTTP_${r.http ?? 'NETWORK'}` });
     });
     return () => ctl.abort();
   }, [jobId]);

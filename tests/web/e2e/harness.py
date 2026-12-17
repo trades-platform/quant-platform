@@ -221,7 +221,9 @@ async def _serve_async(
         if fast_drop
         else Timing(per_key_min_interval_s=0.05)
     )
-    deploy_cmd = (sys.executable, "-m", "tests.web.e2e._fake_deploy") if state.scenario == "wizard" else None
+    deploy_cmd = (
+        (sys.executable, "-m", "tests.web.e2e._fake_deploy") if state.scenario not in OFFLINE_SCENARIOS else None
+    )
     if deploy_cmd is not None:
         os.environ["QP_E2E_JOBS_DIR"] = str(qp_home / "jobs")
 
