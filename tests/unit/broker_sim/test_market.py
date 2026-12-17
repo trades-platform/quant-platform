@@ -217,7 +217,7 @@ def test_source_switch_marks_interrupted_windows_and_status_precedes_close(kit: 
 
 
 def test_contiguous_delivery_watermark_and_frozen_snapshots(kit: ModuleType) -> None:
-    clock = SimClock(kit.t("09:30:00"))
+    clock = SimClock(kit.t("09:25:00"))  # observed before the open: the first window is complete
     src = SimMarketDataSource(_dataset(kit), clock, allowed_lateness_us=LATE)
     feed = SimWindowFeed(src, clock)
     feed.reorder_same_instant = True
@@ -267,13 +267,13 @@ def test_partial_start_subscription_and_session_calendar(kit: ModuleType) -> Non
         await clock.run_until(kit.t("10:10:00") + LATE)
         await sub.close()
         await clock.run_until(kit.t("10:15:00") + LATE)
-        with pytest.raises(SimDataError):
+        with pytest.raises(SimDataError, match="E_UNSUPPORTED"):
             await feed.subscribe_windows(
                 group_id="x",
                 symbols=[kit.SYM],
-                periods=["15m"],
+                periods=["1w"],  # type: ignore[list-item]
                 on_close=host.on_close,
-                on_status=host.on_status,  # type: ignore[list-item]
+                on_status=host.on_status,
             )
 
     kit.run(scenario())
