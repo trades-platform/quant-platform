@@ -159,6 +159,7 @@ from qp_contracts.money import (
     trunc_div,
 )
 from qp_contracts.rules import (
+    BAR_PERIODS,
     BIZ_GROUPS,
     CN_A_SESSION_TEMPLATE_VER,
     CN_A_UTC_OFFSET_SEC,
@@ -182,6 +183,7 @@ from qp_contracts.rules import (
     lot_rule,
     normalize_trigger_plan,
     notional_to_shares,
+    periods_due_at,
     reference_block,
     resolve_biz,
     round_buy_qty,
@@ -189,6 +191,9 @@ from qp_contracts.rules import (
     validate_price_fields,
     weight_to_shares,
     window_for_event_us,
+    windows_enclosing,
+    windows_for_event_us,
+    windows_touched,
 )
 from qp_contracts.wire.errors import WireCode, WireError
 from qp_contracts.wire.frame import (
@@ -1720,6 +1725,31 @@ def _gen_trigger_golden(out_dir: Path) -> None:
                 "errors": [_rule_err_dict(e) for e in errs_ok],
             },
             "dup_focus_errors": [_rule_err_dict(e) for e in errs_dup_focus],
+            "bar_periods": list(BAR_PERIODS),
+            "windows_count": {p: len(bar_windows(day, p)) for p in BAR_PERIODS},
+            "windows_120m": [list(pair) for pair in bar_windows(day, "120m")],
+            "windows_1d": [list(pair) for pair in bar_windows(day, "1d")],
+            "event_windows": [
+                {"hms": h, "wins": [[p, list(w)] for p, w in windows_for_event_us(day, at_us(day, h))]}
+                for h in ("09:30:00", "10:30:00", "11:30:00", "12:00:00", "13:00:00", "14:59:59", "15:00:00")
+            ],
+            "periods_due": [
+                {"hms": h, "periods": list(periods_due_at(day, at_us(day, h)))}
+                for h in ("09:31:00", "09:35:00", "10:30:00", "11:30:00", "12:00:00", "14:00:00", "15:00:00")
+            ],
+            "rule_a_enclosing": [
+                {"ts_us": ts, "wins": [[p, list(w)] for p, w in windows_enclosing(day, ts)]}
+                for ts in (at_us(day, "10:17:00") + 1, at_us(day, "10:30:00"), at_us(day, "12:10:00"))
+            ],
+            "rule_b_touched": [
+                {"lo_us": lo, "hi_us": hi, "wins": [[p, list(w)] for p, w in windows_touched(day, lo, hi)]}
+                for lo, hi in (
+                    (at_us(day, "12:10:00"), at_us(day, "13:00:00")),
+                    (at_us(day, "13:00:00"), at_us(day, "13:00:02")),
+                    (at_us(day, "11:30:00"), at_us(day, "11:30:00")),
+                    (at_us(day, "15:00:00"), None),
+                )
+            ],
         },
     )
 

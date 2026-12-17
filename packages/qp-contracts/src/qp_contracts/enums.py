@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Literal
+from typing import Final, Literal
 
 
 class AccountType(StrEnum):
@@ -218,3 +218,24 @@ DesiredState = Literal["STOPPED", "RUNNING"]
 ProcState = Literal["ABSENT", "STARTING", "LIVE", "STOPPING", "EXITED", "CRASHED", "SWITCHING"]
 LongOpState = Literal["ACCEPTED", "RUNNING", "SUCCEEDED", "FAILED", "TIMED_OUT", "INTERRUPTED"]
 GenerationState = Literal["REGISTERED", "ACTIVE", "RETIRED"]
+
+# Market data periods and price adjustment (ARCH-DATA §2). The seven bar periods are the whole vocabulary for
+# window triggers, live aggregation and history; weekly/monthly bars and ticks stay on the NONE-only passthrough.
+BarPeriod = Literal["1m", "5m", "15m", "30m", "60m", "120m", "1d"]
+# One-to-one with QMT `DividendType` (none/front/back/front_ratio/back_ratio) and the TickFlow SDK `AdjustType`.
+AdjustMode = Literal["NONE", "FRONT", "BACK", "FRONT_RATIO", "BACK_RATIO"]
+# Hard ceiling for M1: a read is served only for `adjust_mode in (caps.supported_adjust_modes & M1_ADJUST_MODES)`.
+M1_ADJUST_MODES: Final[frozenset[AdjustMode]] = frozenset({"NONE", "FRONT_RATIO"})
+# Structured market-data read errors shared by qp-data, the simulated feed and strategy hosts.
+DataErrorCode = Literal[
+    "E_ADJUST_UNSUPPORTED",
+    "E_ADJUST_RANGE",
+    "E_BAD_DATA",
+    "E_SNAPSHOT_EXPIRED",
+    "E_HISTORY_UNAVAILABLE",
+    "E_HISTORY_CONFLICT",
+    "E_HISTORY_UNPROVABLE",
+    "E_UNSUPPORTED",
+    "E_CAPACITY",
+    "E_CALENDAR",
+]

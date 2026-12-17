@@ -5,7 +5,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from typing import Literal
 
-from qp_contracts.enums import Derivation, InstrumentClass
+from qp_contracts.enums import AdjustMode, Derivation, InstrumentClass
 from qp_contracts.ids import Int64, NonNegI64, PosI64, ShortStr, SourceId, Symbol, TradingDay
 from qp_contracts.model.base import QpStruct
 
@@ -60,7 +60,16 @@ class SourceSegment(QpStruct, frozen=True, kw_only=True):
     derivation: Derivation
 
 
+_ANCHORED_ADJUST_MODES: frozenset[str] = frozenset({"FRONT", "FRONT_RATIO"})
+
+
 class BarBatch(QpStruct, frozen=True, kw_only=True):
+    """Columnar bar read result.
+
+    `adjust_mode` echoes the requested mode. Front-adjusted batches (`FRONT` / `FRONT_RATIO`) must carry
+    `anchor_day` = the read anchor trading day D whose basis the prices use; every other mode carries None.
+    """
+
     symbol: Symbol
     period: ShortStr
     columns: dict[ShortStr, tuple[Int64, ...]]
@@ -68,6 +77,15 @@ class BarBatch(QpStruct, frozen=True, kw_only=True):
     derivations: tuple[Derivation, ...]
     segments: tuple[SourceSegment, ...]
     gaps: tuple[tuple[Int64, Int64], ...] = ()
+    adjust_mode: AdjustMode = "NONE"
+    anchor_day: TradingDay | None = None
+
+    def __post_init__(self) -> None:
+        anchored = self.adjust_mode in _ANCHORED_ADJUST_MODES
+        if anchored and self.anchor_day is None:
+            raise ValueError(f"BarBatch adjust_mode={self.adjust_mode} requires anchor_day")
+        if not anchored and self.anchor_day is not None:
+            raise ValueError(f"BarBatch adjust_mode={self.adjust_mode} must not carry anchor_day")
 
 
 class TickBatch(QpStruct, frozen=True, kw_only=True):
@@ -129,10 +147,13 @@ class TradingCalendar(QpStruct, frozen=True, kw_only=True):
 
 
 class HistoryRequest(QpStruct, frozen=True, kw_only=True):
+    """History read `start_us <= bar_start_us < end_us`. Non-NONE `adjust_mode` is only for the seven bar periods."""
+
     symbols: tuple[Symbol, ...]
     period: ShortStr
     start_us: Int64
     end_us: Int64
+    adjust_mode: AdjustMode = "NONE"
 
 
 class DividendFactor(QpStruct, frozen=True, kw_only=True):

@@ -6,11 +6,15 @@ import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from types import MappingProxyType
-from typing import Literal
+from typing import Literal, TypeGuard
 
 from qp_contracts.enums import (
+    M1_ADJUST_MODES,
     AccountType,
+    AdjustMode,
+    BarPeriod,
     BizGroup,
+    DataErrorCode,
     InstrumentClass,
     OrderBiz,
     PriceType,
@@ -19,7 +23,8 @@ from qp_contracts.enums import (
 )
 from qp_contracts.ids import NonNegI64, ShortStr, is_valid
 from qp_contracts.model.base import QpStruct
-from qp_contracts.model.market import InstrumentMeta
+from qp_contracts.model.caps import DataCaps
+from qp_contracts.model.market import Bar, InstrumentMeta
 from qp_contracts.model.order import OrderRequest
 from qp_contracts.model.target import StrategyTarget
 from qp_contracts.model.trigger import (
@@ -573,9 +578,11 @@ CN_A_SESSIONS_HMS: tuple[tuple[str, str], ...] = (
     ("09:30:00", "11:30:00"),
     ("13:00:00", "15:00:00"),
 )
-TRIGGER_PERIOD_MINUTES: Mapping[TriggerPeriod, int] = MappingProxyType({"5m": 5, "60m": 60})
-_PERIOD_MIN_LOOKUP: Mapping[str, int] = MappingProxyType({"5m": 5, "60m": 60})
-
+BAR_PERIODS: tuple[BarPeriod, ...] = ("1m", "5m", "15m", "30m", "60m", "120m", "1d")
+# Ordering key only: "1d" = 240 does NOT mean one continuous 240-minute window (it is the union of both sessions).
+TRIGGER_PERIOD_MINUTES: Mapping[TriggerPeriod, int] = MappingProxyType(
+    {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "60m": 60, "120m": 120, "1d": 240}
+)
 _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
 _ONE_US = timedelta(microseconds=1)
 _TRIGGER_ID_RE = re.compile(TRIGGER_ID_PATTERN, re.ASCII)
@@ -609,21 +616,40 @@ def cn_a_sessions(day: str) -> tuple[tuple[int, int], ...]:
     return tuple((at_us(day, start), at_us(day, end)) for start, end in CN_A_SESSIONS_HMS)
 
 
+def is_bar_period(period: str) -> TypeGuard[BarPeriod]:
+    """True for the seven bar periods (window triggers, live aggregation, adjusted history)."""
+    return period in TRIGGER_PERIOD_MINUTES
+
+
+def trading_day_of_us(ts_us: int) -> str:
+    """Exchange-local (fixed UTC+8) calendar date `YYYYMMDD` of a UTC microsecond timestamp.
+
+    It is a date, not a trading-day check: callers consult the calendar for whether it trades.
+    """
+    local = _EPOCH_UTC + timedelta(microseconds=ts_us + CN_A_UTC_OFFSET_SEC * 1_000_000)
+    return local.strftime("%Y%m%d")
+
+
 def bar_windows(
     day: str,
     period: str,
     *,
     sessions: tuple[tuple[int, int], ...] | None = None,
 ) -> tuple[tuple[int, int], ...]:
-    """Compute session-anchored bar windows `(start_us, end_us)` for a supported trigger period.
+    """Compute session-anchored bar windows `(start_us, end_us)` for one of the seven bar periods.
 
-    Anchored to each session's start (never Unix-time modulo, never spanning lunch or midnight).
+    Intraday periods are anchored to each session start (never Unix-time modulo, never spanning lunch or
+    midnight). `"1d"` is the single window `(first session start, last session end)` whose members are the
+    union of the closed sessions; the lunch break does not belong to it.
     """
-    minutes = _PERIOD_MIN_LOOKUP.get(period)
-    if minutes is None:
+    if not is_bar_period(period):
         raise ValueError(f"unsupported trigger period: {period!r}")
-    step_us = minutes * 60 * 1_000_000
     active_sessions = cn_a_sessions(day) if sessions is None else sessions
+    if period == "1d":
+        if not active_sessions:
+            raise ValueError("no sessions for daily window")
+        return ((active_sessions[0][0], active_sessions[-1][1]),)
+    step_us = TRIGGER_PERIOD_MINUTES[period] * 60 * 1_000_000
     out: list[tuple[int, int]] = []
     for sess_start, sess_end in active_sessions:
         span = sess_end - sess_start
@@ -634,6 +660,28 @@ def bar_windows(
     return tuple(out)
 
 
+def _session_of(ts_us: int, sessions: tuple[tuple[int, int], ...]) -> tuple[int, int] | None:
+    for start, end in sessions:
+        if start <= ts_us <= end:
+            return (start, end)
+    return None
+
+
+def _window_in_session(
+    period: BarPeriod,
+    ts_us: int,
+    session: tuple[int, int],
+    sessions: tuple[tuple[int, int], ...],
+) -> tuple[int, int]:
+    if period == "1d":
+        return (sessions[0][0], sessions[-1][1])
+    a, b = session
+    step = TRIGGER_PERIOD_MINUTES[period] * 60 * 1_000_000
+    n = (b - a) // step
+    k = min((ts_us - a) // step, n - 1)
+    return (a + k * step, a + (k + 1) * step)
+
+
 def window_for_event_us(
     day: str,
     period: str,
@@ -641,13 +689,221 @@ def window_for_event_us(
     *,
     sessions: tuple[tuple[int, int], ...] | None = None,
 ) -> tuple[int, int] | None:
-    """Map an exchange event timestamp (UTC us) to its bar window: `[start, end)` regular, `[start, end]` tail."""
+    """Map an exchange event timestamp (UTC us) to its bar window: `[start, end)` regular, `[start, end]` tail.
+
+    Events outside every closed session `[a, b]` belong to no window (lunch-break events are not daily-bar members).
+    """
+    if not is_bar_period(period):
+        raise ValueError(f"unsupported trigger period: {period!r}")
+    active_sessions = cn_a_sessions(day) if sessions is None else sessions
+    bar_windows(day, period, sessions=active_sessions)  # validates session divisibility
+    session = _session_of(exch_ts_us, active_sessions)
+    if session is None:
+        return None
+    return _window_in_session(period, exch_ts_us, session, active_sessions)
+
+
+PeriodWindow = tuple[BarPeriod, tuple[int, int]]
+
+
+def windows_for_event_us(
+    day: str,
+    exch_ts_us: int,
+    *,
+    sessions: tuple[tuple[int, int], ...] | None = None,
+) -> tuple[PeriodWindow, ...]:
+    """Every `(period, window)` an event belongs to, short to long: first the closed session, then integer index."""
+    active_sessions = cn_a_sessions(day) if sessions is None else sessions
+    session = _session_of(exch_ts_us, active_sessions)
+    if session is None:
+        return ()
+    return tuple((p, _window_in_session(p, exch_ts_us, session, active_sessions)) for p in BAR_PERIODS)
+
+
+def windows_enclosing(
+    day: str,
+    ts_us: int,
+    *,
+    sessions: tuple[tuple[int, int], ...] | None = None,
+) -> tuple[PeriodWindow, ...]:
+    """Windows numerically enclosing `ts_us` (`start < ts < end`), short to long (rule A: in-window source change).
+
+    A lunch-break instant encloses only the daily window.
+    """
+    active_sessions = cn_a_sessions(day) if sessions is None else sessions
+    return tuple(
+        (p, (start, end))
+        for p in BAR_PERIODS
+        for start, end in bar_windows(day, p, sessions=active_sessions)
+        if start < ts_us < end
+    )
+
+
+def windows_touched(
+    day: str,
+    lo_us: int,
+    hi_us: int | None,
+    *,
+    sessions: tuple[tuple[int, int], ...] | None = None,
+) -> tuple[PeriodWindow, ...]:
+    """Windows owning some in-session instant of the closed interval `[lo, hi]` (rule B), short to long.
+
+    `hi_us=None` is +inf (no first quote yet). Regular windows: `lo < end and hi >= start`; session-tail
+    windows: `lo <= end and hi >= start`; daily: some session `[a, b]` with `lo <= b and hi >= a`.
+    """
+    if hi_us is not None and hi_us < lo_us:
+        raise ValueError(f"empty interval [{lo_us}, {hi_us}]")
     active_sessions = cn_a_sessions(day) if sessions is None else sessions
     session_ends = {end for _, end in active_sessions}
-    for start, end in bar_windows(day, period, sessions=active_sessions):
-        is_tail = end in session_ends
-        if start <= exch_ts_us < end or (is_tail and exch_ts_us == end):
-            return (start, end)
+
+    def reaches(start: int) -> bool:
+        return hi_us is None or hi_us >= start
+
+    out: list[PeriodWindow] = []
+    for p in BAR_PERIODS:
+        if p == "1d":
+            if any(lo_us <= b and reaches(a) for a, b in active_sessions):
+                out.append((p, (active_sessions[0][0], active_sessions[-1][1])))
+            continue
+        for start, end in bar_windows(day, p, sessions=active_sessions):
+            hit = lo_us <= end if end in session_ends else lo_us < end
+            if hit and reaches(start):
+                out.append((p, (start, end)))
+    return tuple(out)
+
+
+def periods_due_at(
+    day: str,
+    end_us: int,
+    *,
+    sessions: tuple[tuple[int, int], ...] | None = None,
+) -> tuple[BarPeriod, ...]:
+    """P(T): periods with a window ending exactly at `end_us`, short to long (they seal together)."""
+    active_sessions = cn_a_sessions(day) if sessions is None else sessions
+    return tuple(p for p in BAR_PERIODS if any(e == end_us for _, e in bar_windows(day, p, sessions=active_sessions)))
+
+
+def rollup_bar(children: Sequence[Bar], *, period: str, start_us: int, end_us: int) -> Bar:
+    """Same-day history rollup of one parent window from its child bars (never used by the live layer).
+
+    The children must be one symbol, one source, one shorter bar period, all final and complete, and exactly tile
+    the parent window's in-session part in order (the daily parent needs both sessions, not the lunch break).
+    Raises ValueError otherwise; the caller records the parent window as a gap.
+    """
+    if not is_bar_period(period):
+        raise ValueError(f"unsupported rollup period: {period!r}")
+    if not children:
+        raise ValueError("rollup needs at least one child bar")
+    first = children[0]
+    child_period = first.period
+    if not is_bar_period(child_period) or TRIGGER_PERIOD_MINUTES[child_period] >= TRIGGER_PERIOD_MINUTES[period]:
+        raise ValueError(f"child period {child_period!r} must be a shorter bar period than {period!r}")
+    day = trading_day_of_us(start_us)
+    if (start_us, end_us) not in bar_windows(day, period):
+        raise ValueError(f"({start_us}, {end_us}) is not a {period} window of {day}")
+    expected = tuple(w for w in bar_windows(day, child_period) if start_us <= w[0] and w[1] <= end_us)
+    got = tuple((c.bar_start_us, c.bar_end_us) for c in children)
+    if got != expected:
+        raise ValueError(f"children do not tile the {period} window exactly")
+    for c in children:
+        if c.symbol != first.symbol or c.period != child_period or c.source != first.source:
+            raise ValueError("children must share symbol, period and source")
+        if not c.final or not c.complete:
+            raise ValueError("every child bar must be final and complete")
+    return Bar(
+        symbol=first.symbol,
+        period=period,
+        bar_start_us=start_us,
+        bar_end_us=end_us,
+        open_e4=first.open_e4,
+        high_e4=max(c.high_e4 for c in children),
+        low_e4=min(c.low_e4 for c in children),
+        close_e4=children[-1].close_e4,
+        volume=sum(c.volume for c in children),
+        amount_e4=sum(c.amount_e4 for c in children),
+        source=first.source,
+        src_gen=max(c.src_gen for c in children),
+        derivation="AGGREGATED",
+        final=True,
+        complete=True,
+        source_changed=any(c.source_changed for c in children),
+    )
+
+
+# -----------------------------------------------------------------------------
+# Price adjustment gating (prices are always adjusted by the upstream source, never locally)
+# -----------------------------------------------------------------------------
+
+# One-to-one upstream spellings of AdjustMode. TickFlow REST parameters are unverified; this is the SDK enum.
+QMT_DIVIDEND_TYPE: Mapping[AdjustMode, str] = MappingProxyType(
+    {"NONE": "none", "FRONT": "front", "BACK": "back", "FRONT_RATIO": "front_ratio", "BACK_RATIO": "back_ratio"}
+)
+TICKFLOW_SDK_ADJUST_TYPE: Mapping[AdjustMode, str] = MappingProxyType(
+    {
+        "NONE": "none",
+        "FRONT": "forward_additive",
+        "BACK": "backward_additive",
+        "FRONT_RATIO": "forward",
+        "BACK_RATIO": "backward",
+    }
+)
+
+# Whether a later attempt may succeed without changing the instance or the source declaration.
+DATA_ERROR_RETRYABLE: Mapping[DataErrorCode, bool] = MappingProxyType(
+    {
+        "E_ADJUST_UNSUPPORTED": False,
+        "E_ADJUST_RANGE": False,
+        "E_BAD_DATA": False,
+        "E_SNAPSHOT_EXPIRED": True,
+        "E_HISTORY_UNAVAILABLE": True,
+        "E_HISTORY_CONFLICT": False,
+        "E_HISTORY_UNPROVABLE": False,
+        "E_UNSUPPORTED": False,
+        "E_CAPACITY": False,
+        "E_CALENDAR": True,
+    }
+)
+
+
+def effective_adjust_modes(caps: DataCaps) -> frozenset[AdjustMode]:
+    """Modes a read may be served in: the source declaration capped by the M1 hard ceiling."""
+    return caps.supported_adjust_modes & M1_ADJUST_MODES
+
+
+def requires_anchor_day(mode: AdjustMode) -> bool:
+    """FRONT / FRONT_RATIO batches carry the read anchor day D; every other mode carries None."""
+    return mode in ("FRONT", "FRONT_RATIO")
+
+
+def check_adjust_mode(caps: DataCaps, period: str, mode: str) -> DataErrorCode | None:
+    """First read-path check: `E_ADJUST_UNSUPPORTED` unless `mode` is served for `period` by this source.
+
+    Ticks and periods outside the seven bar periods are NONE-only.
+    """
+    if mode == "NONE":
+        return None
+    if mode not in effective_adjust_modes(caps) or not is_bar_period(period):
+        return "E_ADJUST_UNSUPPORTED"
+    return None
+
+
+def history_period_source(caps: DataCaps, period: str) -> Literal["NATIVE", "ROLLUP"] | None:
+    """Where finalised history for `period` comes from: native, an explicitly licensed same-day rollup, or None
+    (`E_UNSUPPORTED`)."""
+    if not is_bar_period(period):
+        return None
+    if period in caps.native_bar_periods:
+        return "NATIVE"
+    if any(t == period and c in caps.native_bar_periods for t, c in caps.rollup_pairs):
+        return "ROLLUP"
+    return None
+
+
+def rollup_child(caps: DataCaps, period: str) -> BarPeriod | None:
+    """The licensed native child period for a rollup target, if any."""
+    for target, child in caps.rollup_pairs:
+        if target == period and child in caps.native_bar_periods:
+            return child
     return None
 
 
@@ -722,7 +978,9 @@ def _validate_one_window(
     )
     if bad_periods:
         errors.append(
-            RuleError(code="E_INVALID_TRIGGER_PLAN", field=f"{prefix}.periods", detail="non-empty unique 5m/60m req")
+            RuleError(
+                code="E_INVALID_TRIGGER_PLAN", field=f"{prefix}.periods", detail="non-empty unique bar periods req"
+            )
         )
         ok = False
 
@@ -761,6 +1019,16 @@ def _validate_windows(
             )
             continue
         seen_focus.add(focus)
+        cells = len(norm.symbols) * len(norm.periods)
+        if cells > limits.max_window_cells:
+            errors.append(
+                RuleError(
+                    code="E_INVALID_TRIGGER_PLAN",
+                    field=f"windows[{idx}]",
+                    detail=f"{cells} symbol-period cells exceed max_window_cells={limits.max_window_cells}",
+                )
+            )
+            continue
         total_syms += len(norm.symbols)
         valid.append(norm)
     if total_syms > limits.max_total_symbols:

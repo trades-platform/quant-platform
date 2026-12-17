@@ -89,7 +89,7 @@ def test_bar_windows_cn_a_boundaries_and_event_routing() -> None:
     assert window_for_event_us(day, "5m", t_1130 + 1) is None
     assert window_for_event_us(day, "5m", t_1500 + 1) is None
 
-    for bad_period in ("1m", "15m", "30m", "1d", ""):
+    for bad_period in ("2m", "10m", "90m", "1w", "1M", "tick", ""):
         with pytest.raises(ValueError, match="unsupported trigger period"):
             bar_windows(day, bad_period)
 
@@ -156,7 +156,7 @@ def test_normalize_trigger_plan_sorting_and_counterexamples() -> None:
         # empty symbols
         TriggerPlan(windows=(WindowSpec(id="w", symbols=(), periods=("5m",)),)),
         # unknown period (bypassing msgspec validation at runtime)
-        TriggerPlan(windows=(WindowSpec(id="w", symbols=("600519.SH",), periods=("15m",)),)),  # type: ignore[arg-type]
+        TriggerPlan(windows=(WindowSpec(id="w", symbols=("600519.SH",), periods=("2m",)),)),  # type: ignore[arg-type]
         # duplicate (symbols, periods) focus set across two groups
         TriggerPlan(
             windows=(

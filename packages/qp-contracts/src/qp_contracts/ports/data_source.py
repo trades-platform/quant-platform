@@ -29,7 +29,14 @@ class MarketDataSource(Protocol):
 
     def caps(self) -> DataCaps: ...
 
-    async def history(self, req: HistoryRequest) -> BarBatch | TickBatch: ...
+    async def history(self, req: HistoryRequest) -> BarBatch | TickBatch:
+        """Upstream history with prices fetched already adjusted by the source (never adjusted locally).
+
+        Must reject `req.adjust_mode not in caps().supported_adjust_modes & M1_ADJUST_MODES`, and any non-NONE
+        mode for ticks or periods outside the seven bar periods, with `E_ADJUST_UNSUPPORTED`; the returned batch
+        echoes the requested `adjust_mode` (and `anchor_day` for front-adjusted modes).
+        """
+        ...
 
     async def subscribe_quotes(
         self,
@@ -37,6 +44,7 @@ class MarketDataSource(Protocol):
         on_quote: Callable[[Quote], Awaitable[None]],
     ) -> Subscription: ...
 
+    # Read-only reference / anchor-integrity check port; qp-data never caches or applies factors.
     async def dividend_factors(
         self,
         *,
