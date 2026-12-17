@@ -9,10 +9,10 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 
 from qp_broker_sim.clock import Phase, SimClock
 from qp_broker_sim.market import SimDataError, SimMarketDataSource, bar_batch
+from qp_contracts.enums import AdjustMode
 from qp_contracts.model.market import Bar, BarBatch, DataStatusEvent, HistoryRequest, TickBatch, TradingCalendar
 from qp_contracts.model.trigger import (
     FeedStatus,
@@ -25,11 +25,11 @@ from qp_contracts.model.trigger import (
 )
 from qp_contracts.rules import (
     CN_A_SESSION_TEMPLATE_VER,
-    CN_A_UTC_OFFSET_SEC,
     TRIGGER_PERIOD_MINUTES,
     at_us,
     bar_windows,
     cn_a_sessions,
+    trading_day_of_us,
 )
 
 CloseCallback = Callable[[WindowClose], Awaitable[None]]
@@ -37,7 +37,9 @@ StatusCallback = Callable[[FeedStatus], Awaitable[None]]
 
 RANK_STATUS = (0, 0, "")
 RANK_CLOSE = (1, 0, "")
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+# Periods the simulated window feed seals today; the other bar periods are refused until the backtest
+# feed schedules them (subscriptions must never silently go without boundaries).
+SIM_WINDOW_PERIODS: frozenset[TriggerPeriod] = frozenset({"5m", "60m"})
 
 
 @dataclass
@@ -61,10 +63,7 @@ class SimWindowSubscription:
         self._sub.closed = True
 
 
-def _day_of(ts_us: int) -> str:
-    """Exchange-local (fixed UTC+8) trading day of an absolute timestamp."""
-    local = _EPOCH + timedelta(microseconds=ts_us + CN_A_UTC_OFFSET_SEC * 1_000_000)
-    return local.strftime("%Y%m%d")
+_day_of = trading_day_of_us
 
 
 class SimWindowFeed:
@@ -114,7 +113,7 @@ class SimWindowFeed:
     ) -> SimWindowSubscription:
         if not symbols or len(set(symbols)) != len(symbols):
             raise SimDataError("E_BAD_REQUEST", "symbols must be non-empty and unique")
-        if not periods or len(set(periods)) != len(periods) or any(p not in TRIGGER_PERIOD_MINUTES for p in periods):
+        if not periods or len(set(periods)) != len(periods) or any(p not in SIM_WINDOW_PERIODS for p in periods):
             raise SimDataError("E_UNSUPPORTED", f"unsupported trigger periods {tuple(periods)!r}")
         self._n_sub += 1
         now = self.clock.now_us()
@@ -154,7 +153,7 @@ class SimWindowFeed:
         if not self.source.dataset.calendar.is_trading_day(day):
             return
         now = self.clock.now_us()
-        boundaries = sorted({end for p in TRIGGER_PERIOD_MINUTES for _, end in bar_windows(day, p)})
+        boundaries = sorted({end for p in SIM_WINDOW_PERIODS for _, end in bar_windows(day, p)})
         for end in boundaries:
             release = end + self.allowed_lateness_us
             if end in self._scheduled or end <= now:
@@ -341,20 +340,29 @@ class SimDataFeed:
         period: str,
         count: int,
         require_single_source: bool = False,
+        adjust_mode: AdjustMode = "NONE",
     ) -> BarBatch:
         if count < 1:
             raise ValueError("count must be >= 1")
+        _require_unadjusted(adjust_mode)
         rows = self._rows(symbol, period)[-count:]
         if require_single_source and len({b.source for b in rows}) > 1:
             raise SimDataError("E_MIXED_SOURCE", f"{symbol} {period} spans sources {sorted({b.source for b in rows})}")
         return bar_batch(symbol, period, rows)
 
     async def history(self, req: HistoryRequest) -> BarBatch | TickBatch:
+        _require_unadjusted(req.adjust_mode)
         if len(req.symbols) != 1:
             raise SimDataError("E_BAD_REQUEST", "history() serves exactly one symbol per request")
         sym = req.symbols[0]
         rows = [b for b in self._rows(sym, req.period) if req.start_us <= b.bar_start_us < req.end_us]
         return bar_batch(sym, req.period, rows)
+
+
+def _require_unadjusted(mode: AdjustMode) -> None:
+    # Adjusted replay needs per-anchor-day series (no look-ahead); until then only unadjusted prices are served.
+    if mode != "NONE":
+        raise SimDataError("E_ADJUST_UNSUPPORTED", f"simulated feed serves adjust_mode NONE only, not {mode}")
 
 
 class SimSessionCalendar:

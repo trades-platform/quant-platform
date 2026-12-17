@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 
 from msgspec import Meta
 
+from qp_contracts.enums import BarPeriod
 from qp_contracts.ids import (
     Int64,
     NonNegI64,
@@ -20,7 +21,7 @@ from qp_contracts.model.market import Bar, DataStatusEvent
 TRIGGER_ID_PATTERN = r"^[a-z][a-z0-9_]{0,31}$"
 HHMMSS_PATTERN = r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$"
 
-TriggerPeriod = Literal["5m", "60m"]
+TriggerPeriod = BarPeriod
 TriggerId = Annotated[str, Meta(pattern=TRIGGER_ID_PATTERN)]
 HHMMSS = Annotated[str, Meta(pattern=HHMMSS_PATTERN)]
 MissingReason = Literal["SUSPENDED", "NO_TRADE", "NO_DATA", "GAP", "PARTIAL_START"]
@@ -59,6 +60,8 @@ class TriggerPlanLimits(QpStruct, frozen=True, kw_only=True):
     max_total_symbols: PosI64 = 2000
     min_delay_ms: PosI64 = 1000
     max_delay_ms: PosI64 = 600_000
+    # Per group len(symbols) x len(periods): keeps one sealed WindowClose frame under the 4 MiB link limit.
+    max_window_cells: PosI64 = 8000
 
 
 class ScheduleEvent(QpStruct, frozen=True, kw_only=True):

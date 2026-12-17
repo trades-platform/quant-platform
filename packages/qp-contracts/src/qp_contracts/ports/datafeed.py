@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Protocol
 
+from qp_contracts.enums import AdjustMode
 from qp_contracts.ids import Symbol, TradingDay
 from qp_contracts.model.market import BarBatch, HistoryRequest, TickBatch, TradingCalendar
 from qp_contracts.model.trigger import (
@@ -41,7 +42,13 @@ class SessionCalendar(Protocol):
 
 
 class DataFeed(Protocol):
-    """Pull-only read-only market data feed consumed by strategies (bound to callback snapshot)."""
+    """Pull-only read-only market data feed consumed by strategies (bound to callback snapshot).
+
+    `adjust_mode` (default NONE; on `history()` it travels in `req.adjust_mode`) is served only when it is in
+    `caps.supported_adjust_modes & M1_ADJUST_MODES`, otherwise `E_ADJUST_UNSUPPORTED`. The returned batch echoes
+    `adjust_mode`; front-adjusted batches carry `anchor_day` = the read anchor day D, NONE batches carry None.
+    Pushed bars (`WindowClose`, `PeriodSlice`) are always unadjusted NONE prices.
+    """
 
     async def bars(
         self,
@@ -50,6 +57,7 @@ class DataFeed(Protocol):
         period: str,
         count: int,
         require_single_source: bool = False,
+        adjust_mode: AdjustMode = "NONE",
     ) -> BarBatch: ...
 
     async def history(self, req: HistoryRequest) -> BarBatch | TickBatch: ...
