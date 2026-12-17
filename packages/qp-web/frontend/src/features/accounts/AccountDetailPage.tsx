@@ -216,7 +216,7 @@ function LedgerSection({ accountId }: { accountId: string }) {
           emptyText="没有持仓"
         />
       </ColumnFracProvider>
-      <p className="qp-note-line">子账本合计不等于柜台物理资产；未分配部分见下方 UNALLOCATED，不做反推。</p>
+      <p className="qp-note-line">子账本合计不等于柜台物理资产。</p>
     </ViewFrame>
   );
 }
@@ -309,7 +309,6 @@ export function AccountDetailPage({ accountId }: { accountId: string }) {
           </>
         }
         title={`账户 ${accountId}`}
-        sub="交易门、子账本、活动单与屏障；冻结与暂停只关门（窄范围），解除 MANUAL 暂停走开门双锁，屏障只经主机 CLI 关闭。"
         actions={
           <span className="qp-action-row">
             <FreezeAction accountId={accountId} />

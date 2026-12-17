@@ -116,7 +116,7 @@ function PausesSection({ onResume }: { onResume: (pause: ResumeManualPause) => v
       emptyText="当前没有任何暂停记录"
     >
       <PauseTable rows={pauses} stale={frameIsStale(frame.state)} label="暂停登记册" onResume={onResume} />
-      <p className="qp-note-line">MANUAL 暂停可在网页预览影响后解除（开门，需双锁复验）；SHUTDOWN / EMERGENCY 只能经主机 CLI 解除。</p>
+      <p className="qp-note-line">SHUTDOWN / EMERGENCY 暂停仅限主机 CLI 解除。</p>
     </ViewFrame>
   );
 }
@@ -140,7 +140,7 @@ function BarriersSection() {
       emptyText="当前没有屏障"
     >
       <BarrierTable rows={rows} stale={frameIsStale(frame.state)} label="全部屏障" />
-      <p className="qp-note-line">屏障只能经主机 CLI 凭柜台证据关闭；各账户详情页给出对应命令。</p>
+      <p className="qp-note-line">屏障仅限主机 CLI 关闭，命令见账户详情。</p>
     </ViewFrame>
   );
 }
@@ -181,9 +181,7 @@ function ShutdownSection() {
               ['qp-data run_id', slot.data?.data.run_id ? <code>{slot.data.data.run_id}</code> : null],
             ]}
           />
-          <p className="qp-note-line">
-            停机：排空后执行根自停，策略不会自动恢复；中止停机仅在 DRAINING 可用，回到 RUNNING 后 SHUTDOWN 暂停保留。
-          </p>
+          <p className="qp-note-line">停机后策略不会自动恢复；中止停机仅在 DRAINING 可用。</p>
         </>
       ) : null}
     </ViewFrame>
@@ -462,9 +460,7 @@ export function ControlPage() {
   return (
     <section aria-label="运维控制" className="qp-page">
       <PageMasthead
-        eyebrow="运维控制"
         title="运维控制"
-        sub="暂停、冻结、停机、长动作与审计。写入口按三层互锁启用，不可用时就近写明原因；CLI 专属操作只给出可复制的命令。"
       />
       <div className="qp-stack">
         <PausesSection onResume={setResumeTarget} />

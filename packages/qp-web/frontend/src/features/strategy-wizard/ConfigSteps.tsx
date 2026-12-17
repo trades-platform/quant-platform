@@ -84,7 +84,7 @@ export function ParamsStep({ w, draft, frozen }: { w: WizardState; draft: Wizard
           {!SHA256_RE.test(draft.envId) ? <span className="text-xs text-[var(--fg-3)]">需先在 ② 选定环境</span> : null}
         </div>
         <p className="m-0 text-xs text-[var(--fg-3)]">
-          在封存环境内严格解码 Params 并规范化触发计划；包 / 入口点 / 环境或参数任一改动都会使检查结果失效。
+          包 / 入口点 / 环境或参数改动后需重新检查。
         </p>
         {check !== null ? (
           <div className="flex flex-col gap-2" data-testid="check-result" data-ok={check.ok ? 'true' : 'false'} data-current={current ? 'true' : 'false'}>
@@ -162,9 +162,6 @@ export function BookStep({ w, draft, frozen }: { w: WizardState; draft: WizardDr
         {share.problem ? <span className="qp-field-err">{share.problem}</span> : null}
         {draft.mode === 'deploy' && w.facts.baseBook ? <span>book 锁定为 {w.facts.baseBook}（登记新代次不得改变 book）</span> : null}
       </div>
-      <p className="m-0 text-xs text-[var(--fg-3)]">
-        网页不代填 ctx / scope；路由顺序、业务与算法白名单、账户是否存在由 ⑤ 服务端校验确认。
-      </p>
     </div>
   );
 }

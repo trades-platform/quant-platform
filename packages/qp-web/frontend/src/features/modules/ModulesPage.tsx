@@ -288,9 +288,8 @@ export function ModulesPage() {
   return (
     <section aria-label="内部模块" className="qp-page">
       <PageMasthead
-        eyebrow={`内部模块 · 第 ${d?.boot_seq ?? '—'} 轮`}
+        eyebrow={`第 ${d?.boot_seq ?? '—'} 轮`}
         title="内部模块"
-        sub="执行根各模块的自报观测：OK 才是实测正常，未观测/未启用/过期分别标明，不以推测值填充。"
       />
 
       <div className="qp-stack">

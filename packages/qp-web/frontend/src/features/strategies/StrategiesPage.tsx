@@ -204,7 +204,7 @@ function StrategiesBody() {
         title={
           <>
             <UiIcon icon={Workflow} size={16} />
-            <span>策略（期望 / 进程 / 旧单 三态分列）</span>
+            <span>策略</span>
             <span className="qp-section-count">
               {live}/{rows.length} LIVE{mismatched > 0 ? ` · 期望与进程不一致 ${mismatched}` : ''}
             </span>
@@ -216,7 +216,7 @@ function StrategiesBody() {
           <p className="m-0 inline-flex items-center gap-2 text-xs text-[var(--fg-2)]" data-testid="anomaly-note">
             <UiIcon icon={TriangleAlert} size={14} />
             <span>
-              账户级未决对账异常 {anomalies.length} 项（{[...new Set(anomalies.map((a) => a.account_id))].join(', ')}）：相关账户交易门可能阻挡策略下单。
+              账户级未决对账异常 {anomalies.length} 项（{[...new Set(anomalies.map((a) => a.account_id))].join(', ')}）
             </span>
             <Link to="/accounts" className="qp-section-link">
               查看账户
@@ -233,9 +233,7 @@ export function StrategiesPage() {
   return (
     <section aria-label="策略列表" className="flex flex-col gap-5">
       <PageMasthead
-        eyebrow="策略与代次"
         title="策略列表"
-        sub="策略目录、进程会话与长动作合并视图；上次运行清单可串行恢复。"
         actions={
           <Link to={STRATEGY_NEW_HREF} className="qp-btn" data-variant="primary">
             <UiIcon icon={Plus} size={16} />

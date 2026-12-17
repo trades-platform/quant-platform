@@ -258,8 +258,7 @@ export function OverviewPage() {
             运行总览
           </h1>
           <p className="qp-masthead-sub">
-            执行态 <strong className="font-mono font-semibold text-[var(--fg)]">{ri.data?.exec_state ?? '—'}</strong> ·
-            集中审阅需要人工处理的风控事项、策略执行状态与账户交易门。
+            执行态 <strong className="font-mono font-semibold text-[var(--fg)]">{ri.data?.exec_state ?? '—'}</strong>
           </p>
         </div>
 
@@ -346,7 +345,7 @@ export function OverviewPage() {
           <div className="qp-hold-banner-body">
             <UiIcon icon={OctagonAlert} size={18} />
             <span>
-              MANUAL_HOLD {openHolds.length} 项 · 生效暂停 {activePauses.length} 项 · 账户新单门受控，屏障关闭需主机 CLI 核验
+              MANUAL_HOLD {openHolds.length} 项 · 生效暂停 {activePauses.length} 项
             </span>
           </div>
           <Link to="/control" className="qp-btn" data-size="sm">

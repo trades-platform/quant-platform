@@ -195,7 +195,7 @@ export function EnvStep({ w, draft, frozen, wheels }: { w: WizardState; draft: W
           </Button>
         </div>
         {pick !== '' && !paired.has(pick) ? (
-          <p className="m-0 text-xs text-[var(--fg-3)]">环境列表不记录 wheel：复用前请确认该环境确由此 wheel 构建；同一 wheel 重新构建会直接复用已有环境。</p>
+          <p className="m-0 text-xs text-[var(--fg-3)]">复用前请确认该环境由此 wheel 构建。</p>
         ) : null}
         {envs.kind === 'error' ? <ToolError what="列出已封存环境" code={envs.code} detail={envs.detail} /> : null}
       </section>
@@ -203,7 +203,7 @@ export function EnvStep({ w, draft, frozen, wheels }: { w: WizardState; draft: W
       <section className="flex flex-col gap-3" aria-label="构建新环境">
         <h3 className="m-0 inline-flex items-center gap-2 text-[13px] font-semibold">
           <UiIcon icon={Hammer} size={16} />
-          <span>构建新环境（build-env：RESOLVE → CREATE → INSTALL → SEAL_RUNTIME → DESCRIBE → PUBLISH）</span>
+          <span>构建新环境</span>
         </h3>
         <div className="flex flex-wrap items-center gap-3">
           <Button size="sm" variant="primary" disabled={frozen || wheelName === '' || running || starting} data-testid="btn-build-env" onClick={() => void build()}>

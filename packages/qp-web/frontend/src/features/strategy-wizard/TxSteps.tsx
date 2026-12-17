@@ -357,11 +357,7 @@ export function DeployTxStep({ w, draft }: { w: WizardState; draft: WizardDraft 
     refetch: [CATALOG_KEY, ...(w.generationsKey ? [w.generationsKey] : [])],
   };
   return (
-    <TxPanel w={w} draft={draft} spec={spec}>
-      <p className="m-0 text-[13px] text-[var(--fg-2)]">
-        登记 = 写入新代次（strat_deploy）。登记成功后须等策略目录出现该代次，⑦ 激活才会解锁。
-      </p>
-    </TxPanel>
+    <TxPanel w={w} draft={draft} spec={spec} />
   );
 }
 

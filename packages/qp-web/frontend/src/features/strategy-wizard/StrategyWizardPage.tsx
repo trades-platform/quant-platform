@@ -99,7 +99,7 @@ function WizardBody({ w, wheels, reloadWheels }: { w: WizardState; wheels: Wheel
   if (draft === null) {
     return (
       <p className="qp-note-line" data-testid="wizard-waiting">
-        正在连接执行实例：草稿按 db_id / boot_seq 隔离，连接后加载…
+        正在连接执行实例…
       </p>
     );
   }
@@ -175,7 +175,6 @@ export function StrategyWizardPage(props: StrategyWizardPageProps) {
           </>
         }
         title={title}
-        sub="①包与标识 ②环境 ③参数与触发计划 ④Book ⑤校验 ⑥登记 ⑦激活 ⑧启动：后步锁定有原因；⑥⑦⑧ 三次独立确认，草稿恢复后永不自动发送。"
         actions={
           <>
             <Link to={sid ? strategyHref(sid) : '/strategies'} className="qp-btn">
