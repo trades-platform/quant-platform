@@ -40,7 +40,12 @@ def test_scenario1_eight_route_tour_and_axe(
             page.goto(f"{srv.base_url}{path}", wait_until="domcontentloaded")
             wait_qp_ready(page, settled=False)
         h1_text = page.locator("main h1").first.inner_text()
-        assert expected_heading in h1_text, f"{path}: expected {expected_heading!r} in h1 {h1_text!r}"
+        if path == "/strategies/@new":
+            main_text = page.locator("main").inner_text()
+            assert "新建策略向导" not in h1_text, "/strategies/@new must route to strategy detail, not wizard"
+            assert "new" in main_text, f"{path}: expected strategy id 'new' in main content"
+        else:
+            assert expected_heading in h1_text, f"{path}: expected {expected_heading!r} in h1 {h1_text!r}"
         run_axe_strict(page)
 
     # Return to / and exercise native <dialog> overlay (TierAResumeDialog) + Esc close + focus return

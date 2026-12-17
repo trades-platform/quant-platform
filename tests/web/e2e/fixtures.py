@@ -5,6 +5,7 @@ Synthetic data lives strictly under tests/web/ and never ships in any package wh
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -15,10 +16,13 @@ from qp_contracts.ctl.actions import (
     AcceptedOpResult,
     AccountGatesResult,
     AuditReceiptView,
+    OkResult,
     OpenIntentsResult,
+    PauseResult,
+    StratDeployResult,
     StratValidateResult,
 )
-from qp_contracts.ctl.canonical import with_resume_preview_digest
+from qp_contracts.ctl.canonical import ctl_params_digest, with_resume_preview_digest
 from qp_contracts.ctl.errors import CtlCode
 from qp_contracts.enums import (
     AccountType,
@@ -60,6 +64,7 @@ from qp_contracts.model.ctl_views import (
     DirectionLockView,
     EnvRefItem,
     EnvRefsView,
+    FreezeAck,
     GenerationSummaryView,
     LastRunRef,
     LedgerDetailView,
@@ -131,7 +136,21 @@ BIG_INT_PRICE_HIGH_E4: int = 9_007_199_254_740_994_000
 DOMAIN_MAIN = ExecDomain(broker_id="sim", gateway_id="gw_sh_01", identity="qpx-cn-a")
 DOMAIN_BACKUP = ExecDomain(broker_id="sim", gateway_id="gw_sz_02", identity="qpx-cn-b")
 
+VALID_BOOK_CONFIG_JSON: str = (
+    '{"book":"main","capital_e4":"50000000000",'
+    '"routes":[{"account_id":"acc_alpha","share_e8":"100000000","allocation_e4":"50000000000"}],'
+    '"universe":{"markets":["SH","SZ"],"kinds":["MAIN","ETF"],"allow":[],"deny":[]},'
+    '"enabled_biz":["BUY","SELL"],'
+    '"exec_default":{"name":"default","params":{"algo":"DirectLimit","price_anchor":"OWN_BEST","offset_ticks":"0"}},'
+    '"exec_allowed":{"default":{"algo":"DirectLimit","min_offset_ticks":"-10","max_offset_ticks":"10"}},'
+    '"max_gross_e4":"50000000000","max_name_e4":"20000000000","max_daily_buy_e4":"50000000000",'
+    '"max_orders_per_min":"60","max_open_orders":"100","max_cancels_per_min":"60",'
+    '"max_signal_age_ms":"5000","max_ttl_ms":"60000"}'
+)
+CANONICAL_BOOK_SHA256: str = "c1" * 32
+
 ReceiptOutcomeMode = Literal["NOT_FOUND", "COMMITTED"]
+ValidateMode = Literal["ok", "hash_reask", "error"]
 
 
 @dataclass
@@ -142,8 +161,13 @@ class HarnessState:
     start_blocked: bool = False
     resume_digest_mismatch: bool = False
     receipt_mode: ReceiptOutcomeMode = "NOT_FOUND"
+    validate_mode: ValidateMode = "ok"
+    welcome_lifecycle_state: ExecLifecycleState | None = None
     upd_seq: int = 0
     last_run_starts: list[str] = field(default_factory=list)
+    validate_calls: list[str] = field(default_factory=list)
+    extra_catalog: dict[str, StrategyCatalogItem] = field(default_factory=dict)
+    operations_by_id: dict[str, LongOperationView] = field(default_factory=dict)
 
     def now_us(self) -> int:
         return FROZEN_NOW_US if self.freeze_clock else time.time_ns() // 1000
@@ -353,41 +377,42 @@ def build_fake_exec(state: HarnessState) -> FakeExec:
             registered_us=t - 7_200_000_000,
             promoted_us=t - 3_600_000_000,
         )
-        return StrategyCatalogView(
-            items=(
-                StrategyCatalogItem(
-                    strategy_id="alpha_meanrev",
-                    desired_state="STOPPED" if is_last_run else "RUNNING",
-                    desired_ver=4,
-                    cleared=True,
-                    active_generation=4,
-                    latest_generation=4,
-                    last_run=LastRunRef(boot_seq=prev_boot, generation=4, prev_exit="UNCLEAN") if is_last_run else None,
-                    recent_generations=(gen_tpl,),
-                    book_ver=3,
-                ),
-                StrategyCatalogItem(
-                    strategy_id="csi500_rot",
-                    desired_state="STOPPED" if is_last_run else "RUNNING",
-                    desired_ver=2,
-                    cleared=True,
-                    active_generation=2,
-                    latest_generation=2,
-                    last_run=LastRunRef(boot_seq=prev_boot, generation=2, prev_exit="UNCLEAN") if is_last_run else None,
-                    book_ver=2,
-                ),
-                StrategyCatalogItem(
-                    strategy_id="etf_spread",
-                    desired_state="STOPPED" if is_last_run else "RUNNING",
-                    desired_ver=7,
-                    cleared=True,
-                    active_generation=7,
-                    latest_generation=7,
-                    last_run=LastRunRef(boot_seq=prev_boot, generation=7, prev_exit="UNCLEAN") if is_last_run else None,
-                    book_ver=5,
-                ),
-            )
-        )
+        base_items: list[StrategyCatalogItem] = [
+            StrategyCatalogItem(
+                strategy_id="alpha_meanrev",
+                desired_state="STOPPED" if is_last_run else "RUNNING",
+                desired_ver=4,
+                cleared=True,
+                active_generation=4,
+                latest_generation=4,
+                last_run=LastRunRef(boot_seq=prev_boot, generation=4, prev_exit="UNCLEAN") if is_last_run else None,
+                recent_generations=(gen_tpl,),
+                book_ver=3,
+            ),
+            StrategyCatalogItem(
+                strategy_id="csi500_rot",
+                desired_state="STOPPED" if is_last_run else "RUNNING",
+                desired_ver=2,
+                cleared=True,
+                active_generation=2,
+                latest_generation=2,
+                last_run=LastRunRef(boot_seq=prev_boot, generation=2, prev_exit="UNCLEAN") if is_last_run else None,
+                book_ver=2,
+            ),
+            StrategyCatalogItem(
+                strategy_id="etf_spread",
+                desired_state="STOPPED" if is_last_run else "RUNNING",
+                desired_ver=7,
+                cleared=True,
+                active_generation=7,
+                latest_generation=7,
+                last_run=LastRunRef(boot_seq=prev_boot, generation=7, prev_exit="UNCLEAN") if is_last_run else None,
+                book_ver=5,
+            ),
+        ]
+        by_id: dict[str, StrategyCatalogItem] = {item.strategy_id: item for item in base_items}
+        by_id.update(state.extra_catalog)
+        return StrategyCatalogView(items=tuple(by_id.values()))
 
     def handle_gates(_req: Any) -> AccountGatesResult:
         return AccountGatesResult(
@@ -620,6 +645,8 @@ def build_fake_exec(state: HarnessState) -> FakeExec:
 
     def handle_operations(_req: Any) -> LongOperationsView:
         t = state.now_us()
+        if is_last_run:
+            return LongOperationsView(items=())
         return LongOperationsView(
             items=(
                 LongOperationView(
@@ -772,23 +799,218 @@ def build_fake_exec(state: HarnessState) -> FakeExec:
             )
         )
 
+    def _emit_topic(topic: str) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(fx.emit(topic))
+        except RuntimeError:
+            pass
+
     def handle_strat_start(req: Any) -> AcceptedOpResult | tuple[CtlCode, None]:
+        t = state.now_us()
         sid = str(getattr(req.params, "strategy_id", ""))
         state.last_run_starts.append(sid)
         if is_last_run and len(state.last_run_starts) == 2:
             return (CtlCode.E_BUSY, None)
-        return AcceptedOpResult(operation_id=f"op-start-{sid}", audit_id=BIG_INT_1 + len(state.last_run_starts))
+        op_id = f"op-start-{sid}-{len(state.last_run_starts)}"
+        rk = getattr(req, "request_key", None) or f"web.start-{sid}"
+        state.operations_by_id[op_id] = LongOperationView(
+            operation_id=op_id,
+            request_key=rk,
+            action="strat_start",
+            strategy_id=sid,
+            scope_key=f"STRATEGY:{sid}",
+            boot_seq=state.boot_seq,
+            phase="DONE",
+            state="SUCCEEDED",
+            reason=None,
+            created_us=t - 100_000,
+            updated_us=t,
+            finished_us=t,
+        )
+        if sid in state.extra_catalog:
+            cur = state.extra_catalog[sid]
+            state.extra_catalog[sid] = StrategyCatalogItem(
+                strategy_id=cur.strategy_id,
+                desired_state="RUNNING",
+                desired_ver=cur.desired_ver + 1,
+                cleared=cur.cleared,
+                active_generation=cur.active_generation,
+                latest_generation=cur.latest_generation,
+                last_run=cur.last_run,
+                recent_generations=cur.recent_generations,
+                book_ver=cur.book_ver,
+            )
+            _emit_topic("strategy_changed")
+        return AcceptedOpResult(operation_id=op_id, audit_id=BIG_INT_1 + len(state.last_run_starts))
+
+    def handle_operation(req: Any) -> LongOperationView:
+        t = state.now_us()
+        op_id = str(getattr(req.params, "operation_id", "op-unknown"))
+        if op_id in state.operations_by_id:
+            return state.operations_by_id[op_id]
+        return LongOperationView(
+            operation_id=op_id,
+            request_key="web.00000000-0000-4000-8000-000000000105",
+            action="strat_start",
+            strategy_id="alpha_meanrev",
+            scope_key="STRATEGY:alpha_meanrev",
+            boot_seq=state.boot_seq,
+            phase="DONE",
+            state="SUCCEEDED",
+            reason=None,
+            created_us=t - 100_000,
+            updated_us=t,
+            finished_us=t,
+        )
+
+    def handle_freeze(_req: Any) -> FreezeAck:
+        return FreezeAck(barrier_id=99, barrier_state_ver=1, audit_id=BIG_INT_1 + 10)
+
+    def handle_resume(req: Any) -> PauseResult:
+        pid = str(getattr(req.params, "pause_id", "p-manual-01"))
+        pver = int(getattr(req.params, "pause_ver", 2))
+        return PauseResult(pause_id=pid, pause_ver=pver + 1, audit_id=BIG_INT_1 + 11)
+
+    def handle_shutdown(_req: Any) -> AcceptedOpResult:
+        return AcceptedOpResult(operation_id="op-shutdown-1", audit_id=BIG_INT_1 + 12)
+
+    def handle_strat_deploy(req: Any) -> StratDeployResult:
+        t = state.now_us()
+        p = req.params
+        sid = str(p.strategy_id)
+        existing = state.extra_catalog.get(sid)
+        prev_gen = int(
+            (existing.latest_generation or 0) if existing is not None else (p.expected_latest_generation or 0)
+        )
+        new_gen = prev_gen + 1
+        gen_row = GenerationSummaryView(
+            generation=new_gen,
+            state="REGISTERED",
+            entry_point=p.spec.entry_point,
+            wheel_sha256=p.spec.wheel_sha256,
+            env_id=p.spec.env_id,
+            params_hash=p.spec.params_hash,
+            book_cfg_hash=p.spec.book_cfg_hash,
+            spec_hash="33" * 32,
+            registered_us=t,
+            promoted_us=None,
+        )
+        prior_gens = existing.recent_generations if existing is not None else ()
+        state.extra_catalog[sid] = StrategyCatalogItem(
+            strategy_id=sid,
+            desired_state=existing.desired_state if existing is not None else "STOPPED",
+            desired_ver=existing.desired_ver if existing is not None else 1,
+            cleared=True,
+            active_generation=existing.active_generation if existing is not None else None,
+            latest_generation=new_gen,
+            last_run=existing.last_run if existing is not None else None,
+            recent_generations=(*prior_gens, gen_row),
+            book_ver=existing.book_ver if existing is not None else 1,
+        )
+        _emit_topic("strategy_changed")
+        return StratDeployResult(strategy_id=sid, generation=new_gen, spec_hash="33" * 32, audit_id=BIG_INT_1 + 20)
+
+    def handle_strat_switch(req: Any) -> AcceptedOpResult:
+        t = state.now_us()
+        p = req.params
+        sid = str(p.strategy_id)
+        target_gen = int(p.target_generation)
+        existing = state.extra_catalog.get(sid)
+        if existing is not None:
+            updated_gens = tuple(
+                GenerationSummaryView(
+                    generation=g.generation,
+                    state="ACTIVE" if g.generation == target_gen else g.state,
+                    entry_point=g.entry_point,
+                    wheel_sha256=g.wheel_sha256,
+                    env_id=g.env_id,
+                    params_hash=g.params_hash,
+                    book_cfg_hash=g.book_cfg_hash,
+                    spec_hash=g.spec_hash,
+                    registered_us=g.registered_us,
+                    promoted_us=t if g.generation == target_gen else g.promoted_us,
+                )
+                for g in existing.recent_generations
+            )
+            state.extra_catalog[sid] = StrategyCatalogItem(
+                strategy_id=sid,
+                desired_state=existing.desired_state,
+                desired_ver=existing.desired_ver + 1,
+                cleared=True,
+                active_generation=target_gen,
+                latest_generation=existing.latest_generation,
+                last_run=existing.last_run,
+                recent_generations=updated_gens,
+                book_ver=(existing.book_ver or 0) + 1,
+            )
+        op_id = f"op-switch-{sid}-{target_gen}"
+        rk = getattr(req, "request_key", None) or f"web.switch-{sid}"
+        state.operations_by_id[op_id] = LongOperationView(
+            operation_id=op_id,
+            request_key=rk,
+            action="strat_switch",
+            strategy_id=sid,
+            scope_key=f"STRATEGY:{sid}",
+            boot_seq=state.boot_seq,
+            phase="DONE",
+            state="SUCCEEDED",
+            reason=None,
+            created_us=t - 100_000,
+            updated_us=t,
+            finished_us=t,
+        )
+        _emit_topic("strategy_changed")
+        return AcceptedOpResult(operation_id=op_id, audit_id=BIG_INT_1 + 21)
 
     def handle_audit_receipt(req: Any) -> AuditReceiptView:
         rk = str(getattr(req.params, "request_key", ""))
         t = state.now_us()
         if state.receipt_mode == "COMMITTED":
+            matched = next(
+                (r for r in reversed(fx.requests) if r.request_key == rk),
+                None,
+            )
+            action = matched.action if matched is not None else "freeze"
+            scope_key = (matched.scope_key or "GLOBAL") if matched is not None else "ACCOUNT:acc_alpha"
+            if matched is not None and matched.digest:
+                digest = matched.digest
+            elif matched is not None:
+                _, digest = ctl_params_digest(action, scope_key, matched.params)
+            else:
+                digest = "0" * 64
+            entry = AuditEntryView(
+                audit_id=BIG_INT_1 + 50,
+                request_key=rk,
+                action=action,
+                scope_key=scope_key,
+                os_user="trader",
+                peer_pid=14800,
+                result_code="OK",
+                ts_us=t,
+            )
+            result_kwargs: dict[str, Any] = {}
+            if action == "freeze":
+                result_kwargs["freeze"] = FreezeAck(barrier_id=99, barrier_state_ver=1, audit_id=BIG_INT_1 + 50)
+            elif action in ("pause", "resume"):
+                result_kwargs["pause"] = PauseResult(pause_id="p-9", pause_ver=1, audit_id=BIG_INT_1 + 50)
+            elif action == "strat_deploy":
+                result_kwargs["deploy"] = StratDeployResult(
+                    strategy_id="beta_trend", generation=1, spec_hash="33" * 32, audit_id=BIG_INT_1 + 50
+                )
+            elif action in ("strat_switch", "strat_start", "strat_stop", "strat_restart", "shutdown"):
+                result_kwargs["accepted"] = AcceptedOpResult(operation_id="op-receipt-1", audit_id=BIG_INT_1 + 50)
+            else:
+                result_kwargs["ok"] = OkResult()
             return AuditReceiptView(
                 request_key=rk,
                 state="COMMITTED",
                 boot_seq=state.boot_seq,
                 as_of_us=t,
                 same_boot=True,
+                entry=entry,
+                digest=digest,
+                **result_kwargs,
             )
         return AuditReceiptView(
             request_key=rk,
@@ -797,8 +1019,24 @@ def build_fake_exec(state: HarnessState) -> FakeExec:
             as_of_us=t,
         )
 
-    def handle_strat_validate(_req: Any) -> StratValidateResult:
-        return StratValidateResult(valid=True, config_sha256="c1" * 32, errors=(), warnings=())
+    def handle_strat_validate(req: Any) -> StratValidateResult:
+        req_hash = str(req.params.spec.book_cfg_hash) if req is not None else CANONICAL_BOOK_SHA256
+        state.validate_calls.append(req_hash)
+        if state.validate_mode == "error":
+            return StratValidateResult(
+                valid=False,
+                config_sha256=CANONICAL_BOOK_SHA256,
+                errors=("book_config.routes: share_e8 sum must equal 100000000",),
+                warnings=(),
+            )
+        if state.validate_mode == "hash_reask" and req_hash != CANONICAL_BOOK_SHA256:
+            return StratValidateResult(
+                valid=False,
+                config_sha256=CANONICAL_BOOK_SHA256,
+                errors=("spec.book_cfg_hash: mismatch with canonical book_config",),
+                warnings=(),
+            )
+        return StratValidateResult(valid=True, config_sha256=CANONICAL_BOOK_SHA256, errors=(), warnings=())
 
     def handle_ledger_detail(req: Any) -> LedgerDetailView:
         bl = handle_book_ledger(req)
@@ -883,11 +1121,7 @@ def build_fake_exec(state: HarnessState) -> FakeExec:
         raw_kind = getattr(req.params, "kind", "PARAMS")
         kind: Literal["PARAMS", "BOOK_CONFIG"] = "BOOK_CONFIG" if raw_kind == "BOOK_CONFIG" else "PARAMS"
         sha = getattr(req.params, "sha256", "11" * 32)
-        body = (
-            '{"account_id":"acc_alpha","max_notional_e4":"50000000000"}'
-            if kind == "BOOK_CONFIG"
-            else '{"lookback":20,"threshold":1.5}'
-        )
+        body = VALID_BOOK_CONFIG_JSON if kind == "BOOK_CONFIG" else '{"lookback":20,"threshold":1.5}'
         return ConfigBlobView(kind=kind, sha256=sha, body=body, created_us=t - 7_200_000_000)
 
     fx = FakeExec(boot_seq=state.boot_seq, drop_on_write=(sc == "unknown"))
@@ -906,11 +1140,17 @@ def build_fake_exec(state: HarnessState) -> FakeExec:
         "barriers": handle_barriers,
         "baselines": handle_baselines,
         "risk_and_queues": handle_risk_queues,
+        "operation": handle_operation,
         "operations": handle_operations,
         "audit_tail": handle_audit,
         "platform_config": handle_platform_config,
         "env_refs": handle_env_refs,
         "resume_preview": handle_resume_preview,
+        "freeze": handle_freeze,
+        "resume": handle_resume,
+        "shutdown": handle_shutdown,
+        "strat_deploy": handle_strat_deploy,
+        "strat_switch": handle_strat_switch,
         "strat_start": handle_strat_start,
         "audit_receipt": handle_audit_receipt,
         "strat_validate": handle_strat_validate,

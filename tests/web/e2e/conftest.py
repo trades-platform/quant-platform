@@ -176,8 +176,19 @@ def start_harness() -> Iterator[Callable[..., HarnessServer]]:
     """Factory fixture starting an isolated HarnessServer on an ephemeral loopback port."""
     started: list[HarnessServer] = []
 
-    def _start(scenario: str = "healthy", *, freeze_clock: bool = False, start_blocked: bool = False) -> HarnessServer:
-        srv = HarnessServer(scenario, freeze_clock=freeze_clock, start_blocked=start_blocked)
+    def _start(
+        scenario: str = "healthy",
+        *,
+        freeze_clock: bool = False,
+        start_blocked: bool = False,
+        welcome_lifecycle_state: Any = None,
+    ) -> HarnessServer:
+        srv = HarnessServer(
+            scenario,
+            freeze_clock=freeze_clock,
+            start_blocked=start_blocked,
+            welcome_lifecycle_state=welcome_lifecycle_state,
+        )
         srv.start()
         started.append(srv)
         return srv

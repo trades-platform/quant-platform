@@ -29,9 +29,11 @@ from tests.web.e2e.fixtures import (
     SCENARIOS,
     HarnessState,
     ReceiptOutcomeMode,
+    ValidateMode,
     build_fake_exec,
 )
 
+from qp_contracts.enums import ExecLifecycleState
 from qp_web.meta import Expected, WebIdentity, dec
 from qp_web.offline import process_create_us, write_json_atomic
 from qp_web.runtime import SUB_GLOBAL_MAX, ClientSubs, Entry, Timing, WebConfig, WebRuntime
@@ -105,6 +107,19 @@ def _apply_freeze_clock(rt: WebRuntime) -> None:
     def frozen_ping() -> dict[str, Any]:
         return {"web_now_us": dec(frozen), "exec_fresh_us": dec(frozen - 800_000) if rt.link.connected else None}
 
+    orig_hello = rt.hub._hello
+
+    def frozen_hello(cid: str) -> dict[str, Any]:
+        doc = orig_hello(cid)
+        doc["web_now_us"] = dec(frozen)
+        if rt.link.connected:
+            doc["exec_fresh_us"] = dec(frozen - 800_000)
+        return doc
+
+    def frozen_on_fresh(ts: int) -> None:
+        rt.link.exec_fresh_us = ts
+        rt.hub.broadcast("fresh", frozen_ping(), "fresh")
+
     orig_meta = rt.meta
 
     def frozen_meta() -> dict[str, Any]:
@@ -125,6 +140,8 @@ def _apply_freeze_clock(rt: WebRuntime) -> None:
 
     rt.ping_payload = frozen_ping  # type: ignore[method-assign]
     rt.hub._ping = frozen_ping
+    rt.hub._hello = frozen_hello
+    rt.on_fresh = frozen_on_fresh  # type: ignore[method-assign]
     rt.meta = frozen_meta  # type: ignore[method-assign]
     rt.cache.meta = frozen_cache_meta  # type: ignore[method-assign,assignment]
 
@@ -145,18 +162,19 @@ def _configure_runtime_scenario(rt: WebRuntime, state: HarnessState) -> None:
         rt.subs["e2e-other-client"] = ClientSubs(rev=1, keys=dummy_keys)
 
 
-def _wire_sim_identity(fx: FakeExec) -> None:
+def _wire_sim_identity(fx: FakeExec, state: HarnessState) -> None:
     orig_ident = fx.identity
 
     def sim_ident() -> Any:
         base = orig_ident()
+        life = state.welcome_lifecycle_state if state.welcome_lifecycle_state is not None else base.lifecycle_state
         return type(base)(
             env="sim",
             execution_group="FIXTURE",
             db_id=base.db_id,
             boot_seq=base.boot_seq,
             exec_boot_id=base.exec_boot_id,
-            lifecycle_state=base.lifecycle_state,
+            lifecycle_state=life,
             capabilities=base.capabilities,
         )
 
@@ -209,7 +227,7 @@ async def _serve_async(
         ctl_port = pick_free_port()  # nothing listens on this port -> offline
     else:
         fx = build_fake_exec(state)
-        _wire_sim_identity(fx)
+        _wire_sim_identity(fx, state)
         await fx.start()
         assert fx.port is not None
         ctl_port = fx.port
@@ -222,10 +240,10 @@ async def _serve_async(
         else Timing(per_key_min_interval_s=0.05)
     )
     deploy_cmd = (
-        (sys.executable, "-m", "tests.web.e2e._fake_deploy") if state.scenario not in OFFLINE_SCENARIOS else None
+        (sys.executable, "-m", "tests.web.e2e._fake_deploy", "--jobs-dir", str(qp_home / "jobs"))
+        if state.scenario not in OFFLINE_SCENARIOS
+        else None
     )
-    if deploy_cmd is not None:
-        os.environ["QP_E2E_JOBS_DIR"] = str(qp_home / "jobs")
 
     cfg = WebConfig(
         port=port,
@@ -296,6 +314,7 @@ class HarnessServer:
         *,
         freeze_clock: bool = False,
         start_blocked: bool = False,
+        welcome_lifecycle_state: ExecLifecycleState | None = None,
         port: int | None = None,
     ) -> None:
         if scenario not in SCENARIOS:
@@ -304,6 +323,7 @@ class HarnessServer:
             scenario=scenario,
             freeze_clock=freeze_clock,
             start_blocked=start_blocked,
+            welcome_lifecycle_state=welcome_lifecycle_state,
         )
         self.port = port if port is not None else pick_free_port()
         self.base_url = f"http://127.0.0.1:{self.port}"
@@ -403,6 +423,26 @@ class HarnessServer:
 
     def set_receipt_mode(self, mode: ReceiptOutcomeMode) -> None:
         self.state.receipt_mode = mode
+
+    def set_validate_mode(self, mode: ValidateMode) -> None:
+        self.state.validate_mode = mode
+
+    def set_drop_on_write(self, enabled: bool) -> None:
+        assert self.fake_exec is not None
+        self.fake_exec.drop_on_write = enabled
+
+    def set_deploy_build_mode(self, mode: str) -> None:
+        jobs_dir = self.qp_home / "jobs"
+        jobs_dir.mkdir(parents=True, exist_ok=True)
+        (jobs_dir / ".fake_build_mode").write_text(mode, encoding="utf-8")
+        release = jobs_dir / ".fake_build_release"
+        if release.exists():
+            release.unlink()
+
+    def release_deploy_build(self, outcome: str = "succeed") -> None:
+        jobs_dir = self.qp_home / "jobs"
+        jobs_dir.mkdir(parents=True, exist_ok=True)
+        (jobs_dir / ".fake_build_release").write_text(outcome, encoding="utf-8")
 
     def silence_sse(self) -> None:
         """Silence server-side SSE pings & fresh events (keeps socket open so client watchdog trips)."""
