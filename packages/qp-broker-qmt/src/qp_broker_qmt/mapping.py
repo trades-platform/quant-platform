@@ -761,20 +761,22 @@ def map_market_table_bars(
     start_us: int | None = None,
     end_us: int | None = None,
     final_before_day: str | None = None,
+    require_volume_amount: bool = False,
 ) -> tuple[Bar, ...]:
     """Decode a QMT raw NbMarketTable (float64 cells) into zero-float Bars on canonical `bar_windows`.
 
     Rows are deduplicated by stamp (last wins); rows sharing a window (session-open stamp) are merged. Rows are kept
     when `start_us <= bar_start_us < end_us`. `final` is set for trading days strictly before `final_before_day`
-    (the read anchor day D; all rows are final when it is None).
+    (the read anchor day D; all rows are final when it is None). With `require_volume_amount` (the adapter always
+    requests both columns) a table lacking `volume` or `amount` is bad data instead of reading as zero.
     """
     if period not in NATIVE_BAR_PERIODS:
         raise MappingError("E_UNSUPPORTED", f"no native QMT bar windows for period {period!r}")
     col_idx = {name.lower(): idx for idx, name in enumerate(table.columns)}
-    required = ("open", "high", "low", "close")
+    required = ("open", "high", "low", "close", *(("volume", "amount") if require_volume_amount else ()))
     missing_cols = [c for c in required if c not in col_idx]
     if missing_cols:
-        raise MappingError("E_BAD_DATA", f"NbMarketTable missing required OHLC columns: {missing_cols}")
+        raise MappingError("E_BAD_DATA", f"NbMarketTable missing required columns: {missing_cols}")
 
     time_col = col_idx.get("time")
     vol_col = col_idx.get("volume")
@@ -859,12 +861,13 @@ def map_market_table_ticks(
     and kept when `start_us <= exch_ts_ms * 1000 < end_us`.
     """
     col_idx = {name.lower(): idx for idx, name in enumerate(table.columns)}
-    px_col = col_idx.get("lastprice")
-    if px_col is None:
-        raise MappingError("E_BAD_DATA", "tick table missing lastPrice column")
+    missing_cols = [c for c in ("lastprice", "volume", "amount") if c not in col_idx]
+    if missing_cols:
+        raise MappingError("E_BAD_DATA", f"tick table missing required columns: {missing_cols}")
+    px_col = col_idx["lastprice"]
+    vol_col = col_idx["volume"]
+    amt_col = col_idx["amount"]
     time_col = col_idx.get("time")
-    vol_col = col_idx.get("volume")
-    amt_col = col_idx.get("amount")
     by_ms: dict[int, tuple[int, int, int]] = {}
     for row_i, row in enumerate(table.rows):
         if len(row) < len(table.columns):
@@ -876,8 +879,8 @@ def map_market_table_ticks(
         last_e4 = require_float_to_e4(row[px_col], field_name="lastPrice")
         if last_e4 < 0:
             raise MappingError("E_BAD_DATA", f"negative lastPrice at row {row_i}")
-        volume = safe_nonneg_int(row[vol_col] if vol_col is not None else 0)
-        amount_e4 = safe_float_to_e4(row[amt_col] if amt_col is not None else 0)
+        volume = safe_nonneg_int(row[vol_col])
+        amount_e4 = safe_float_to_e4(row[amt_col])
         if volume is None or amount_e4 is None or amount_e4 < 0:
             raise MappingError("E_BAD_DATA", f"invalid tick volume/amount at row {row_i}")
         by_ms[ts_us // 1000] = (last_e4, volume, amount_e4)

@@ -31,6 +31,13 @@ _VALID_CHANNEL_MODES: frozenset[str] = frozenset({"multiplexed", "split"})
 _VALID_CHANNEL_BINDINGS: frozenset[str] = frozenset({"required", "allow_none"})
 _MIN_FRAME_BYTES = 1 << 20
 MONITOR_IDENTITY_PREFIX = "qpm-"
+DATA_IDENTITY_PREFIX = "qpd-"
+
+
+def _require_identity_prefix(identity: str, prefix: str) -> None:
+    group = identity.removeprefix(prefix)
+    if group == identity or not group:
+        raise ValueError(f"identity must be '{prefix}<execution_group>', got {identity!r}")
 _MAX_FRAME_BYTES = 32 << 20
 
 
@@ -265,6 +272,8 @@ class QmtDataConfig:
             query_timeout_ms=self.query_timeout_ms,
             seq_store_path=None,
         )
+        # The market-data session is its own `qpd-<execution_group>` identity.
+        _require_identity_prefix(self.identity, DATA_IDENTITY_PREFIX)
         if not is_valid("source_id", self.source_id):
             raise ValueError(f"invalid source_id: {self.source_id!r}")
         if not (1 <= len(self.accounts) <= 64) or len(set(self.accounts)) != len(self.accounts):
@@ -358,9 +367,7 @@ class QmtMonitorConfig:
             if Path(self.seq_store_path).resolve() == Path(self.exec_seq_store_path).resolve():
                 raise ValueError("monitor seq_store_path must be independent from exec_seq_store_path")
         # The observe-all monitor session is its own `qpm-<execution_group>` identity, never an exec/data identity.
-        group = self.identity.removeprefix(MONITOR_IDENTITY_PREFIX)
-        if group == self.identity or not group:
-            raise ValueError(f"monitor identity must be 'qpm-<execution_group>', got {self.identity!r}")
+        _require_identity_prefix(self.identity, MONITOR_IDENTITY_PREFIX)
 
     @property
     def domain(self) -> ExecDomain:
@@ -390,6 +397,7 @@ class QmtMonitorConfig:
 
 __all__ = [
     "DEFAULT_M1_BIZ",
+    "DATA_IDENTITY_PREFIX",
     "DEFAULT_M1_PRICE_TYPES",
     "MONITOR_IDENTITY_PREFIX",
     "ChannelBinding",

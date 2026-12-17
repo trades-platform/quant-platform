@@ -161,6 +161,16 @@ class FakeMonitorClient:
             self.cursors[ev.acc] = ev.seq
         self._set(ClientState.LIVE)
 
+    def drop_and_reauthenticate(self, *, observe_all: bool) -> None:
+        """Session loss, then a new session whose authentication metadata carries `observe_all`."""
+        assert self._gen is not None and self._book is not None
+        self._gen.usable = False
+        self._set(ClientState.BACKOFF)
+        self._set(ClientState.CONNECTING)
+        self._book.observe_all = observe_all
+        self._gen = FakeGen(self._gen.n + 1)
+        self._set(ClientState.REPLAYING)
+
     async def close(self) -> None:
         if not self.closed:
             self.closed = True
@@ -337,6 +347,44 @@ def test_subscribe_rejects_session_without_observe_all_and_closes_client() -> No
         assert client.cursors == {}
         with pytest.raises(MonitorPrivilegeError):
             await port.scan_orders(account_id=ACC, trading_day="20261217", page=PageReq())
+
+    asyncio.run(main())
+
+
+def test_reconnect_without_observe_all_closes_the_stream_and_reports_the_failure() -> None:
+    async def main() -> None:
+        port, made = _port(replay=(_event(1),))
+        sink = Sink()
+        await port.subscribe(sink, [ACC], "STORED")
+        await _until(lambda: any(isinstance(f, SessionFact) and f.state == "LIVE" for f in sink.facts))
+        client = made[0]
+        assert port.failure is None
+        client.drop_and_reauthenticate(observe_all=False)
+        failure = await asyncio.wait_for(port.wait_failed(), 1)
+        assert isinstance(failure, MonitorPrivilegeError) and port.failure is failure
+        sessions = [(f.session_gen, f.state) for f in sink.facts if isinstance(f, SessionFact)]
+        # The sink learns the privileged session ended; nothing from the refused session ever reaches it.
+        assert sessions == [("1:1", "AUTHENTICATED"), ("1:1", "LIVE"), ("1:1", "CLOSED")]
+        assert client.closed
+        on_event = client.handlers.on_event
+        assert on_event is not None
+        with pytest.raises(MonitorPrivilegeError):
+            await on_event(_event(2))
+        with pytest.raises(MonitorPrivilegeError):
+            await port.scan_orders(account_id=ACC, trading_day="20261217", page=PageReq())
+        await port.close()
+
+    asyncio.run(main())
+
+
+def test_subscribe_time_refusal_reports_failure_without_session_facts() -> None:
+    async def main() -> None:
+        port, _ = _port(observe_all=False)
+        sink = Sink()
+        with pytest.raises(MonitorPrivilegeError):
+            await port.subscribe(sink, [ACC], "STORED")
+        assert isinstance(await asyncio.wait_for(port.wait_failed(), 1), MonitorPrivilegeError)
+        assert sink.facts == []
 
     asyncio.run(main())
 

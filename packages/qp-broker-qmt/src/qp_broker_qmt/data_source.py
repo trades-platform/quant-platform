@@ -288,12 +288,13 @@ class QmtMarketDataSource:
     def _check_request(self, req: HistoryRequest) -> str:
         if len(req.symbols) != 1:
             raise QmtDataSourceError("E_BAD_REQUEST", "history() serves exactly one symbol per batch")
+        # The adjust mode is checked first: ticks and periods outside the seven bar periods are NONE-only.
+        if qp_rules.check_adjust_mode(self._caps, req.period, req.adjust_mode) is not None:
+            raise QmtDataSourceError(
+                "E_ADJUST_UNSUPPORTED", f"adjust_mode {req.adjust_mode} not served for period {req.period!r}"
+            )
         if req.period != "tick" and req.period not in NATIVE_BAR_PERIODS:
             raise QmtDataSourceError("E_UNSUPPORTED", f"QMT has no native history for period {req.period!r}")
-        if req.adjust_mode not in self._caps.supported_adjust_modes & M1_ADJUST_MODES:
-            raise QmtDataSourceError("E_ADJUST_UNSUPPORTED", f"adjust_mode {req.adjust_mode} not served by this source")
-        if req.period == "tick" and req.adjust_mode != "NONE":
-            raise QmtDataSourceError("E_ADJUST_UNSUPPORTED", "ticks are served unadjusted (NONE) only")
         return req.symbols[0]
 
     async def _fetch_tables(self, symbol: str, req: HistoryRequest, fields: tuple[str, ...]) -> list[w.NbMarketTable]:
@@ -315,11 +316,14 @@ class QmtMarketDataSource:
                     dividend_type=dividend_type,
                     fill_data=False,
                 )
-            except GatewayError as exc:
-                raise QmtDataSourceError("E_HISTORY_UNAVAILABLE", f"get_market_data {lo}..{hi}: {exc.code}") from exc
+            except (GatewayError, OSError) as exc:  # OSError covers TimeoutError / connection errors
+                code = exc.code if isinstance(exc, GatewayError) else type(exc).__name__
+                raise QmtDataSourceError("E_HISTORY_UNAVAILABLE", f"get_market_data {lo}..{hi}: {code}") from exc
             table = res.data.get(symbol)
-            if table is not None:
-                tables.append(table)
+            if table is None:
+                # No table for the symbol is "not fetched", never an empty block: only a zero-row table is empty.
+                raise QmtDataSourceError("E_HISTORY_UNAVAILABLE", f"get_market_data {lo}..{hi}: no table for {symbol}")
+            tables.append(table)
         return tables
 
     async def anchor_day(self) -> str:
@@ -328,12 +332,22 @@ class QmtMarketDataSource:
             return await self._anchor_day_fn()
         today = qp_rules.trading_day_of_us(self._now_us())
         cal = await self.calendar(market="CN_A")
+        # The calendar is requested through today + _CALENDAR_AHEAD_DAYS, so a last day before today means it does not
+        # cover today (a holiday would still have later days): there is no read anchor day then.
+        if not cal.days or cal.days[-1] < today:
+            last = cal.days[-1] if cal.days else None
+            raise QmtDataSourceError("E_CALENDAR", f"trading calendar does not cover {today} (last day {last})")
         past = [d for d in cal.days if d <= today]
         if not past:
             raise QmtDataSourceError("E_CALENDAR", f"trading calendar has no day on or before {today}")
         return past[-1]
 
     async def history(self, req: HistoryRequest) -> BarBatch | TickBatch:
+        """Upstream history in `req.adjust_mode`, one symbol per batch.
+
+        History bars carry `src_gen` = the source generation current when they were read (the quote session
+        generation, 0 before the first LIVE session); it identifies the read, not the session the bar was formed in.
+        """
         symbol = self._check_request(req)
         if req.period == "tick":
             by_ms: dict[int, tuple[int, int, int]] = {}
@@ -367,6 +381,7 @@ class QmtMarketDataSource:
                     start_us=req.start_us,
                     end_us=req.end_us,
                     final_before_day=anchor,
+                    require_volume_amount=True,
                 ):
                     by_start[bar.bar_start_us] = bar
         bars = [by_start[k] for k in sorted(by_start)]

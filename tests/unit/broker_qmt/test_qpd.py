@@ -46,7 +46,8 @@ def _table(stamps: Sequence[str], rows: Sequence[Sequence[Any]]) -> w.NbMarketTa
 class FakeClient:
     handlers: ClientHandlers
     tables: dict[str, w.NbMarketTable] = field(default_factory=dict)
-    md_error: GatewayError | None = None
+    md_error: BaseException | None = None
+    dates: tuple[str, ...] = ("20261218", "20261215", "20261216", "20261217", "20261221")
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     started: bool = False
     closed: bool = False
@@ -91,7 +92,7 @@ class FakeClient:
 
     async def get_trading_dates(self, **kw: Any) -> w.GetTradingDatesResultDTO:
         self.calls.append(("get_trading_dates", kw))
-        return w.GetTradingDatesResultDTO(dates=["20261218", "20261215", "20261216", "20261217", "20261221"])
+        return w.GetTradingDatesResultDTO(dates=list(self.dates))
 
     async def get_divid_factors(self, **kw: Any) -> w.GetDividFactorsResultDTO:
         self.calls.append(("get_divid_factors", kw))
@@ -187,6 +188,13 @@ def test_caps_declare_native_periods_rollup_and_m1_capped_adjust_modes() -> None
     assert default.stable_final_history is False and default.supported_adjust_modes == frozenset({"NONE"})
 
 
+@pytest.mark.parametrize("identity", ["qpx-main", "qpm-main", "main", "qpd-"])
+def test_data_config_requires_qpd_prefixed_identity(identity: str) -> None:
+    with pytest.raises(ValueError, match="qpd-"):
+        _cfg(identity=identity)
+    assert _cfg(identity="qpd-g1").identity == "qpd-g1"
+
+
 @pytest.mark.parametrize(
     ("cfg_modes", "period", "mode", "code"),
     [
@@ -195,6 +203,9 @@ def test_caps_declare_native_periods_rollup_and_m1_capped_adjust_modes() -> None
         (frozenset({"NONE", "FRONT_RATIO"}), "tick", "FRONT_RATIO", "E_ADJUST_UNSUPPORTED"),
         (frozenset({"NONE"}), "120m", "NONE", "E_UNSUPPORTED"),
         (frozenset({"NONE"}), "1w", "NONE", "E_UNSUPPORTED"),
+        # The adjust mode is checked before the period.
+        (frozenset({"NONE"}), "120m", "FRONT_RATIO", "E_ADJUST_UNSUPPORTED"),
+        (frozenset({"NONE", "FRONT_RATIO"}), "1w", "FRONT_RATIO", "E_ADJUST_UNSUPPORTED"),
     ],
 )
 def test_history_rejects_ungated_modes_and_non_native_periods_before_any_call(
@@ -280,7 +291,7 @@ def test_minute_history_14_digit_31_day_chunks_end_labelled_stamps_and_auction_f
     assert batch.adjust_mode == "NONE" and batch.anchor_day is None
 
 
-def test_n1_daily_and_hourly_rows_map_onto_rules_bar_windows() -> None:
+def test_daily_and_hourly_rows_map_onto_rules_bar_windows() -> None:
     daily = m.map_market_table_bars(SYM, "1d", _table([TODAY], [[10, 11, 9, 10.5, 1, 1]]), source="qmt_qpd", src_gen=1)
     assert (daily[0].bar_start_us, daily[0].bar_end_us) == rules.bar_windows(TODAY, "1d")[0]
     assert daily[0].bar_end_us - daily[0].bar_start_us != 86_400_000_000
@@ -326,10 +337,51 @@ def test_history_bad_cells_and_gateway_failures_map_to_data_error_codes() -> Non
     with pytest.raises(m.MappingError) as e2:
         asyncio.run(neg.history(_req("1d", "20261201", "20261218", "FRONT_RATIO")))
     assert e2.value.code == "E_ADJUST_RANGE"
-    down = _source(cfg, md_error=GatewayError("E_TIMEOUT", "slow"))[0]
-    with pytest.raises(QmtDataSourceError) as e3:
-        asyncio.run(down.history(_req("1d", "20261201", "20261218")))
-    assert e3.value.code == "E_HISTORY_UNAVAILABLE"
+    for failure in (GatewayError("E_TIMEOUT", "slow"), TimeoutError(), ConnectionResetError()):
+        down = _source(cfg, md_error=failure)[0]
+        with pytest.raises(QmtDataSourceError) as e3:
+            asyncio.run(down.history(_req("1d", "20261201", "20261218")))
+        assert e3.value.code == "E_HISTORY_UNAVAILABLE"
+    no_volume = w.NbMarketTable(
+        columns=["open", "high", "low", "close", "amount"], index=[TODAY], rows=[[1, 1, 1, 1, 1]]
+    )
+    with pytest.raises(m.MappingError) as e4:
+        asyncio.run(_source(cfg, tables={"*": no_volume})[0].history(_req("1d", "20261201", "20261218")))
+    assert e4.value.code == "E_BAD_DATA"
+    no_amount = w.NbMarketTable(
+        columns=["time", "lastPrice", "volume"], index=["a"], rows=[[1_797_398_100_000, 1.0, 1.0]]
+    )
+    with pytest.raises(m.MappingError) as e5:
+        asyncio.run(_source(cfg, tables={"*": no_amount})[0].history(_req("tick", "20261216", TODAY)))
+    assert e5.value.code == "E_BAD_DATA"
+
+
+@pytest.mark.parametrize("period", ["1d", "5m", "tick"])
+def test_missing_symbol_table_is_unavailable_but_a_zero_row_table_is_empty(period: str) -> None:
+    src, _ = _source()  # the fake answers without a table for the symbol
+    with pytest.raises(QmtDataSourceError) as exc:
+        asyncio.run(src.history(_req(period, "20261216", TODAY)))
+    assert exc.value.code == "E_HISTORY_UNAVAILABLE"
+    columns = ["time", "lastPrice", "volume", "amount"] if period == "tick" else list(_table([], []).columns)
+    empty, _ = _source(tables={"*": w.NbMarketTable(columns=columns, index=[], rows=[])})
+    batch = asyncio.run(empty.history(_req(period, "20261216", TODAY)))
+    assert all(len(col) == 0 for col in batch.columns.values())
+
+
+@pytest.mark.parametrize("dates", [(), ("20261201", "20261210")])
+def test_calendar_not_covering_today_has_no_anchor_day(dates: tuple[str, ...]) -> None:
+    src, _ = _source(dates=dates)  # now = 20261217
+    with pytest.raises(QmtDataSourceError) as exc:
+        asyncio.run(src.anchor_day())
+    assert exc.value.code == "E_CALENDAR"
+    stale, made = _source(dates=dates, tables={"*": _table([TODAY], [[10, 11, 9, 10.5, 1, 1]])})
+    with pytest.raises(QmtDataSourceError) as exc2:
+        asyncio.run(stale.history(_req("1d", "20261201", "20261218")))
+    assert exc2.value.code == "E_CALENDAR"
+    assert not made[0].md_calls()
+    # A holiday today still resolves to the latest earlier trading day when the calendar runs past today.
+    holiday, _ = _source(dates=("20261215", "20261216", "20261218"))
+    assert asyncio.run(holiday.anchor_day()) == "20261216"
 
 
 # ---------------------------------------------------------------------------
