@@ -181,8 +181,12 @@ export class ViewFetcher {
         this.store.markFailed(key, 'NETWORK');
       }
     } finally {
-      this.inFlight.delete(key);
-      this.cb.onActivityChange(this.inFlight.size);
+      // cancelKey/abortAll may already have removed this controller and a newer
+      // GET for the same key may own the slot; only release our own entry.
+      if (this.inFlight.get(key) === ctl) {
+        this.inFlight.delete(key);
+        this.cb.onActivityChange(this.inFlight.size);
+      }
       if (reenqueue && this.cb.isRetained(key)) {
         this.enqueue(key);
       } else {

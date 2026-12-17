@@ -17,6 +17,7 @@ import {
   safetyViewsNotReady,
   STREAM_DEAD_MS,
   transportState,
+  ViewFetcher,
   ViewStore,
   Watchdog,
   type EventSourceLike,
@@ -231,6 +232,52 @@ describe('lib/realtime ViewStore', () => {
     expect(st.onUpd({ key: 'k', ver: '2' as VerStr, cache_epoch: '1' as VerStr })).toBe(false);
     expect(st.onUpd({ key: 'k', ver: '4' as VerStr, cache_epoch: '1' as VerStr })).toBe(true);
     expect(st.onUpd({ key: 'k', ver: '9' as VerStr, cache_epoch: '0' as VerStr })).toBe(false);
+  });
+});
+
+describe('lib/realtime ViewFetcher', () => {
+  it('keeps a re-enqueued GET tracked after cancelKey of the same key', async () => {
+    const signals: AbortSignal[] = [];
+    const fetchImpl: FetchLike = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        if (!signal) throw new Error('missing signal');
+        signals.push(signal);
+        signal.addEventListener('abort', () => {
+          reject(new DOMException('aborted', 'AbortError'));
+        });
+      });
+    const activity: number[] = [];
+    const store = new ViewStore({ scheduleRaf: null });
+    const fetcher = new ViewFetcher(
+      store,
+      {
+        isRetained: () => true,
+        onRuntimeInfo: () => undefined,
+        onActivityChange: (n) => activity.push(n),
+        onFatalHost: () => undefined,
+      },
+      { fetchImpl },
+    );
+
+    fetcher.enqueue('k');
+    fetcher.cancelKey('k');
+    fetcher.enqueue('k');
+    expect(signals).toHaveLength(2);
+    expect(signals[0]?.aborted).toBe(true);
+    activity.length = 0;
+
+    // Let GET#1's rejection and finally block run.
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(fetcher.inFlightCount).toBe(1);
+    expect(activity).not.toContain(0);
+
+    fetcher.abortAll();
+    expect(signals[1]?.aborted).toBe(true);
+    expect(fetcher.inFlightCount).toBe(0);
+    expect(activity.at(-1)).toBe(0);
   });
 });
 
