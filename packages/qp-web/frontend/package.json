@@ -1,0 +1,63 @@
+{
+  "name": "qp-web-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "qp-web browser console (built into packages/qp-web/src/qp_web/static).",
+  "packageManager": "npm@10.9.9",
+  "engines": {
+    "node": ">=22 <23"
+  },
+  "scripts": {
+    "dev": "vite",
+    "dev:watch": "vite build --watch --mode development",
+    "build": "vite build && node scripts/check-dist.mjs",
+    "check-dist": "node scripts/check-dist.mjs",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
+    "lint": "eslint .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@floating-ui/react-dom": "2.1.9",
+    "@radix-ui/react-checkbox": "1.4.5",
+    "@radix-ui/react-collapsible": "1.2.5",
+    "@radix-ui/react-label": "2.1.20",
+    "@radix-ui/react-progress": "1.2.4",
+    "@radix-ui/react-radio-group": "1.5.5",
+    "@radix-ui/react-separator": "1.2.3",
+    "@radix-ui/react-slot": "1.5.3",
+    "@radix-ui/react-switch": "1.4.5",
+    "@radix-ui/react-tabs": "1.2.5",
+    "@radix-ui/react-toggle-group": "1.2.5",
+    "@radix-ui/react-tooltip": "1.5.0",
+    "@tanstack/react-table": "8.21.3",
+    "@tanstack/react-virtual": "3.15.2",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "lucide-react": "1.93.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router": "8.5.5",
+    "tailwind-merge": "3.7.3"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@tailwindcss/vite": "4.3.5",
+    "@testing-library/react": "16.3.3",
+    "@types/jsdom": "30.0.0",
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "axe-core": "4.14.1",
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.15.0",
+    "jsdom": "31.3.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}
