@@ -1,6 +1,6 @@
 import type { ColumnDef } from '@tanstack/react-table';
-import { ArrowLeft, BookOpen, CirclePause, Landmark, ShieldAlert, TriangleAlert } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { ArrowLeft, BookOpen, CirclePause, Landmark, ShieldAlert, Snowflake, TriangleAlert } from 'lucide-react';
+import { useMemo } from 'react';
 import { Link } from 'react-router';
 
 import { BarrierTable, isOpenBarrier } from '@/components/domain/BarrierTable';
@@ -11,15 +11,15 @@ import { KeyValueList } from '@/components/domain/KeyValueList';
 import { Num } from '@/components/domain/Num';
 import { GateBadge } from '@/components/domain/ObsBadge';
 import { AccountIntents } from '@/components/domain/OpenIntentsPanel';
-import { FreezeAction, PauseAction } from '@/components/domain/OpsWrites';
 import { PageMasthead } from '@/components/domain/PageMasthead';
 import { PauseTable } from '@/components/domain/PauseTable';
 import { StatusPill } from '@/components/domain/StatusPill';
 import { frameIsStale, useViewFrame, ViewFrame } from '@/components/domain/ViewFrame';
+import { WritePlaceholder } from '@/components/domain/WritePlaceholder';
 import { UiIcon } from '@/components/ui/UiIcon';
-import { ResumeManualDialog, type ResumeManualPause } from '@/features/resume-manual';
 import { useView } from '@/hooks/useRealtime';
 import { viewKey } from '@/lib/api';
+import { cliBarrierClose } from '@/lib/domain';
 import { cmpDec, columnFracDigits, decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
 import type {
@@ -271,7 +271,6 @@ export function AccountDetailPage({ accountId }: { accountId: string }) {
   const rq = useView<RiskAndQueuesData>('risk_and_queues');
   const bars = useView<BarriersData>('barriers');
   const base = useView<BaselinesData>('baselines');
-  const [resumeTarget, setResumeTarget] = useState<ResumeManualPause | null>(null);
 
   const gate = gates.data?.items.find((g) => g.account_id === accountId) ?? null;
   const gateFrame = useViewFrame(gates, { isEmpty: gate === null });
@@ -309,12 +308,12 @@ export function AccountDetailPage({ accountId }: { accountId: string }) {
           </>
         }
         title={`账户 ${accountId}`}
-        sub="交易门、子账本、活动单与屏障；冻结与暂停只关门（窄范围），解除 MANUAL 暂停走开门双锁，屏障只经主机 CLI 关闭。"
+        sub="交易门、子账本、活动单与屏障；冻结与暂停入口在写链路接入后启用。"
         actions={
-          <span className="qp-action-row">
-            <FreezeAction accountId={accountId} />
-            <PauseAction scopeKey={`ACCOUNT:${accountId}`} label="暂停账户…" />
-          </span>
+          <>
+            <WritePlaceholder label="冻结账户…" icon={Snowflake} />
+            <WritePlaceholder label="暂停账户…" icon={CirclePause} />
+          </>
         }
       />
 
@@ -378,7 +377,7 @@ export function AccountDetailPage({ accountId }: { accountId: string }) {
           }
           emptyText="没有作用于本账户或 GLOBAL 的暂停"
         >
-          <PauseTable rows={pauses} stale={frameIsStale(rqFrame.state)} label="本账户暂停" onResume={setResumeTarget} />
+          <PauseTable rows={pauses} stale={frameIsStale(rqFrame.state)} label="本账户暂停" />
         </ViewFrame>
 
         <ViewFrame
@@ -399,7 +398,7 @@ export function AccountDetailPage({ accountId }: { accountId: string }) {
             <CliCommandCard
               key={b.barrier_id}
               title={`关闭屏障 #${b.barrier_id}（仅主机 CLI，需柜台证据）`}
-              spec={{ kind: 'barrier-close', barrier: b }}
+              command={cliBarrierClose(b)}
             />
           ))}
           {marks.length + wms.length > 0 ? (
@@ -436,7 +435,6 @@ export function AccountDetailPage({ accountId }: { accountId: string }) {
           <DataTable data={anomalies} columns={ANOMALY_COLUMNS} getRowId={(a) => a.anomaly_id} label="对账异常" stale={frameIsStale(baseFrame.state)} />
         </ViewFrame>
       </div>
-      <ResumeManualDialog pause={resumeTarget} onClose={() => setResumeTarget(null)} />
     </section>
   );
 }

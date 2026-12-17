@@ -75,17 +75,30 @@ export interface TriggerPlanPanelProps {
   readonly plan: TriggerPlanSummary | null | undefined;
   readonly counters: TriggerCounters | null | undefined;
   readonly planHash?: string | null | undefined;
+  /** Where the plan comes from (defaults to the running session report). */
+  readonly sourceText?: string;
+  /** Empty-plan text when `plan` is absent. */
+  readonly missingText?: string;
+  /** Counters only exist for a running session; a pre-registration preview hides them. */
+  readonly showCounters?: boolean;
 }
 
 /** Read-only trigger plan (from the running session) plus observational trigger counters. */
-export function TriggerPlanPanel({ plan, counters, planHash }: TriggerPlanPanelProps) {
+export function TriggerPlanPanel({
+  plan,
+  counters,
+  planHash,
+  sourceText = '触发计划只读，来自运行中会话上报',
+  missingText = '当前视图不供给触发计划（策略会话未上报 plan_summary）。',
+  showCounters = true,
+}: TriggerPlanPanelProps) {
   const rows = triggerPlanRows(plan);
   return (
     <div className="flex flex-col gap-3" data-testid="trigger-plan">
       <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--fg-2)]">
         <span className="inline-flex items-center gap-1">
           <UiIcon icon={CalendarClock} size={14} />
-          <span>触发计划只读，来自运行中会话上报</span>
+          <span>{sourceText}</span>
         </span>
         <span>
           plan_hash <code className="font-mono">{planHash ? `${planHash.slice(0, 16)}…` : '—'}</code>
@@ -94,7 +107,7 @@ export function TriggerPlanPanel({ plan, counters, planHash }: TriggerPlanPanelP
       </div>
 
       {plan === null || plan === undefined ? (
-        <p className="qp-empty-line m-0">当前视图不供给触发计划（策略会话未上报 plan_summary）。</p>
+        <p className="qp-empty-line m-0">{missingText}</p>
       ) : rows.length === 0 ? (
         <p className="qp-empty-line m-0">触发计划为空：该策略未声明定点或收盘窗口触发。</p>
       ) : (
@@ -127,7 +140,7 @@ export function TriggerPlanPanel({ plan, counters, planHash }: TriggerPlanPanelP
         </div>
       )}
 
-      {counters === null || counters === undefined ? (
+      {!showCounters ? null : counters === null || counters === undefined ? (
         <p className="qp-empty-line m-0">当前视图不供给触发计数（策略会话未上报 triggers）。</p>
       ) : (
         <dl className="m-0 grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-x-4 gap-y-2" aria-label="触发计数">

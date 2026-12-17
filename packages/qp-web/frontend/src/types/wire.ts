@@ -904,6 +904,13 @@ export interface DeployJobView {
   readonly kind?: string;
   readonly state: string;
   readonly phase?: string | null;
+  /** Current tool stage (`qp deploy build-env` state.json); `phase` is the legacy alias. */
+  readonly stage?: string | null;
+  readonly stages_done?: readonly string[];
+  readonly progress?: string | null;
+  readonly result?: { readonly env_id?: string; readonly reused?: boolean; readonly path?: string } | null;
+  readonly error?: string | null;
+  readonly request?: { readonly wheel?: string; readonly mode?: string } | null;
   readonly created_us?: UsStr | null;
   readonly updated_us?: UsStr | null;
   readonly exit_code?: DecStr | null;
@@ -915,4 +922,8 @@ export interface DeployJobView {
 
 export interface DeployJobsResponse {
   readonly jobs: readonly DeployJobView[];
+}
+
+export interface DeployJobResponse {
+  readonly job: DeployJobView;
 }

@@ -23,12 +23,19 @@ export function EnvBuildTimeline({ job }: { job: DeployJobView }) {
         <JobStateBadge state={job.state} />
         <span className="qp-build-meta">
           创建 {fmtTsUs(job.created_us ?? null)}
-          {job.cancel_requested ? ' · 已请求取消' : ''}
+          {job.cancel_requested ? ' · 已请求取消（仅写取消标记，进程退出以任务状态为准）' : ''}
         </span>
       </div>
+      {job.error ? (
+        <p className="qp-field-err m-0" data-testid="build-error">
+          {job.error}
+        </p>
+      ) : job.progress && !failed && job.state !== 'SUCCEEDED' ? (
+        <p className="qp-note-line m-0">{job.progress}</p>
+      ) : null}
       <PhaseSteps
         steps={BUILD_ENV_STAGES}
-        current={job.phase ?? null}
+        current={job.stage ?? job.phase ?? null}
         failed={failed}
         complete={job.state === 'SUCCEEDED'}
         label={`构建任务 ${job.job_id} 阶段`}

@@ -2348,32 +2348,17 @@
     color: var(--fg-3);
   }
 
-  .qp-write-btn {
+  .qp-write-ph {
     display: inline-flex;
     flex-direction: column;
     align-items: flex-start;
     gap: 2px;
   }
 
-  .qp-write-why {
-    max-width: 28em;
+  .qp-write-ph-hint {
     font-size: 12px;
     line-height: 16px;
     color: var(--fg-3);
-  }
-
-  .qp-write-scope {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: 8px 12px;
-  }
-
-  .qp-cli-stack {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    margin-top: 12px;
   }
 
   .qp-module-grid {
@@ -2678,6 +2663,86 @@
     }
     .qp-dev-states {
       grid-template-columns: 1fr;
+    }
+  }
+
+  /* Strategy wizard: 8-step bar (state on the top rule; locked steps say why in the title/lock line). */
+  .qp-wizard-steps {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .qp-wizard-step {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    width: 100%;
+    min-height: 44px;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-top-width: 3px;
+    border-radius: var(--radius-ctl);
+    background: var(--surface);
+    color: var(--fg-2);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .qp-wizard-step:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
+
+  .qp-wizard-step-num {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: var(--font-mono);
+  }
+
+  .qp-wizard-step-title {
+    color: inherit;
+    font-weight: 600;
+  }
+
+  .qp-wizard-step-state {
+    color: var(--fg-3);
+    font-size: 11px;
+  }
+
+  .qp-wizard-step[data-state="done"] {
+    border-top-color: var(--ok);
+  }
+
+  .qp-wizard-step[data-state="current"] {
+    border-top-color: var(--fg);
+    color: var(--fg);
+  }
+
+  .qp-wizard-step[data-state="failed"] {
+    border-top-color: var(--danger);
+  }
+
+  .qp-wizard-step[data-state="unknown"] {
+    border-top-color: var(--warn);
+  }
+
+  .qp-wizard-step:disabled {
+    background: var(--surface-2);
+    color: var(--fg-3);
+    cursor: not-allowed;
+  }
+
+  @media (max-width: 1023px) {
+    .qp-wizard-steps {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
     }
   }
 }

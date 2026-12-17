@@ -27,6 +27,30 @@ export interface StepTx {
   readonly error: string | null;
 }
 
+/** Result of `qp deploy check-params` for the draft's (env, entry point, params text). */
+export interface ParamsCheckRecord {
+  readonly ok: boolean;
+  readonly errors: readonly string[];
+  readonly warnings: readonly string[];
+  /** Canonical params text produced inside the sealed env (sent verbatim as params_canonical). */
+  readonly paramsCanonical: string | null;
+  /** sha256(params_canonical) — the GenerationSpec.params_hash. */
+  readonly paramsHash: string | null;
+  readonly planHash: string | null;
+  /** Normalised trigger plan summary (`{schedules, windows}`), shown read-only. */
+  readonly summary: unknown;
+  readonly capabilities: readonly string[];
+}
+
+/** Result of the side-effect-free `strat_validate` for the draft's full fingerprint. */
+export interface ValidationRecord {
+  readonly valid: boolean;
+  readonly errors: readonly string[];
+  readonly warnings: readonly string[];
+  /** Canonical book_config sha256 computed by qp-exec (the GenerationSpec.book_cfg_hash). */
+  readonly configSha256: string | null;
+}
+
 export interface WizardDraft {
   readonly version: 1;
   readonly mode: WizardMode;
@@ -41,6 +65,10 @@ export interface WizardDraft {
   readonly bookText: string;
   readonly paramsCheckedFingerprint: string | null;
   readonly validatedFingerprint: string | null;
+  /** deploy mode: the generation the draft was pre-filled from (diff base); null for new strategies. */
+  readonly baseGeneration: VerStr | null;
+  readonly paramsCheck: ParamsCheckRecord | null;
+  readonly validation: ValidationRecord | null;
   readonly stepTx: {
     readonly deploy: StepTx;
     readonly switch: StepTx;
@@ -83,6 +111,9 @@ export function createWizardDraft(mode: WizardMode, strategyId = ''): WizardDraf
     bookText: '{}',
     paramsCheckedFingerprint: null,
     validatedFingerprint: null,
+    baseGeneration: null,
+    paramsCheck: null,
+    validation: null,
     stepTx: {
       deploy: emptyStepTx(),
       switch: emptyStepTx(),
@@ -138,6 +169,8 @@ export function editWizardArtifact(
     ...patch,
     paramsCheckedFingerprint: changed ? null : draft.paramsCheckedFingerprint,
     validatedFingerprint: changed ? null : draft.validatedFingerprint,
+    paramsCheck: changed ? null : draft.paramsCheck,
+    validation: changed ? null : draft.validation,
   };
 }
 
@@ -149,6 +182,8 @@ export function editWizardParams(draft: WizardDraft, paramsText: string): Wizard
     paramsText,
     paramsCheckedFingerprint: null,
     validatedFingerprint: null,
+    paramsCheck: null,
+    validation: null,
   };
 }
 
@@ -159,6 +194,7 @@ export function editWizardBook(draft: WizardDraft, bookText: string): WizardDraf
     ...draft,
     bookText,
     validatedFingerprint: null,
+    validation: null,
   };
 }
 
@@ -168,6 +204,42 @@ export function recordParamsChecked(draft: WizardDraft, fingerprint: string): Wi
 
 export function recordValidated(draft: WizardDraft, fingerprint: string): WizardDraft {
   return { ...draft, validatedFingerprint: fingerprint };
+}
+
+/**
+ * Record a check-params answer computed for `fingerprint`. Ignored when the draft moved on meanwhile (stale answer);
+ * only an `ok` answer marks params as checked. A new check always invalidates the downstream validation.
+ */
+export async function recordParamsCheck(draft: WizardDraft, fingerprint: string, rec: ParamsCheckRecord): Promise<WizardDraft | null> {
+  if ((await computeParamsFingerprint(draft)) !== fingerprint) return null;
+  return {
+    ...draft,
+    paramsCheck: rec,
+    paramsCheckedFingerprint: rec.ok ? fingerprint : null,
+    validatedFingerprint: null,
+    validation: null,
+  };
+}
+
+/** Record a strat_validate answer computed for `fingerprint`; only `valid` marks the draft as validated. */
+export async function recordValidation(draft: WizardDraft, fingerprint: string, rec: ValidationRecord): Promise<WizardDraft | null> {
+  if ((await computeWizardFingerprint(draft)) !== fingerprint) return null;
+  return { ...draft, validation: rec, validatedFingerprint: rec.valid ? fingerprint : null };
+}
+
+/** Steps ①–⑤ are frozen once step ⑥ has left IDLE/REJECTED: what was (or may have been) registered cannot change. */
+export function draftFrozen(draft: WizardDraft): boolean {
+  const st = draft.stepTx.deploy.state;
+  return st !== 'IDLE' && st !== 'REJECTED';
+}
+
+/**
+ * Prepare a restored draft for review: server answers are kept for display, but unless step ⑥ already left IDLE the
+ * side-effect-free validation must be re-run (the platform may have changed while the page was away).
+ */
+export function revalidateRestored(draft: WizardDraft): WizardDraft {
+  if (draftFrozen(draft) || draft.validatedFingerprint === null) return draft;
+  return { ...draft, validatedFingerprint: null, validation: null };
 }
 
 const VALID_TRANSITIONS: Readonly<Record<StepTxState, readonly StepTxState[]>> = Object.freeze({
