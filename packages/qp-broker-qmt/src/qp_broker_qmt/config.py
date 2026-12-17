@@ -137,8 +137,8 @@ class QmtBrokerConfig:
     broker_id: str = "qmt"
     seq_store_path: str | None = None
     boot_seq: int = 1
-    tls: TlsClientSettings | None = None
-    zmq: ZmqClientSettings | None = None
+    tls: TlsClientSettings | None = field(default=None, repr=False)
+    zmq: ZmqClientSettings | None = field(default=None, repr=False)
     channel_mode: ChannelMode = "multiplexed"
     channel_binding: ChannelBinding = "required"
     codecs: tuple[WireCodec, ...] = ("msgpack", "json")
@@ -230,8 +230,8 @@ class QmtDataConfig:
     max_symbols_per_call: int = 50
     stable_final_history: bool = False
     supported_adjust_modes: frozenset[AdjustMode] = frozenset({"NONE"})
-    tls: TlsClientSettings | None = None
-    zmq: ZmqClientSettings | None = None
+    tls: TlsClientSettings | None = field(default=None, repr=False)
+    zmq: ZmqClientSettings | None = field(default=None, repr=False)
     channel_mode: ChannelMode = "multiplexed"
     channel_binding: ChannelBinding = "required"
     codecs: tuple[WireCodec, ...] = ("msgpack", "json")
@@ -317,8 +317,8 @@ class QmtMonitorConfig:
     exec_identity: str | None = None
     exec_seq_store_path: str | None = None
     boot_seq: int = 1
-    tls: TlsClientSettings | None = None
-    zmq: ZmqClientSettings | None = None
+    tls: TlsClientSettings | None = field(default=None, repr=False)
+    zmq: ZmqClientSettings | None = field(default=None, repr=False)
     channel_mode: ChannelMode = "multiplexed"
     channel_binding: ChannelBinding = "required"
     codecs: tuple[WireCodec, ...] = ("msgpack", "json")
