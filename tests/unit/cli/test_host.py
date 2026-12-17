@@ -30,11 +30,12 @@ from qp_contracts.link.connection import (
 )
 from qp_contracts.link.errors import LinkCode
 from qp_contracts.link.messages import FeedChanged, Init, LinkLimits, ServerHeartbeat, Welcome, WelcomeBook
-from qp_contracts.model.market import TradingCalendar
+from qp_contracts.model.market import HistoryRequest, TradingCalendar
 from qp_contracts.model.target import StrategyTarget, TargetAck, TargetStatus
 from qp_contracts.model.trigger import Missing, PeriodSlice, ScheduleSpec, WindowClose, WindowSubscribeAck
 from qp_contracts.rules import at_us
 from qp_data.client import FeedSessionCalendar
+from qp_data.client.errors import DataClientError
 
 DAY = "20260401"
 SPEC = "c" * 64
@@ -373,6 +374,123 @@ def test_incomplete_window_full_target_is_blocked_and_feed_changed_is_forwarded(
         assert sub.closed
 
     rc, _ = run_host(body, data_client_factory=factory, clock=RealtimeClock(at_us(DAY, "10:00:00")))
+    assert rc == exitcodes.OK
+
+
+class RecordingFeed(FakeFeed):
+    """Snapshot feed that records every pull exactly as the strategy issued it, then answers or raises."""
+
+    def __init__(self, visible_seq: int, calls: list[tuple[str, dict[str, Any]]], error: Exception | None) -> None:
+        super().__init__(visible_seq)
+        self.calls = calls
+        self.error = error
+
+    async def bars(self, **kw: Any) -> Any:
+        self.calls.append(("bars", kw))
+        if self.error is not None:
+            raise self.error
+        return None
+
+    async def history(self, req: Any) -> Any:
+        self.calls.append(("history", {"req": req}))
+        return None
+
+
+class RecordingDataClient(FakeDataClient):
+    def __init__(self, clock: Any, error: Exception | None) -> None:
+        super().__init__(clock)
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.error = error
+
+    def snapshot(self, visible_seq: int | None = None) -> RecordingFeed:
+        self.snapshots.append(visible_seq)
+        return RecordingFeed(self.delivered_upto if visible_seq is None else visible_seq, self.calls, self.error)
+
+
+def _complete_close(end: int) -> WindowClose:
+    sl = PeriodSlice(
+        period="5m", start_us=end - 300_000_000, end_us=end, bars=(), missing=(), complete=True, seal_reason="ALL"
+    )
+    return WindowClose(
+        subscription_id="sub1",
+        feed_instance="i1",
+        feed_seq=9,
+        delivered_upto=9,
+        group_id="w1",
+        trading_day=DAY,
+        end_us=end,
+        released_us=end + 3_000_000,
+        slices=(sl,),
+        complete=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [None, DataClientError("E_HISTORY_UNAVAILABLE", "upstream history fetch failed")],
+    ids=["served", "error-code"],
+)
+def test_ctx_data_forwards_adjust_mode_and_hands_data_errors_through(
+    strategy_site: Any, tmp_path: Path, error: Exception | None
+) -> None:
+    out = tmp_path / "out.jsonl"
+    clients: list[RecordingDataClient] = []
+
+    def factory(client_id: str, clock: Any) -> RecordingDataClient:
+        c = RecordingDataClient(clock, error)
+        clients.append(c)
+        return c
+
+    async def body(srv: FakeServer, host: StrategyHost) -> None:
+        params = {"out": str(out), "window_symbols": ["600519.SH"], "pull_mode": "FRONT_RATIO"}
+        await srv.start(make_init(params, feed="127.0.0.1:1"))
+        await srv.welcome()
+        await _wait_log(out, "start")
+        for _ in range(200):
+            if clients and clients[0].subs:
+                break
+            await asyncio.sleep(0.01)
+        on_close, _on_status, _sub = clients[0].subs[0]
+        await on_close(_complete_close(at_us(DAY, "10:05:00")))
+        await _wait_log(out, "pull_error" if error is not None else "pull_ok")
+        srv.conn.close(LinkCode.E_FENCED, "stop", now_us=_now())
+        await srv.flush()
+
+    rc, _ = run_host(body, data_client_factory=factory, clock=RealtimeClock(at_us(DAY, "10:00:00")))
+    assert rc == exitcodes.OK
+    calls = clients[0].calls
+    assert calls[0] == (
+        "bars",
+        {"symbol": "600519.SH", "period": "1d", "count": 5, "adjust_mode": "FRONT_RATIO"},
+    )
+    if error is None:
+        req = HistoryRequest(symbols=("600519.SH",), period="1d", start_us=0, end_us=1, adjust_mode="FRONT_RATIO")
+        assert calls[1] == ("history", {"req": req})
+        assert [r["kind"] for r in _log(out) if r["kind"].startswith("pull")] == ["pull_ok"]
+    else:
+        # The structured read error reaches the strategy as raised by qp-data: same type, code and text.
+        (rec,) = [r for r in _log(out) if r["kind"] == "pull_error"]
+        assert (rec["error"], rec["code"], rec["msg"]) == (
+            "DataClientError",
+            "E_HISTORY_UNAVAILABLE",
+            "E_HISTORY_UNAVAILABLE: upstream history fetch failed",
+        )
+        assert len(calls) == 1
+
+
+def test_no_feed_accepts_adjust_mode_and_fails_loudly(strategy_site: Any, tmp_path: Path) -> None:
+    out = tmp_path / "out.jsonl"
+
+    async def body(srv: FakeServer, host: StrategyHost) -> None:
+        await srv.start(make_init({"out": str(out), "pull_mode": "FRONT_RATIO"}))
+        await srv.welcome()
+        rec = await _wait_log(out, "pull_error")
+        assert (rec["error"], rec["code"]) == ("RuntimeError", None)
+        assert "no qp-data feed is attached" in rec["msg"]
+        srv.conn.close(LinkCode.E_FENCED, "stop", now_us=_now())
+        await srv.flush()
+
+    rc, _ = run_host(body)
     assert rc == exitcodes.OK
 
 

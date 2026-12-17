@@ -20,6 +20,7 @@ STRATEGY_MODULE = r'''
 import asyncio
 import json
 import msgspec
+from qp_contracts.model.market import HistoryRequest
 from qp_contracts.model.target import StrategyTarget, TargetLeg
 from qp_contracts.model.trigger import ScheduleSpec, TriggerPlan, WindowSpec
 
@@ -33,6 +34,7 @@ class Params(msgspec.Struct, frozen=True, kw_only=True):
     schedule_at: str = ""
     window_symbols: tuple[str, ...] = ()
     start_delay_ms: int = 0
+    pull_mode: str = ""
 
 
 def _log(ctx, kind, **fields):
@@ -41,11 +43,24 @@ def _log(ctx, kind, **fields):
             fh.write(json.dumps({"kind": kind, **fields}, sort_keys=True) + "\n")
 
 
+async def _pull(ctx):
+    mode = ctx.params.pull_mode
+    try:
+        await ctx.data.bars(symbol="600519.SH", period="1d", count=5, adjust_mode=mode)
+        await ctx.data.history(HistoryRequest(
+            symbols=("600519.SH",), period="1d", start_us=0, end_us=1, adjust_mode=mode))
+        _log(ctx, "pull_ok", mode=mode)
+    except Exception as exc:
+        _log(ctx, "pull_error", error=type(exc).__name__, code=getattr(exc, "code", None), msg=str(exc))
+
+
 class Strat:
     async def on_start(self, ctx):
         if ctx.params.start_delay_ms:
             await asyncio.sleep(ctx.params.start_delay_ms / 1000)
         _log(ctx, "start", strategy_id=ctx.strategy_id, generation=ctx.generation, now_us=ctx.clock.now_us())
+        if ctx.params.pull_mode and not ctx.params.window_symbols:
+            await _pull(ctx)
         if ctx.params.submit_on_start:
             ack = await ctx.submit(StrategyTarget(
                 strategy_id=ctx.strategy_id, book=ctx.book, generation=ctx.generation,
@@ -68,6 +83,8 @@ class Strat:
 
     async def on_bar_close(self, ctx, ev):
         _log(ctx, "bar_close", id=ev.id, complete=ev.complete)
+        if ctx.params.pull_mode:
+            await _pull(ctx)
         if not ev.complete:
             try:
                 await ctx.submit(StrategyTarget(

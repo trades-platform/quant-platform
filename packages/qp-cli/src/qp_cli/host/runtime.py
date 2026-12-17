@@ -27,7 +27,7 @@ from qp_cli.host.loader import load_entry_point
 from qp_cli.host.transport import LinkTransport
 from qp_cli.host.triggers import Counters, ScheduleBook, Slot
 from qp_contracts.canonical import sha256_hex
-from qp_contracts.enums import ControlOp, ExecState, HostState
+from qp_contracts.enums import AdjustMode, ControlOp, ExecState, HostState
 from qp_contracts.link.connection import (
     ConnectionClosed,
     Established,
@@ -51,7 +51,7 @@ from qp_contracts.link.messages import (
     Welcome,
     Withdraw,
 )
-from qp_contracts.model.market import DataStatusEvent
+from qp_contracts.model.market import DataStatusEvent, HistoryRequest
 from qp_contracts.model.target import BookTotals, BookView, StrategyTarget, TargetAck, TargetStatus
 from qp_contracts.model.trigger import BarCloseEvent, FeedStatus, ScheduleEvent, SlotStatus, TriggerPlan, WindowClose
 from qp_contracts.ports.datafeed import Clock, DataFeed, SessionCalendar, WindowSubscription
@@ -136,12 +136,25 @@ class DataClient(Protocol):
 
 
 class _NoFeed:
-    """`ctx.data` when no qp-data feed is attached: every pull fails loudly (never returns empty data)."""
+    """`ctx.data` when no qp-data feed is attached: every pull fails loudly (never returns empty data).
 
-    async def bars(self, *, symbol: str, period: str, count: int, require_single_source: bool = False) -> Any:
+    Same signature as `DataFeed`; with a feed attached `ctx.data` is the client's snapshot feed itself, so
+    `adjust_mode` (and `HistoryRequest.adjust_mode`) reach qp-data verbatim and its structured read errors
+    (`E_ADJUST_UNSUPPORTED`, `E_HISTORY_UNAVAILABLE`, ...) reach the strategy unchanged.
+    """
+
+    async def bars(
+        self,
+        *,
+        symbol: str,
+        period: str,
+        count: int,
+        require_single_source: bool = False,
+        adjust_mode: AdjustMode = "NONE",
+    ) -> Any:
         raise RuntimeError("no qp-data feed is attached to this strategy host")
 
-    async def history(self, req: Any) -> Any:
+    async def history(self, req: HistoryRequest) -> Any:
         raise RuntimeError("no qp-data feed is attached to this strategy host")
 
 
@@ -254,7 +267,9 @@ DataClientFactory = Callable[[str, Clock], DataClient]
 
 
 def _default_data_client(client_id: str, clock: Clock) -> DataClient:
-    return TcpDataClient(client_id=client_id, now_us_fn=clock.now_us)
+    # qp_data's SnapshotDataFeed.bars gains `adjust_mode` in the data-layer change of the same stack; until then
+    # this ignore marks the gap, and strict mypy flags it as unused (to be deleted) once the client is aligned.
+    return TcpDataClient(client_id=client_id, now_us_fn=clock.now_us)  # type: ignore[return-value]
 
 
 def _wall_us() -> int:
