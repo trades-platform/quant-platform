@@ -267,9 +267,7 @@ DataClientFactory = Callable[[str, Clock], DataClient]
 
 
 def _default_data_client(client_id: str, clock: Clock) -> DataClient:
-    # qp_data's SnapshotDataFeed.bars gains `adjust_mode` in the data-layer change of the same stack; until then
-    # this ignore marks the gap, and strict mypy flags it as unused (to be deleted) once the client is aligned.
-    return TcpDataClient(client_id=client_id, now_us_fn=clock.now_us)  # type: ignore[return-value]
+    return TcpDataClient(client_id=client_id, now_us_fn=clock.now_us)
 
 
 def _wall_us() -> int:
