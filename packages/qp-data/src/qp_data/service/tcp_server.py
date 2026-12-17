@@ -434,6 +434,8 @@ class DataFeedServer:
                 return
             client_id = str(hello_env.p.get("client_id", "unknown"))
             client = _ClientConn(client_id=client_id, writer=writer, max_queue=self._max_client_queue)
+            # Barrier first: a connection made after midnight gets epoch_seq(D) in its handshake base.
+            self._router.ensure_day(now)
             client.delivered_upto = self._global_delivered_upto
             self._clients.append(client)
 
@@ -568,10 +570,13 @@ class DataFeedServer:
                 {"req_id": req_id, "status": "ERR", "code": "E_BAD_REQUEST", "detail": str(exc)},
             )
 
-    def _check_snapshot(self, client: _ClientConn, p: dict[str, Any]) -> int | None:
+    def _check_snapshot(self, client: _ClientConn, p: dict[str, Any], *, period: str | None = None) -> int | None:
         inst = str(p["feed_instance"])
         if inst != self._feed_instance:
             raise _ServerReqError("E_INSTANCE_MISMATCH", f"requested {inst!r} != active {self._feed_instance!r}")
+        if period is not None and is_bar_period(period) and self._router.day is None:
+            # Checked before any snapshot-expiry check: there is no read anchor at all.
+            raise _ServerReqError("E_CALENDAR", "the trading calendar does not cover today: no read anchor day")
         vis = p.get("visible_seq")
         if vis is None:
             return None
@@ -598,7 +603,7 @@ class DataFeedServer:
         return mode
 
     async def _handle_bars_req(self, client: _ClientConn, p: dict[str, Any]) -> BarBatch:
-        vis = self._check_snapshot(client, p)
+        vis = self._check_snapshot(client, p, period=str(p["period"]))
         gen = self._router.generation
         period = str(p["period"])
         mode = self._adjust_mode(p.get("adjust_mode"))
@@ -624,9 +629,9 @@ class DataFeedServer:
         return batch
 
     async def _handle_history_req(self, client: _ClientConn, p: dict[str, Any]) -> BarBatch | TickBatch:
-        vis = self._check_snapshot(client, p)
-        gen = self._router.generation
         raw_req = p["request"]
+        vis = self._check_snapshot(client, p, period=str(raw_req["period"]) if isinstance(raw_req, dict) else None)
+        gen = self._router.generation
         if isinstance(raw_req, dict):
             self._adjust_mode(raw_req.get("adjust_mode"))
         req = history_req_from_dict(raw_req)

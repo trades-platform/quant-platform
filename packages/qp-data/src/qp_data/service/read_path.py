@@ -121,9 +121,17 @@ class HistoryService:
     # ------------------------------------------------------------------ day barrier
 
     def on_roll(self, prev: TradingDay | None, day: TradingDay | None) -> None:
-        """Synchronous part of `roll_to(D)`: no I/O, never fails."""
+        """Synchronous part of `roll_to(D)`: no I/O, never fails.
+
+        Front-adjusted blocks (on P's basis) are dropped first so they never take room from the promotion.
+        """
         self._prefix.clear()
+        self.store.clear_front()
+        self._guard.clear()
         for block in list(self._staging.values()):
+            if block.adjust_mode != "NONE":
+                self.stage_rejected += 1
+                continue
             if prev is not None and day is not None and block.day == prev and prev < day:
                 try:
                     self.store.put(block)
@@ -131,11 +139,14 @@ class HistoryService:
                 except StoreError:
                     self.stage_rejected += 1
         self._staging.clear()
-        self.store.clear_front()
-        self._guard.clear()
 
     def staged(self) -> dict[BlockKey, DayBlock]:
         return dict(self._staging)
+
+    def _stale(self, gen: Generation) -> bool:
+        """Barrier first, then the generation comparison (an async task may resume after midnight)."""
+        self._view.ensure_day()
+        return self._view.generation != gen
 
     def _check_gen(self, gen: Generation) -> None:
         self._view.ensure_day()
@@ -172,6 +183,8 @@ class HistoryService:
         if code is not None:
             raise _err(code, f"{sid} does not serve {period} as {adjust_mode}")
         mode = cast(AdjustMode, adjust_mode)
+        if count is not None and count < 1:
+            raise ValueError("count must be >= 1")
         if count is not None and count > self.config.max_read_rows:
             raise _err("E_CAPACITY", f"count {count} exceeds {self.config.max_read_rows}")
 
@@ -306,7 +319,7 @@ class HistoryService:
             self._check_gen(gen)
         cache_ok = True
         if mode in FRONT_MODES:
-            cache_ok = await self._verify_front(sid, source, symbol, {**out, **loaded}, gen)
+            cache_ok = await self._verify_front(sid, source, symbol, period, {**out, **loaded}, gen)
         for d, block in loaded.items():
             try:
                 out[d] = self.store.put(block) if cache_ok else block
@@ -375,6 +388,7 @@ class HistoryService:
         sid: SourceId,
         source: MarketDataSource,
         symbol: Symbol,
+        period: str,
         blocks: dict[TradingDay, DayBlock],
         gen: Generation,
     ) -> bool:
@@ -393,19 +407,24 @@ class HistoryService:
         if prev_close is not None:
             pool = list(blocks.values()) + self.store.front_blocks(sid, symbol)
             close_p = self._close_of(prev, pool)
-            if close_p is None and prev is not None and history_period_source(source.caps(), "1d") is not None:
-                daily = await self.loader.load_blocks(
+            if close_p is None and prev is not None:
+                # P's close on D's basis: the daily bar when served, else P's session-closing bar of this period.
+                check_period = "1d" if history_period_source(source.caps(), "1d") is not None else period
+                loaded_p = await self.loader.load_blocks(
                     source,
                     source_id=sid,
                     symbol=symbol,
-                    period="1d",
+                    period=check_period,
                     adjust_mode="FRONT_RATIO",
                     days=[prev],
                     anchor_day=day,
                 )
                 self._check_gen(gen)
-                close_p = self._close_of(prev, list(daily.values()))
+                close_p = self._close_of(prev, list(loaded_p.values()))
             if close_p is None:
+                # Unverifiable although a quote exists: nothing unverified may stay cached.
+                self.store.clear_front_symbol(sid, symbol)
+                self._guard.pop((sid, symbol), None)
                 return False
             if close_p != prev_close:
                 self._fail_front(sid, symbol)
@@ -441,7 +460,10 @@ class HistoryService:
         prev = self._view.calendar.prev_day(day) if day is not None else None
         close_p = self._close_of(prev, self.store.front_blocks(sid, symbol))
         if close_p is None:
-            self._guard.pop((sid, symbol), None)  # re-verified against the quote on the next read
+            # Cannot be checked against the quote right now: drop the provisional blocks; the next read reloads and
+            # verifies them against this prev_close before anything is cached again.
+            self.store.clear_front_symbol(sid, symbol)
+            self._guard.pop((sid, symbol), None)
         elif close_p != prev_close:
             self._fail_front(sid, symbol)
         else:
@@ -483,7 +505,7 @@ class HistoryService:
         """Stage D's finalised unadjusted blocks for recently read series; invisible until the day barrier."""
         day = self._view.day
         src = self._view.signal_source()
-        if day is None or src is None or self._view.generation != gen:
+        if day is None or src is None or self._stale(gen):
             return 0
         sid, source = src
         caps = source.caps()
@@ -505,7 +527,7 @@ class HistoryService:
                 )
             except DataSourceError:
                 continue
-            if self._view.generation != gen:
+            if self._stale(gen):
                 return staged
             for block in blocks.values():
                 self._staging[block.key] = block
@@ -516,21 +538,35 @@ class HistoryService:
         """Fetch FRONT_RATIO history on D's basis for the active warm set only (guarded, never blind-wide)."""
         day = self._view.day
         src = self._view.signal_source()
-        if day is None or src is None or self._view.generation != gen:
+        if day is None or src is None or self._stale(gen):
             return 0
         sid, source = src
         caps = source.caps()
-        if "FRONT_RATIO" not in caps.supported_adjust_modes or not caps.stable_final_history:
+        if not caps.stable_final_history:
             return 0
+        warmed = 0
+        # (2) P's unadjusted blocks whose post-close staging did not make it.
+        prev = self._view.calendar.prev_day(day)
+        for ref_sid, symbol, period in self._recent(self._recent_none):
+            if ref_sid != sid or prev is None or history_period_source(caps, period) is None:
+                continue
+            try:
+                await self._blocks(sid, source, symbol, period, "NONE", [prev], gen)
+                warmed += 1
+            except DataSourceError:
+                if self._stale(gen):
+                    return warmed
+        # (1) FRONT_RATIO on D's basis for the active warm set only (guarded).
+        if "FRONT_RATIO" not in caps.supported_adjust_modes:
+            return warmed
         days = [d for d in self._view.calendar.days if d < day][-self.config.history_warm_days :]
         series = {(symbol, period) for ref_sid, symbol, period in self._recent(self._recent_front) if ref_sid == sid}
         series |= set(self.config.front_warm_series)
-        warmed = 0
         for symbol, period in sorted(series):
             try:
                 await self._blocks(sid, source, symbol, period, "FRONT_RATIO", days, gen)
                 warmed += 1
             except DataSourceError:
-                if self._view.generation != gen:
+                if self._stale(gen):
                     return warmed
         return warmed

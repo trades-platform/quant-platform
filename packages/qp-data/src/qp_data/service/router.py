@@ -96,6 +96,7 @@ class SourceRouter:
         self._subscribed_symbols: tuple[Symbol, ...] = ()
         self._status_listeners: list[StatusListener] = []
         self._day: TradingDay | None = self._aggregator.day
+        self._anchor_covered: bool = self._day is not None
         self.dropped_off_day: int = 0
         self.day_rolls: int = 0
         self.epoch_seq: int = 0
@@ -143,13 +144,26 @@ class SourceRouter:
 
     @property
     def day(self) -> TradingDay | None:
-        """Current trading day D (read anchor); None when the calendar does not cover today."""
-        return self._day
+        """Current trading day D (read anchor); None while the calendar does not cover today."""
+        return self._day if self._anchor_covered else None
+
+    @property
+    def anchor_covered(self) -> bool:
+        """False while the calendar does not cover today: no anchor, inputs dropped, bar-period reads E_CALENDAR."""
+        return self._anchor_covered
 
     def ensure_day(self, now_us: int | None = None) -> TradingDay | None:
-        """Idempotent day barrier run first by every entry; rolls synchronously when D changed (no I/O)."""
+        """Idempotent day barrier run first by every entry; rolls synchronously when D changed (no I/O).
+
+        An uncovered calendar never rolls: the previous day's state, epoch and staging stay as they are, and nothing
+        is aggregated into that day any more until the calendar covers today again.
+        """
         now = self._clock.now_us() if now_us is None else now_us
         day = read_anchor_day(self._calendar, now)
+        if day is None:
+            self._anchor_covered = False
+            return None
+        self._anchor_covered = True
         if day != self._day:
             self.roll_to(day, now_us=now)
         return day
@@ -173,8 +187,8 @@ class SourceRouter:
         self._aggregator.observe(self._subscribed_symbols, now_us)
 
     def _same_day(self, ts_us: int) -> bool:
-        self.ensure_day()
-        if self._day is None or trading_day_of_us(ts_us) != self._day:
+        day = self.ensure_day()
+        if day is None or trading_day_of_us(ts_us) != day:
             self.dropped_off_day += 1
             return False
         return True

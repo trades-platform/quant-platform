@@ -271,9 +271,10 @@ class StoreError(RuntimeError):
         self.code = code
 
 
-def block_digest(rows: Iterable[Bar], gaps: Iterable[tuple[int, int]]) -> bytes:
-    """Canonical 8-byte digest of a day block: covered rows, gaps and (implicitly) the empty flag."""
-    h = hashlib.sha256()
+def block_digest(rows: Iterable[Bar], gaps: Iterable[tuple[int, int]], child_digest: bytes = b"") -> bytes:
+    """Canonical 8-byte digest of a day block: covered rows, gaps, (implicitly) the empty flag and, for a rolled-up
+    block, the digest of the child block it was built from."""
+    h = hashlib.sha256(child_digest)
     for b in rows:
         h.update(
             f"{b.bar_start_us},{b.bar_end_us},{b.open_e4},{b.high_e4},{b.low_e4},{b.close_e4},{b.volume},"
@@ -297,6 +298,7 @@ class DayBlock:
     rows: tuple[Bar, ...]
     gaps: tuple[tuple[int, int], ...]
     anchor_day: TradingDay | None = None
+    child_digest: bytes = b""
 
     @property
     def key(self) -> BlockKey:
@@ -307,7 +309,7 @@ class DayBlock:
         return (self.source_id, self.symbol, self.period, self.adjust_mode)
 
     def digest(self) -> bytes:
-        return block_digest(self.rows, self.gaps)
+        return block_digest(self.rows, self.gaps, self.child_digest)
 
 
 class HistoryStore:
@@ -367,18 +369,28 @@ class HistoryStore:
         return block
 
     def _make_room(self, need: int, *, keep: SeriesKey) -> None:
-        while self._rows + need > self._max_rows:
-            victim = next((s for s in self._series if s != keep), None)
-            if victim is None:
-                raise StoreError("E_CAPACITY", f"history store cannot hold {need} more rows")
-            days = self._series[victim]
-            if len(self._digests) + len(days) > self._max_digests:
-                raise StoreError("E_CAPACITY", "history digest table is full: no further eviction")
-            for day in days:
-                block = self._blocks.pop((*victim, day))
+        """Evict whole series LRU-first, all or nothing: the plan is checked against both limits before any block
+        is evicted, so a load that cannot fit leaves the store untouched."""
+        rows = self._rows
+        digests = len(self._digests)
+        victims: list[SeriesKey] = []
+        for series, days in self._series.items():
+            if rows + need <= self._max_rows:
+                break
+            if series == keep:
+                continue
+            victims.append(series)
+            rows -= sum(len(self._blocks[(*series, d)].rows) for d in days)
+            digests += len(days)
+        if rows + need > self._max_rows:
+            raise StoreError("E_CAPACITY", f"history store cannot hold {need} more rows")
+        if digests > self._max_digests:
+            raise StoreError("E_CAPACITY", "history digest table is full: no further eviction")
+        for series in victims:
+            for day in self._series.pop(series):
+                block = self._blocks.pop((*series, day))
                 self._digests[block.key] = block.digest()
                 self._rows -= len(block.rows)
-            del self._series[victim]
 
     def _drop(self, pred: Callable[[BlockKey], bool]) -> None:
         for key in [k for k in self._blocks if pred(k)]:

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 import pytest
+from msgspec.structs import replace as msgspec_replace
 
 from qp_contracts.ids import Symbol, TradingDay
 from qp_contracts.model.caps import DataCaps
@@ -30,7 +32,7 @@ from qp_data.client.errors import DataClientError
 from qp_data.service import DataFeedServer, SourceRouter
 from qp_data.service.read_path import HistoryConfig
 from qp_data.sources import DataSourceError, TickFlowConfig, TickFlowSource
-from qp_data.store import build_bar_batch
+from qp_data.store import DayBlock, HistoryStore, StoreError, build_bar_batch
 
 P: TradingDay = "20261215"
 D: TradingDay = "20261216"
@@ -678,3 +680,261 @@ def test_tickflow_120m_front_ratio_rollup_through_the_read_path() -> None:
         assert [c[0] for c in transport.calls] == ["v1/klines", "v1/klines/ex-factors"]
 
     asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------- review regressions
+
+
+def test_quote_integer_json_prices_are_yuan_not_prescaled_e4() -> None:
+    raw = json.loads(
+        '{"symbol":"510880.SH","timestamp":1797384600000,"last_price":10,"prev_close":10,"open":10,'
+        '"high":11,"low":9,"volume":100,"amount":5000}',
+        parse_float=str,
+    )
+    src, _ = tf({}, t("10:00:00"))
+    q = src.parse_quote(raw)
+    assert (q.last_e4, q.prev_close_e4, q.open_e4, q.high_e4, q.low_e4) == (100_000, 100_000, 100_000, 110_000, 90_000)
+    assert q.amount_e4 == 50_000_000
+    # Fields already in e4 units are taken verbatim; decimal text is scaled exactly.
+    pre = src.parse_quote({"symbol": SYM, "timestamp": 1797384600000, "last_e4": 101_234, "amount": "5075.12345"})
+    assert pre.last_e4 == 101_234 and pre.amount_e4 == 50_751_235
+    with pytest.raises(DataSourceError):
+        src.parse_quote({"symbol": SYM, "timestamp": 1797384600000, "last_price": "10.12345"})
+
+
+def test_tick_adjusted_is_adjust_unsupported_and_daily_klines_start_at_midnight() -> None:
+    src, transport = tf({"v1/klines": klines(P, "1d", ["3.43"])}, t("16:00:00", P))
+
+    async def scenario() -> None:
+        with pytest.raises(DataSourceError) as exc:
+            await src.history(
+                HistoryRequest(symbols=(SYM,), period="tick", start_us=0, end_us=1, adjust_mode="FRONT_RATIO")
+            )
+        assert exc.value.code == "E_ADJUST_UNSUPPORTED"
+        out = await src.history(
+            HistoryRequest(symbols=(SYM,), period="1d", start_us=t("09:30:00", P), end_us=t("15:00:00", P))
+        )
+        assert isinstance(out, BarBatch) and len(out.sources) == 1
+        assert transport.calls[-1][1]["start_time"] == str(t("00:00:00", P) // 1000)
+
+    asyncio.run(scenario())
+
+
+def test_connection_after_midnight_gets_the_epoch_in_its_handshake() -> None:
+    clock = FakeClock(t("14:58:00"))
+    router = make_router(clock, HistorySource(market()))
+    server = DataFeedServer(router=router, clock=clock, feed_instance="inst-hs")
+
+    async def scenario() -> None:
+        addr = await server.start(host="127.0.0.1", port=0)
+        try:
+            await server.seal_due_deadline(t("15:00:03"))
+            clock.t = t("00:01:00", NEXT)  # nothing has run the barrier yet
+            late = TcpDataClient(client_id="late", now_us_fn=clock.now_us)
+            try:
+                await late.connect(addr, expected_instance="inst-hs")
+                assert server.epoch_seq > 0 and late.delivered_upto == server.epoch_seq
+                snap = late.snapshot()
+                assert (await snap.bars(symbol=SYM, period="5m", count=1)).sources == ()
+                with pytest.raises(DataClientError) as bad:
+                    await late.fetch_bars(
+                        feed_instance="inst-hs", visible_seq=snap.visible_seq, symbol=SYM, period="5m", count=0
+                    )
+                assert bad.value.code == "E_BAD_REQUEST"
+            finally:
+                await late.close()
+        finally:
+            await server.stop()
+
+    asyncio.run(scenario())
+
+
+def test_uncovered_calendar_never_rolls_and_reads_fail_with_e_calendar() -> None:
+    short_cal = TradingCalendar(market="CN_A", days=("20261214", P, D))
+    clock = FakeClock(t("09:00:00"))
+    data = market()
+    data[("NONE", "5m")] += day_bars(D, "5m", 92_000)
+    router = SourceRouter(calendar=short_cal, clock=clock)
+    router.register_source(HistorySource(data), make_active=True)
+    server = DataFeedServer(router=router, clock=clock, feed_instance="inst-cal")
+    client = TcpDataClient(client_id="strat_cal", now_us_fn=clock.now_us)
+    svc = router.history_service
+
+    async def scenario() -> None:
+        addr = await server.start(host="127.0.0.1", port=0)
+        await client.connect(addr, expected_instance="inst-cal")
+        try:
+            await router.subscribe_signal_quotes([SYM])
+            await server.ingest_quote(quote("09:30:30", 90_000, 100, prev_close=90_000))
+            await server.seal_due_deadline(t("09:35:03"))
+            await read(router, period="5m", adjust_mode="NONE", start_us=t("09:30:00", P), end_us=t("15:00:00", P))
+            clock.t = t("15:31:00")
+            assert await svc.post_close_stage(router.generation) == 1
+            await server.send_heartbeats()
+            await asyncio.sleep(0.05)
+            snap = client.snapshot()
+            rolls, epoch = router.day_rolls, server.epoch_seq
+
+            clock.t = t("10:00:00", NEXT)  # past the calendar's last day: no read anchor
+            with pytest.raises(DataClientError) as exc:
+                await snap.bars(symbol=SYM, period="5m", count=1)
+            assert exc.value.code == "E_CALENDAR"
+            assert router.day_rolls == rolls and server.epoch_seq == epoch and not router.anchor_covered
+            assert router.cache.visible(SYM, "5m", None)[0] and len(svc.staged()) == 1
+            assert await router.ingest_quote(quote("10:00:00", 91_000, 200, day=NEXT)) == []
+            assert router.dropped_off_day >= 1
+        finally:
+            await client.close()
+            await server.stop()
+
+    asyncio.run(scenario())
+
+
+def test_rollup_prefix_does_not_need_children_of_an_unclosed_parent() -> None:
+    data = market()
+    hours = day_bars(D, "60m", 91_000)
+    data[("NONE", "60m")] += hours[:2] + [msgspec_replace(hours[2], final=False)]
+    clock = FakeClock(t("14:00:00"))
+    router = make_router(clock, HistorySource(data))
+
+    async def scenario() -> None:
+        out = await read(
+            router, period="120m", adjust_mode="NONE", t_us=t("14:00:00"), start_us=t("09:30:00"), end_us=t("11:30:00")
+        )
+        assert out.columns["bar_start_us"] == (t("09:30:00"),) and out.columns["close_e4"] == (91_000,)
+
+    asyncio.run(scenario())
+
+
+def test_roll_frees_front_blocks_before_promoting_and_promotes_none_only() -> None:
+    clock = FakeClock(t("09:00:00"))
+    router = make_router(clock, HistorySource(market()), history_max_rows=2, max_digests=1)
+    svc = router.history_service
+
+    async def scenario() -> None:
+        await live_morning(router, clock)
+        await read(
+            router, period="1d", adjust_mode="FRONT_RATIO", start_us=t("09:30:00", "20261214"), end_us=t("15:00:00", P)
+        )
+        assert svc.store.rows == 2 and svc.store.has_front(SRC, SYM)
+        none_block = DayBlock(
+            source_id=SRC,
+            symbol=SYM,
+            period="1d",
+            adjust_mode="NONE",
+            day=D,
+            rows=tuple(day_bars(D, "1d", 92_000)),
+            gaps=(),
+        )
+        front_block = DayBlock(
+            source_id=SRC, symbol=SYM, period="1d", adjust_mode="FRONT_RATIO", day=D, rows=(), gaps=(), anchor_day=D
+        )
+        svc._staging[none_block.key] = none_block
+        svc._staging[front_block.key] = front_block
+        clock.t = t("00:00:01", NEXT)
+        router.ensure_day()
+        assert svc.promoted == 1 and svc.stage_rejected == 1
+        assert svc.store.get(none_block.key) is not None and not svc.store.has_front(SRC, SYM)
+
+    asyncio.run(scenario())
+
+
+def test_staging_task_resuming_after_midnight_discards_its_result() -> None:
+    clock = FakeClock(t("15:40:00"))
+    data = market()
+    data[("NONE", "5m")] += day_bars(D, "5m", 92_000)
+    source = HistorySource(data)
+    router = make_router(clock, source)
+    svc = router.history_service
+
+    async def scenario() -> None:
+        await read(router, period="5m", adjust_mode="NONE", start_us=t("09:30:00", P), end_us=t("15:00:00", P))
+        clock.t = t("23:59:59")
+        source.gate = asyncio.Event()
+        task = asyncio.create_task(svc.post_close_stage(router.generation))
+        await asyncio.sleep(0.01)
+        clock.t = t("00:00:05", NEXT)
+        source.gate.set()
+        assert await task == 0
+        assert router.day == NEXT and svc.staged() == {}
+
+    asyncio.run(scenario())
+
+
+def test_pre_open_backfills_unstaged_none_blocks_of_the_previous_day() -> None:
+    clock = FakeClock(t("10:00:00", P))
+    data = market()
+    source = HistorySource(data)
+    router = make_router(clock, source)
+    svc = router.history_service
+
+    async def scenario() -> None:
+        await read(
+            router,
+            period="5m",
+            adjust_mode="NONE",
+            start_us=t("09:30:00", "20261214"),
+            end_us=t("15:00:00", "20261214"),
+        )
+        clock.t = t("08:50:00")  # D, before the open; P's post-close staging never ran
+        router.ensure_day()
+        assert svc.store.get((SRC, SYM, "5m", "NONE", P)) is None
+        assert await svc.pre_open_warm(router.generation) >= 1
+        assert svc.store.get((SRC, SYM, "5m", "NONE", P)) is not None
+
+    asyncio.run(scenario())
+
+
+def test_five_minute_only_source_quote_mismatch_never_serves_provisional_blocks() -> None:
+    clock = FakeClock(t("08:50:00"))
+    data = {("FRONT_RATIO", "5m"): day_bars("20261214", "5m", 100_000) + day_bars(P, "5m", 100_000)}
+    source = HistorySource(data, caps_=caps(native_bar_periods=frozenset({"5m"}), rollup_pairs=frozenset()))
+    router = make_router(clock, source)
+    svc = router.history_service
+    p0 = {"start_us": t("09:30:00", "20261214"), "end_us": t("15:00:00", "20261214")}
+
+    async def scenario() -> None:
+        await read(router, period="5m", adjust_mode="FRONT_RATIO", **p0)  # provisional: cached before any quote
+        assert svc.store.has_front(SRC, SYM)
+        await router.subscribe_signal_quotes([SYM])
+        await router.ingest_quote(quote("09:25:00", 90_000, 0, prev_close=90_000))
+        assert not svc.store.has_front(SRC, SYM)  # P's close is not cached: cannot be checked, so dropped
+        with pytest.raises(DataSourceError) as exc:
+            await read(router, period="5m", adjust_mode="FRONT_RATIO", **p0)
+        assert exc.value.code == "E_HISTORY_UNAVAILABLE"  # P's 5m close 10.00 on file vs quote prev_close 9.00
+
+    asyncio.run(scenario())
+
+
+def test_count_must_be_positive_and_store_eviction_is_all_or_nothing() -> None:
+    clock = FakeClock(t("09:00:00"))
+    router = make_router(clock, HistorySource(market()))
+    with pytest.raises(ValueError):
+        asyncio.run(read(router, period="5m", adjust_mode="NONE", count=0))
+
+    store = HistoryStore(max_rows=2, max_digests=1)
+
+    def block(period: str, day: str, n: int) -> DayBlock:
+        return DayBlock(
+            source_id=SRC,
+            symbol=SYM,
+            period=period,
+            adjust_mode="NONE",
+            day=day,
+            rows=tuple(day_bars(day, period, 1)[:n]),
+            gaps=(),
+        )
+
+    store.put(block("1d", P, 1))
+    store.put(block("1d", D, 1))
+    store.put(block("60m", P, 0))
+    with pytest.raises(StoreError) as exc:
+        store.put(block("5m", P, 2))  # would evict both 1d blocks: two digests, table holds one
+    assert exc.value.code == "E_CAPACITY"
+    assert store.rows == 2 and store.digest_count == 0
+    assert store.get((SRC, SYM, "1d", "NONE", P)) is not None
+
+    parent_rows = tuple(day_bars(P, "120m", 1))
+    a = DayBlock(SRC, SYM, "120m", "NONE", P, parent_rows, (), child_digest=b"a" * 8)
+    b = DayBlock(SRC, SYM, "120m", "NONE", P, parent_rows, (), child_digest=b"b" * 8)
+    assert a.digest() != b.digest()

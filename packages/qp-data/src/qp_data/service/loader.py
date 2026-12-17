@@ -204,6 +204,7 @@ def rollup_block(child: DayBlock, *, period: str, responsible: Callable[[tuple[i
         rows=tuple(kept),
         gaps=tuple(gaps),
         anchor_day=child.anchor_day,
+        child_digest=child.digest(),
     )
 
 
@@ -271,6 +272,25 @@ class HistoryLoader:
             raise DataSourceError("E_UNSUPPORTED", f"{period} history is neither native nor a licensed rollup")
         fetch_period = period if kind == "NATIVE" else rollup_child(caps, period)
         assert fetch_period is not None  # noqa: S101 - history_period_source guarantees the licensed child
+        if kind == "ROLLUP" and upto_us is not None:
+            # A prefix of a rolled-up period is responsible only for whole parent windows: stop the child range at
+            # the end of the last closed parent window so unclosed parents never require finalised children.
+            parent_ends = [w[1] for d in days for w in bar_windows(d, period) if w[1] <= upto_us]
+            if not parent_ends:
+                return {
+                    d: DayBlock(
+                        source_id=source_id,
+                        symbol=symbol,
+                        period=period,
+                        adjust_mode=adjust_mode,
+                        day=d,
+                        rows=(),
+                        gaps=(),
+                        anchor_day=anchor_day,
+                    )
+                    for d in days
+                }
+            upto_us = max(parent_ends)
 
         def responsible(window: tuple[int, int]) -> bool:
             return upto_us is None or window[1] <= upto_us
