@@ -118,7 +118,8 @@
     color: var(--fg-3);
     white-space: nowrap;
     min-width: 0;
-    overflow-x: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .qp-topbar-spacer {
@@ -2641,22 +2642,38 @@
     padding-top: 10px;
   }
 
-  /* ---------------------------------------------------------------- narrow screens: drawer + 44px targets */
+  /* ---------------------------------------------------------------- tablet & narrow screens: 44px touch targets + zero overflow */
 
-  @media (max-width: 767px) {
-    .qp-topbar {
-      overflow-x: auto;
-      padding: 0 12px;
+  @media (max-width: 1023px) {
+    .qp-shell {
+      grid-template-rows: auto auto minmax(0, 1fr);
     }
-    .qp-drawer-btn {
-      display: inline-grid;
+    .qp-topbar {
+      flex-wrap: wrap;
+      height: auto;
+      min-height: var(--topbar-h);
+      padding: 6px 12px;
+      gap: 6px 10px;
+    }
+    .qp-topbar-spacer {
+      display: none;
+    }
+    .qp-topbar-pulse {
+      flex-wrap: wrap;
+    }
+    .qp-topbar-actions {
+      margin-left: auto;
+      flex-wrap: wrap;
     }
     .qp-brand-link {
       min-height: 44px;
     }
     .qp-dialog-x {
       min-width: 44px;
+      min-height: 44px;
     }
+    .qp-btn,
+    .qp-btn[data-size="sm"],
     .qp-theme-btn,
     .qp-l0-link,
     .qp-nav-item,
@@ -2666,15 +2683,25 @@
     .qp-toggle-item,
     .qp-tabs-trigger,
     .qp-select select,
-    .qp-input {
-      min-height: 44px;
-    }
-    .qp-btn[data-size="sm"] {
-      min-height: 44px;
-    }
+    .qp-input,
     .qp-section-link,
     .qp-dt-sort {
       min-height: 44px;
+      min-width: 44px;
+    }
+  }
+
+  @media (max-width: 767px) {
+    .qp-drawer-btn {
+      display: inline-grid;
+    }
+    .qp-brand-sub {
+      display: none;
+    }
+    .qp-field,
+    .qp-field-wide {
+      min-width: 0;
+      width: 100%;
     }
     .qp-dev-states {
       grid-template-columns: 1fr;
