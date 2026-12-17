@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 import pytest
@@ -36,7 +36,7 @@ from qp_data.client.protocol import (
     read_anchor_day,
 )
 from qp_data.service import BarAggregator, DataFeedServer, HeavyGateGuard, SourceRouter
-from qp_data.sources import DataSourceError, TickFlowConfig, TickFlowSource
+from qp_data.sources import DataSourceError
 from qp_data.store import MemoryBarCache, build_bar_batch
 
 DAY: TradingDay = "20261216"
@@ -450,66 +450,6 @@ def test_cache_batches_carry_final_and_seq_stamped_gaps() -> None:
     assert cache.history(req, max_seq=2).gaps == ((t("09:35:00"), t("09:40:00")),)
 
 
-# ---------------------------------------------------------------- TickFlow strict history parsing
-
-
-class _Transport:
-    def __init__(self, payload: Mapping[str, Any]) -> None:
-        self.payload = dict(payload)
-
-    async def get_json(self, path: str, params: Mapping[str, str]) -> dict[str, Any]:
-        return self.payload
-
-
-def _row(start: str, end: str, **kw: Any) -> dict[str, Any]:
-    row: dict[str, Any] = {
-        "bar_start_us": t(start),
-        "bar_end_us": t(end),
-        "open_e4": 100_000,
-        "high_e4": 100_000,
-        "low_e4": 100_000,
-        "close_e4": 100_000,
-        "volume": 1,
-        "final": True,
-    }
-    row.update(kw)
-    return row
-
-
-def test_tickflow_history_is_strict() -> None:
-    req = HistoryRequest(symbols=(SYM,), period="5m", start_us=t("09:30:00"), end_us=t("10:00:00"))
-
-    async def run(payload: Mapping[str, Any], r: HistoryRequest = req) -> BarBatch | TickBatch:
-        return await TickFlowSource(TickFlowConfig(), transport=_Transport(payload)).history(r)
-
-    ok = asyncio.run(run({"bars": [_row("09:30:00", "09:35:00"), _row("09:35:00", "09:40:00", final=False)]}))
-    assert isinstance(ok, BarBatch) and ok.columns["final"] == (1, 0) and ok.adjust_mode == "NONE"
-    for payload in (
-        {},  # missing 'bars' is a failed load, not an empty block
-        {"bars": [_row("09:30:00", "09:35:00", final="false")]},
-        {"bars": [{k: v for k, v in _row("09:30:00", "09:35:00").items() if k != "final"}]},
-        {"bars": [_row("09:31:00", "09:36:00")]},
-        {"bars": [_row("09:35:00", "09:40:00"), _row("09:30:00", "09:35:00")]},
-        {"bars": [_row("09:30:00", "09:35:00", low_e4=0)]},
-    ):
-        with pytest.raises(DataSourceError) as exc:
-            asyncio.run(run(payload))
-        assert exc.value.code == "E_BAD_DATA", payload
-
-    adjusted = HistoryRequest(
-        symbols=(SYM,), period="5m", start_us=t("09:30:00"), end_us=t("10:00:00"), adjust_mode="FRONT_RATIO"
-    )
-    with pytest.raises(DataSourceError) as fr:
-        asyncio.run(run({"bars": []}, adjusted))
-    assert fr.value.code == "E_ADJUST_UNSUPPORTED"
-    with pytest.raises(ValueError):
-        TickFlowConfig(supported_adjust_modes=frozenset({"NONE", "FRONT_RATIO"}))
-    caps = TickFlowSource(
-        TickFlowConfig(native_bar_periods=frozenset({"1d"}), stable_final_history=True), transport=_Transport({})
-    ).caps()
-    assert caps.native_bar_periods == frozenset({"1d"}) and caps.stable_final_history
-
-
 # ---------------------------------------------------------------- wire protocol
 
 
@@ -575,14 +515,22 @@ def test_tcp_adjust_mode_capacity_and_echo_checks() -> None:
             assert (await snap.bars(symbol=SYM, period="5m", count=1)).adjust_mode == "NONE"
 
             # An older server ignores adjust_mode and answers NONE rows: the client refuses them.
-            server._check_read = lambda period, adjust_mode: None  # type: ignore[method-assign]
+            service = router.history_service
+            real_read = service.read
+
+            async def old_server_read(**kw: Any) -> BarBatch:
+                return await real_read(**{**kw, "adjust_mode": "NONE"})
+
+            service.read = old_server_read  # type: ignore[method-assign]
             with pytest.raises(DataClientError) as old:
                 await snap.bars(symbol=SYM, period="5m", count=1, adjust_mode="FRONT_RATIO")
             assert old.value.code == "E_PROTOCOL"
-            with pytest.raises(DataClientError):
+            with pytest.raises(DataClientError) as old_hist:
                 await snap.history(
                     HistoryRequest(symbols=(SYM,), period="5m", start_us=0, end_us=1, adjust_mode="FRONT_RATIO")
                 )
+            assert old_hist.value.code == "E_PROTOCOL"
+            service.read = real_read  # type: ignore[method-assign]
 
             # A front-adjusted answer must carry the client's own read anchor day.
             right = BarBatch(

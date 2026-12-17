@@ -1,4 +1,19 @@
-"""TickFlow external SIGNAL-only market data source adapter (doc/05 §2.1-§2.2, stdlib + qp_contracts only)."""
+"""TickFlow external SIGNAL-only market data source adapter (doc/05 §2.1-§2.2, stdlib + qp_contracts only).
+
+Live REST API (authenticated with the `x-api-key` header):
+- `GET /v1/klines?symbol&period&start_time&end_time&count&adjust` (times in epoch ms, `count` <= 10000,
+  `adjust` in none / forward / backward / forward_additive / backward_additive; the service defaults to forward,
+  so `adjust` is always sent). The answer is columnar:
+  `{"data": {"timestamp": [...], "open": [...], "high": [...], "low": [...], "close": [...], "volume": [...],
+  "amount": [...]}}`. Native periods include 1m/5m/15m/30m/60m/1d; 120m is not native (rolled up from 60m).
+  A minute bar is stamped with its window start; a daily bar with 00:00 (UTC+8) of its trading day. Rows that
+  do not map onto a session window are rejected, so a different stamping convention fails closed.
+- `GET /v1/quotes?symbols` -> `{"data": [{symbol, last_price, prev_close, open, high, low, volume, amount,
+  timestamp, ...}]}` (polled; the streaming `/v1/ws/stream` endpoint needs a WebSocket client and is not used
+  by this stdlib-only adapter).
+- `GET /v1/klines/ex-factors?symbols&start_time&end_time` -> `{"data": {symbol: [{ex_factor, timestamp}]}}`
+  (read-only reference; qp-data never applies factors).
+"""
 
 from __future__ import annotations
 
@@ -9,7 +24,7 @@ import time
 import urllib.parse
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Protocol
 
 from qp_contracts.enums import AdjustMode, BarPeriod
@@ -24,14 +39,22 @@ from qp_contracts.model.market import (
     TickBatch,
 )
 from qp_contracts.money import to_e4
-from qp_contracts.rules import bar_windows, check_adjust_mode, is_bar_period, trading_day_of_us
+from qp_contracts.rules import (
+    TICKFLOW_SDK_ADJUST_TYPE,
+    TRIGGER_PERIOD_MINUTES,
+    at_us,
+    bar_windows,
+    check_adjust_mode,
+    is_bar_period,
+    trading_day_of_us,
+)
 from qp_data.sources.base import (
     DataSourceError,
     ExternalSignalSourceMixin,
     SourceRole,
     ensure_signal_only_roles,
 )
-from qp_data.store.memory import build_bar_batch, build_tick_batch
+from qp_data.store.memory import build_bar_batch
 
 
 def _default_now_us() -> int:
@@ -91,35 +114,73 @@ def _int_tuple(raw: Mapping[str, Any], key: str, *, parse_e4: bool = False) -> t
     return tuple(out)
 
 
-def _req_bool(raw: Mapping[str, Any], key: str) -> bool:
-    """Strict boolean: a missing key or any non-bool (e.g. the string "false") is malformed, never True."""
-    if key not in raw:
-        raise DataSourceError("E_BAD_DATA", f"missing required bool field '{key}'")
-    val = raw[key]
-    if not isinstance(val, bool):
-        raise DataSourceError("E_BAD_DATA", f"field '{key}' must be a JSON boolean")
-    return val
+_INT64_MAX = (1 << 63) - 1
+_E4 = Decimal(10_000)
+_E8 = Decimal(100_000_000)
+_TICKFLOW_NATIVE: frozenset[str] = frozenset({"1m", "5m", "15m", "30m", "60m", "1d"})
+_KLINE_COLUMNS = ("timestamp", "open", "high", "low", "close", "volume")
 
 
-def _opt_bool(raw: Mapping[str, Any], key: str, *, default: bool) -> bool:
-    if key not in raw:
-        return default
-    return _req_bool(raw, key)
+def _decimal(val: Any, what: str) -> Decimal:
+    """Exact decimal of a JSON number (floats arrive as their source text); NaN / Inf / bool / null rejected."""
+    if isinstance(val, bool) or val is None or isinstance(val, float):
+        raise DataSourceError("E_BAD_DATA", f"{what}: invalid number {val!r}")
+    try:
+        dec = Decimal(val) if isinstance(val, (int, str)) else None
+    except InvalidOperation as exc:
+        raise DataSourceError("E_BAD_DATA", f"{what}: invalid number {val!r}") from exc
+    if dec is None or not dec.is_finite():
+        raise DataSourceError("E_BAD_DATA", f"{what}: invalid number {val!r}")
+    return dec
 
 
-def _check_bar_rows(period: str, bars: Sequence[Bar]) -> None:
-    """Rows strictly increasing without duplicates; seven-period rows exactly on their session windows."""
-    for prev, cur in zip(bars, bars[1:], strict=False):
-        if cur.bar_start_us <= prev.bar_start_us:
-            raise DataSourceError("E_BAD_DATA", "bar rows must be strictly increasing by bar_start_us")
+def _price_e4(val: Any, what: str, *, adjusted: bool) -> int:
+    """Prices as integer e4. Unadjusted prices must be exact at 4 places; adjusted ones are rounded half-up.
+
+    Non-positive or out-of-range prices are `E_BAD_DATA` for raw prices and `E_ADJUST_RANGE` for adjusted ones.
+    """
+    dec = _decimal(val, what)
+    if adjusted:
+        scaled = (dec * _E4).to_integral_value(rounding=ROUND_HALF_UP)
+    else:
+        scaled = dec * _E4
+        if scaled != scaled.to_integral_value():
+            raise DataSourceError("E_BAD_DATA", f"{what}: {val!r} has more than 4 decimal places")
+    code = "E_ADJUST_RANGE" if adjusted else "E_BAD_DATA"
+    if scaled < 1 or scaled > _INT64_MAX:
+        raise DataSourceError(code, f"{what}: price {val!r} out of range")
+    return int(scaled)
+
+
+def _amount_e4(val: Any, what: str) -> int:
+    scaled = (_decimal(val, what) * _E4).to_integral_value(rounding=ROUND_HALF_UP)
+    if scaled < 0 or scaled > _INT64_MAX:
+        raise DataSourceError("E_BAD_DATA", f"{what}: amount {val!r} out of range")
+    return int(scaled)
+
+
+def _volume(val: Any, what: str) -> int:
+    dec = _decimal(val, what)
+    if dec != dec.to_integral_value() or dec < 0 or dec > _INT64_MAX:
+        raise DataSourceError("E_BAD_DATA", f"{what}: volume {val!r} must be a non-negative integer")
+    return int(dec)
+
+
+def _kline_window(period: str, ts_ms: Any) -> tuple[int, int]:
+    """Session window of a kline stamp: minute bars by their start, daily bars by their trading date."""
+    if isinstance(ts_ms, bool) or not isinstance(ts_ms, int):
+        raise DataSourceError("E_BAD_DATA", f"kline timestamp must be integer ms, got {ts_ms!r}")
     if not is_bar_period(period):
-        return
-    for bar in bars:
-        day = trading_day_of_us(bar.bar_start_us)
-        if (bar.bar_start_us, bar.bar_end_us) not in bar_windows(day, period):
-            raise DataSourceError(
-                "E_BAD_DATA", f"bar row ({bar.bar_start_us}, {bar.bar_end_us}) is not a {period} window"
-            )
+        raise DataSourceError("E_UNSUPPORTED", f"{period} is not a bar period")
+    ts_us = ts_ms * 1000
+    day = trading_day_of_us(ts_us)
+    windows = bar_windows(day, period)
+    if period == "1d":
+        return windows[0]
+    window = (ts_us, ts_us + TRIGGER_PERIOD_MINUTES[period] * 60_000_000)
+    if window not in windows:
+        raise DataSourceError("E_BAD_DATA", f"kline stamped {ts_ms} is not the start of a {period} window")
+    return window
 
 
 class TickFlowTransport(Protocol):
@@ -159,7 +220,7 @@ class StdlibHttpTransport:
         if self._token_provider is not None:
             tok = self._token_provider()
             if tok:
-                headers["Authorization"] = f"Bearer {tok}"
+                headers["x-api-key"] = tok
         conn: http.client.HTTPConnection
         if self._scheme == "https":
             conn = http.client.HTTPSConnection(self._host, self._port, timeout=self._timeout_s)
@@ -192,18 +253,22 @@ class StdlibHttpTransport:
 @dataclass(frozen=True, slots=True)
 class TickFlowConfig:
     source_id: SourceId = "tickflow"
-    base_url: str = "https://api.tickflow.invalid"
+    base_url: str = "https://api.tickflow.org"
     roles: frozenset[SourceRole] = field(default_factory=lambda: frozenset({"SIGNAL"}))
     max_symbols_per_call: int = 500
-    has_native_seq: bool = True
-    supports_tick_history: bool = True
+    has_native_seq: bool = False
+    supports_tick_history: bool = False
     poll_interval_ms: int = 1000
     timeout_s: float = 5.0
-    # History capabilities stay closed until verified against the live service.
-    native_bar_periods: frozenset[BarPeriod] = frozenset()
-    rollup_pairs: frozenset[tuple[BarPeriod, BarPeriod]] = frozenset()
+    # Verified live: 1m/5m/15m/30m/60m/1d are native with adjust=forward; 120m is rolled up from 60m.
+    native_bar_periods: frozenset[BarPeriod] = frozenset({"1m", "5m", "15m", "30m", "60m", "1d"})
+    rollup_pairs: frozenset[tuple[BarPeriod, BarPeriod]] = frozenset({("120m", "60m")})
+    # Not yet verified that finalised bars never change: the history layer stays closed until it is.
     stable_final_history: bool = False
-    supported_adjust_modes: frozenset[AdjustMode] = frozenset({"NONE"})
+    supported_adjust_modes: frozenset[AdjustMode] = frozenset({"NONE", "FRONT_RATIO"})
+    # A bar of the current day counts as finalised this long after its window ends; earlier days are final.
+    final_lag_us: int = 60_000_000
+    kline_count: int = 10_000
 
     def __post_init__(self) -> None:
         if not is_valid("source_id", self.source_id):
@@ -213,9 +278,12 @@ class TickFlowConfig:
             raise ValueError("max_symbols_per_call must be >= 1")
         if self.poll_interval_ms < 1:
             raise ValueError("poll_interval_ms must be >= 1")
-        if self.supported_adjust_modes != frozenset({"NONE"}):
-            # REST v1/history has no verified adjustment parameter yet: never label unadjusted rows as adjusted.
-            raise ValueError("TickFlow serves only NONE until its REST adjustment parameter is verified")
+        if not self.native_bar_periods <= _TICKFLOW_NATIVE:
+            raise ValueError(f"TickFlow serves natively only {sorted(_TICKFLOW_NATIVE)}")
+        if not 1 <= self.kline_count <= 10_000:
+            raise ValueError("kline_count must be in [1, 10000]")
+        if self.final_lag_us < 0:
+            raise ValueError("final_lag_us must be >= 0")
 
 
 class _TickFlowSubscription:
@@ -290,104 +358,82 @@ class TickFlowSource(ExternalSignalSourceMixin):
             raise DataSourceError("E_CLOSED", f"source {self._source_id!r} is closed")
 
     async def history(self, req: HistoryRequest) -> BarBatch | TickBatch:
+        """`GET /v1/klines` for one symbol, answered with exactly the requested adjustment and window range."""
         self._check_open()
-        if not req.symbols or len(req.symbols) > self._config.max_symbols_per_call:
-            raise DataSourceError(
-                "E_BAD_REQUEST",
-                f"symbols count {len(req.symbols)} outside [1, {self._config.max_symbols_per_call}]",
-            )
         if len(req.symbols) != 1:
-            raise DataSourceError("E_BAD_REQUEST", "history() serves one symbol per BarBatch/TickBatch request")
+            raise DataSourceError("E_BAD_REQUEST", "history() serves one symbol per request")
         symbol = req.symbols[0]
-        if req.period == "tick" and not self._config.supports_tick_history:
-            raise DataSourceError("E_UNSUPPORTED", "tick history disabled in TickFlowConfig")
+        if req.period == "tick":
+            raise DataSourceError("E_UNSUPPORTED", "TickFlow has no tick history endpoint")
         if check_adjust_mode(self.caps(), req.period, req.adjust_mode) is not None:
             raise DataSourceError("E_ADJUST_UNSUPPORTED", f"{req.period} history as {req.adjust_mode} is not served")
-
+        if req.period not in self._config.native_bar_periods:
+            raise DataSourceError("E_UNSUPPORTED", f"TickFlow has no native {req.period} klines")
+        if req.end_us <= req.start_us:
+            raise DataSourceError("E_BAD_REQUEST", "history end_us must be > start_us")
         payload = await self._transport.get_json(
-            "v1/history",
+            "v1/klines",
             {
                 "symbol": symbol,
                 "period": req.period,
-                "start_us": str(req.start_us),
-                "end_us": str(req.end_us),
+                "start_time": str(req.start_us // 1000),
+                "end_time": str((req.end_us - 1) // 1000),
+                "count": str(self._config.kline_count),
+                "adjust": TICKFLOW_SDK_ADJUST_TYPE[req.adjust_mode],
             },
         )
-        raw_gaps = payload.get("gaps", [])
-        gaps = tuple((int(g[0]), int(g[1])) for g in raw_gaps) if isinstance(raw_gaps, list) else ()
-        if req.period == "tick":
-            rows = payload.get("ticks", [])
-            if not isinstance(rows, list):
-                raise DataSourceError("E_BAD_DATA", "tick history 'ticks' must be list")
-            ts_list: list[int] = []
-            px_list: list[int] = []
-            vol_list: list[int] = []
-            amt_list: list[int] = []
-            for row in rows:
-                if not isinstance(row, Mapping):
-                    raise DataSourceError("E_BAD_DATA", "tick row must be object")
-                ts_list.append(_req_int(row, "exch_ts_ms"))
-                px_val = _opt_e4(row, "last_e4", "last")
-                if px_val is None:
-                    raise DataSourceError("E_BAD_DATA", "tick row missing last price")
-                px_list.append(px_val)
-                vol_list.append(_req_int(row, "volume"))
-                amt_val = _opt_e4(row, "amount_e4", "amount")
-                amt_list.append(0 if amt_val is None else amt_val)
-            cols: dict[str, tuple[int, ...]] = {
-                "exch_ts_ms": tuple(ts_list),
-                "last_e4": tuple(px_list),
-                "volume": tuple(vol_list),
-                "amount_e4": tuple(amt_list),
-            }
-            return build_tick_batch(
-                symbol,
-                cols,
-                [self._source_id] * len(ts_list),
-                derivation="NATIVE",
-                gaps=gaps,
-            )
+        data = payload.get("data")
+        if not isinstance(data, Mapping):
+            # A missing payload is a failed load, never an empty answer.
+            raise DataSourceError("E_BAD_DATA", "klines response lacks the 'data' object")
+        missing = [c for c in _KLINE_COLUMNS if not isinstance(data.get(c), list)]
+        if missing:
+            raise DataSourceError("E_BAD_DATA", f"klines response lacks columns {missing}")
+        n = len(data["timestamp"])
+        amount = data.get("amount")
+        if amount is not None and not isinstance(amount, list):
+            raise DataSourceError("E_BAD_DATA", "klines 'amount' must be a list")
+        if any(len(data[c]) != n for c in _KLINE_COLUMNS) or (amount is not None and len(amount) != n):
+            raise DataSourceError("E_BAD_DATA", "klines columns differ in length")
+        if n > 0 and n >= self._config.kline_count:
+            raise DataSourceError("E_BAD_DATA", f"klines answer hit the count limit {n}: the page may be partial")
 
-        if "bars" not in payload:
-            # A missing key is a failed load, never an empty answer.
-            raise DataSourceError("E_BAD_DATA", "bar history response lacks 'bars'")
-        raw_bars = payload["bars"]
-        if not isinstance(raw_bars, list):
-            raise DataSourceError("E_BAD_DATA", "bar history 'bars' must be list")
+        adjusted = req.adjust_mode != "NONE"
+        now = self._now_us()
+        today = trading_day_of_us(now)
         bars: list[Bar] = []
-        for row in raw_bars:
-            if not isinstance(row, Mapping):
-                raise DataSourceError("E_BAD_DATA", "bar row must be object")
-            bars.append(self._bar_row(symbol, req.period, row))
-        _check_bar_rows(req.period, bars)
-        return build_bar_batch(symbol, req.period, bars, gaps=gaps)
-
-    def _bar_row(self, symbol: Symbol, period: str, row: Mapping[str, Any]) -> Bar:
-        open_e4 = _opt_e4(row, "open_e4", "open")
-        high_e4 = _opt_e4(row, "high_e4", "high")
-        low_e4 = _opt_e4(row, "low_e4", "low")
-        close_e4 = _opt_e4(row, "close_e4", "close")
-        if open_e4 is None or high_e4 is None or low_e4 is None or close_e4 is None:
-            raise DataSourceError("E_BAD_DATA", "bar row missing OHLC price")
-        if min(open_e4, high_e4, low_e4, close_e4) < 1:
-            raise DataSourceError("E_BAD_DATA", "bar row has a non-positive OHLC price")
-        amt_e4 = _opt_e4(row, "amount_e4", "amount")
-        return Bar(
-            symbol=symbol,
-            period=period,
-            bar_start_us=_req_int(row, "bar_start_us"),
-            bar_end_us=_req_int(row, "bar_end_us"),
-            open_e4=open_e4,
-            high_e4=high_e4,
-            low_e4=low_e4,
-            close_e4=close_e4,
-            volume=_req_int(row, "volume"),
-            amount_e4=0 if amt_e4 is None else amt_e4,
-            source=self._source_id,
-            src_gen=self._src_gen,
-            derivation="NATIVE",
-            final=_req_bool(row, "final"),
-            complete=_opt_bool(row, "complete", default=True),
+        for i in range(n):
+            start, end = _kline_window(req.period, data["timestamp"][i])
+            if not req.start_us <= start < req.end_us:
+                continue
+            if bars and start <= bars[-1].bar_start_us:
+                raise DataSourceError("E_BAD_DATA", "klines rows must be strictly increasing")
+            row = f"{symbol} {req.period} row {i}"
+            day = trading_day_of_us(start)
+            bars.append(
+                Bar(
+                    symbol=symbol,
+                    period=req.period,
+                    bar_start_us=start,
+                    bar_end_us=end,
+                    open_e4=_price_e4(data["open"][i], f"{row} open", adjusted=adjusted),
+                    high_e4=_price_e4(data["high"][i], f"{row} high", adjusted=adjusted),
+                    low_e4=_price_e4(data["low"][i], f"{row} low", adjusted=adjusted),
+                    close_e4=_price_e4(data["close"][i], f"{row} close", adjusted=adjusted),
+                    volume=_volume(data["volume"][i], f"{row} volume"),
+                    amount_e4=0 if amount is None else _amount_e4(amount[i], f"{row} amount"),
+                    source=self._source_id,
+                    src_gen=self._src_gen,
+                    derivation="NATIVE",
+                    final=day < today or end + self._config.final_lag_us <= now,
+                )
+            )
+        return build_bar_batch(
+            symbol,
+            req.period,
+            bars,
+            adjust_mode=req.adjust_mode,
+            anchor_day=today if req.adjust_mode in ("FRONT", "FRONT_RATIO") else None,
         )
 
     async def subscribe_quotes(
@@ -415,9 +461,9 @@ class TickFlowSource(ExternalSignalSourceMixin):
         effective_gen = self._src_gen if gen is None else gen
         return Quote(
             symbol=symbol,
-            exch_ts_ms=_req_int(raw, "exch_ts_ms"),
+            exch_ts_ms=_req_int(raw, "exch_ts_ms" if "exch_ts_ms" in raw else "timestamp"),
             recv_us=self._now_us() if recv_us is None else recv_us,
-            last_e4=_opt_e4(raw, "last_e4", "last"),
+            last_e4=_opt_e4(raw, "last_e4", "last_price" if "last_price" in raw else "last"),
             open_e4=_opt_e4(raw, "open_e4", "open"),
             high_e4=_opt_e4(raw, "high_e4", "high"),
             low_e4=_opt_e4(raw, "low_e4", "low"),
@@ -450,9 +496,9 @@ class TickFlowSource(ExternalSignalSourceMixin):
         if not wanted:
             return ()
         payload = await self._transport.get_json("v1/quotes", {"symbols": ",".join(wanted)})
-        raw_quotes = payload.get("quotes", [])
+        raw_quotes = payload.get("data")
         if not isinstance(raw_quotes, list):
-            raise DataSourceError("E_BAD_DATA", "quotes payload 'quotes' must be list")
+            raise DataSourceError("E_BAD_DATA", "quotes payload 'data' must be list")
         out: list[Quote] = []
         now = self._now_us()
         for raw in raw_quotes:
@@ -472,28 +518,34 @@ class TickFlowSource(ExternalSignalSourceMixin):
         if not symbols or len(symbols) > self._config.max_symbols_per_call:
             raise DataSourceError("E_BAD_REQUEST", "invalid symbols count for dividend_factors")
         payload = await self._transport.get_json(
-            "v1/dividends",
-            {"symbols": ",".join(symbols), "start_day": start_day, "end_day": end_day},
+            "v1/klines/ex-factors",
+            {
+                "symbols": ",".join(symbols),
+                "start_time": str(at_us(start_day, "00:00:00") // 1000),
+                "end_time": str(at_us(end_day, "23:59:59") // 1000),
+            },
         )
-        raw_items = payload.get("factors", [])
-        if not isinstance(raw_items, list):
-            raise DataSourceError("E_BAD_DATA", "dividend payload 'factors' must be list")
+        data = payload.get("data")
+        if not isinstance(data, Mapping):
+            raise DataSourceError("E_BAD_DATA", "ex-factors payload 'data' must be an object")
         factors: list[DividendFactor] = []
-        for item in raw_items:
-            if not isinstance(item, Mapping):
-                raise DataSourceError("E_BAD_DATA", "dividend row must be object")
-            sym = item.get("symbol")
-            ex_date = item.get("ex_date")
-            if not isinstance(sym, str) or not isinstance(ex_date, str):
-                raise DataSourceError("E_BAD_DATA", "dividend row missing symbol or ex_date")
-            factors.append(
-                DividendFactor(
-                    symbol=sym,
-                    ex_date=ex_date,
-                    factor_e8=_req_int(item, "factor_e8"),
-                    source=self._source_id,
-                )
-            )
+        for sym, entries in sorted(data.items()):
+            if not isinstance(sym, str) or not isinstance(entries, list):
+                raise DataSourceError("E_BAD_DATA", "ex-factors entries must be lists keyed by symbol")
+            for item in entries:
+                if not isinstance(item, Mapping):
+                    raise DataSourceError("E_BAD_DATA", "ex-factor entry must be object")
+                ts = item.get("timestamp")
+                if isinstance(ts, bool) or not isinstance(ts, int):
+                    raise DataSourceError("E_BAD_DATA", "ex-factor entry lacks an integer timestamp")
+                factor_e8 = int((_decimal(item.get("ex_factor"), "ex_factor") * _E8).to_integral_value(ROUND_HALF_UP))
+                if factor_e8 < 1:
+                    raise DataSourceError("E_BAD_DATA", "ex_factor must be positive")
+                ex_date = trading_day_of_us(ts * 1000)
+                if start_day <= ex_date <= end_day:
+                    factors.append(
+                        DividendFactor(symbol=sym, ex_date=ex_date, factor_e8=factor_e8, source=self._source_id)
+                    )
         return tuple(factors)
 
     async def close(self) -> None:

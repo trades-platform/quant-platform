@@ -1,16 +1,24 @@
-"""M1 seq-frozen unadjusted bar cache and M2 columnar store boundary (doc/05 §2.3).
+"""M1 live-day and history bar stores, and the M2 columnar store boundary (doc/05 §2.3).
+
+- `LiveDayStore` holds exactly one trading day of sealed unadjusted bars and gaps, each stamped with its
+  `publish_seq`; it is emptied at the day barrier.
+- `HistoryStore` holds immutable whole-day blocks of finalised upstream history for days before the read anchor,
+  partitioned by `(source_id, symbol, period, adjust_mode, trading_day)`. Front-adjusted blocks carry the anchor day
+  and are dropped (with their eviction digests) at every day barrier.
 
 qp-data never caches, converts or applies dividend factors: adjusted prices come only from the upstream source.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import hashlib
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from qp_contracts.enums import Derivation
-from qp_contracts.ids import Symbol
+from qp_contracts.enums import AdjustMode, Derivation
+from qp_contracts.ids import SourceId, Symbol, TradingDay
 from qp_contracts.model.market import (
     Bar,
     BarBatch,
@@ -35,6 +43,8 @@ def build_bar_batch(
     *,
     gaps: tuple[tuple[int, int], ...] = (),
     require_single_source: bool = False,
+    adjust_mode: AdjustMode = "NONE",
+    anchor_day: TradingDay | None = None,
 ) -> BarBatch:
     """Build a columnar BarBatch with per-row sources, derivations, contiguous segments, and gaps."""
     columns: dict[str, tuple[int, ...]] = {
@@ -72,6 +82,8 @@ def build_bar_batch(
         derivations=derivations,
         segments=tuple(segments),
         gaps=gaps,
+        adjust_mode=adjust_mode,
+        anchor_day=anchor_day,
     )
     if require_single_source:
         assert_single_source(batch)
@@ -141,11 +153,11 @@ class _StoredBar:
     bar: Bar
 
 
-class MemoryBarCache:
-    """M1 bounded in-memory raw unadjusted bar cache supporting seq-frozen reads.
+class LiveDayStore:
+    """Live(D): the current trading day's sealed unadjusted bars and gaps, supporting seq-frozen reads.
 
     Gaps carry the `publish_seq` of the seal that recorded them, so a snapshot sees a missing window exactly when it
-    sees the bars sealed at the same boundary.
+    sees the bars sealed at the same boundary. One trading day holds at most 240 rows per series.
     """
 
     def __init__(self, *, max_bars_per_series: int = 10_000) -> None:
@@ -169,6 +181,15 @@ class MemoryBarCache:
     def put_bars(self, bars: Sequence[Bar], *, publish_seq: int = 0) -> None:
         for bar in bars:
             self.put_bar(bar, publish_seq=publish_seq)
+
+    def clear(self) -> None:
+        """Day barrier: Live(P) is dropped wholesale."""
+        self._series.clear()
+        self._gaps.clear()
+
+    def visible(self, symbol: Symbol, period: str, max_seq: int | None) -> tuple[list[Bar], list[tuple[int, int]]]:
+        """Rows and gaps published at or before `max_seq` (all when None), in time order."""
+        return self._visible_rows(symbol, period, max_seq), self._visible_gaps(symbol, period, max_seq)
 
     def record_gap(self, symbol: Symbol, period: str, start_us: int, end_us: int, *, publish_seq: int = 0) -> None:
         if publish_seq < 0:
@@ -232,6 +253,156 @@ class MemoryBarCache:
             gaps=gaps,
             require_single_source=require_single_source,
         )
+
+
+MemoryBarCache = LiveDayStore
+
+FRONT_MODES: frozenset[str] = frozenset({"FRONT", "FRONT_RATIO"})
+DIGEST_BYTES = 8
+BlockKey = tuple[SourceId, Symbol, str, str, TradingDay]
+SeriesKey = tuple[SourceId, Symbol, str, str]
+
+
+class StoreError(RuntimeError):
+    """Structured history-store failure (`E_HISTORY_CONFLICT`, `E_CAPACITY`)."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+
+
+def block_digest(rows: Iterable[Bar], gaps: Iterable[tuple[int, int]]) -> bytes:
+    """Canonical 8-byte digest of a day block: covered rows, gaps and (implicitly) the empty flag."""
+    h = hashlib.sha256()
+    for b in rows:
+        h.update(
+            f"{b.bar_start_us},{b.bar_end_us},{b.open_e4},{b.high_e4},{b.low_e4},{b.close_e4},{b.volume},"
+            f"{b.amount_e4},{b.source},{b.derivation},{int(b.complete)};".encode()
+        )
+    h.update(b"|")
+    for start, end in gaps:
+        h.update(f"{start},{end};".encode())
+    return h.digest()[:DIGEST_BYTES]
+
+
+@dataclass(frozen=True, slots=True)
+class DayBlock:
+    """One validated, immutable trading day of finalised upstream history (rows and gap windows)."""
+
+    source_id: SourceId
+    symbol: Symbol
+    period: str
+    adjust_mode: str
+    day: TradingDay
+    rows: tuple[Bar, ...]
+    gaps: tuple[tuple[int, int], ...]
+    anchor_day: TradingDay | None = None
+
+    @property
+    def key(self) -> BlockKey:
+        return (self.source_id, self.symbol, self.period, self.adjust_mode, self.day)
+
+    @property
+    def series(self) -> SeriesKey:
+        return (self.source_id, self.symbol, self.period, self.adjust_mode)
+
+    def digest(self) -> bytes:
+        return block_digest(self.rows, self.gaps)
+
+
+class HistoryStore:
+    """Bounded whole-day history blocks for days before the read anchor D.
+
+    - Blocks are immutable; whole series are evicted least-recently-used once `max_rows` would be exceeded.
+    - Every evicted block leaves its digest; reloading a different block under the same key raises
+      `E_HISTORY_CONFLICT`. The digest table never evicts: when it is full nothing more is evicted and loads that
+      need room raise `E_CAPACITY`.
+    - `clear_front()` (day barrier) drops every FRONT / FRONT_RATIO block and digest; NONE survives.
+    """
+
+    def __init__(self, *, max_rows: int = 4_000_000, max_digests: int = 1_000_000) -> None:
+        if max_rows < 1 or max_digests < 1:
+            raise ValueError("max_rows and max_digests must be >= 1")
+        self._max_rows = max_rows
+        self._max_digests = max_digests
+        self._blocks: dict[BlockKey, DayBlock] = {}
+        self._series: OrderedDict[SeriesKey, set[TradingDay]] = OrderedDict()
+        self._digests: dict[BlockKey, bytes] = {}
+        self._rows = 0
+
+    @property
+    def rows(self) -> int:
+        return self._rows
+
+    @property
+    def digest_count(self) -> int:
+        return len(self._digests)
+
+    def get(self, key: BlockKey) -> DayBlock | None:
+        block = self._blocks.get(key)
+        if block is not None:
+            self._series.move_to_end(block.series)
+        return block
+
+    def check(self, block: DayBlock) -> None:
+        """Raise `E_HISTORY_CONFLICT` if the block differs from the one stored or evicted under its key."""
+        known = self._blocks.get(block.key)
+        expected = known.digest() if known is not None else self._digests.get(block.key)
+        if expected is not None and expected != block.digest():
+            raise StoreError("E_HISTORY_CONFLICT", f"history block {block.key} changed since it was first loaded")
+
+    def put(self, block: DayBlock) -> DayBlock:
+        """Insert (or confirm) a block; returns the stored block."""
+        self.check(block)
+        existing = self._blocks.get(block.key)
+        if existing is not None:
+            self._series.move_to_end(block.series)
+            return existing
+        self._make_room(len(block.rows), keep=block.series)
+        self._blocks[block.key] = block
+        self._series.setdefault(block.series, set()).add(block.day)
+        self._series.move_to_end(block.series)
+        self._digests.pop(block.key, None)
+        self._rows += len(block.rows)
+        return block
+
+    def _make_room(self, need: int, *, keep: SeriesKey) -> None:
+        while self._rows + need > self._max_rows:
+            victim = next((s for s in self._series if s != keep), None)
+            if victim is None:
+                raise StoreError("E_CAPACITY", f"history store cannot hold {need} more rows")
+            days = self._series[victim]
+            if len(self._digests) + len(days) > self._max_digests:
+                raise StoreError("E_CAPACITY", "history digest table is full: no further eviction")
+            for day in days:
+                block = self._blocks.pop((*victim, day))
+                self._digests[block.key] = block.digest()
+                self._rows -= len(block.rows)
+            del self._series[victim]
+
+    def _drop(self, pred: Callable[[BlockKey], bool]) -> None:
+        for key in [k for k in self._blocks if pred(k)]:
+            block = self._blocks.pop(key)
+            self._rows -= len(block.rows)
+            days = self._series.get(block.series)
+            if days is not None:
+                days.discard(block.day)
+                if not days:
+                    del self._series[block.series]
+        for key in [k for k in self._digests if pred(k)]:
+            del self._digests[key]
+
+    def clear_front(self) -> None:
+        self._drop(lambda key: key[3] in FRONT_MODES)
+
+    def clear_front_symbol(self, source_id: SourceId, symbol: Symbol) -> None:
+        self._drop(lambda key: key[0] == source_id and key[1] == symbol and key[3] in FRONT_MODES)
+
+    def has_front(self, source_id: SourceId, symbol: Symbol) -> bool:
+        return any(k[0] == source_id and k[1] == symbol and k[3] in FRONT_MODES for k in self._blocks)
+
+    def front_blocks(self, source_id: SourceId, symbol: Symbol) -> list[DayBlock]:
+        return [b for k, b in self._blocks.items() if k[0] == source_id and k[1] == symbol and k[3] in FRONT_MODES]
 
 
 class ColumnarStoreUnavailableError(RuntimeError):
