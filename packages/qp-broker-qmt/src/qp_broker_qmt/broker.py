@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal, Protocol
 
 import msgspec
@@ -87,6 +87,17 @@ def _decode_event_payload(
         return msgspec.json.decode(data, type=target)
 
 
+def _validate_segments(segments: Mapping[str, int]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for acc, seg in segments.items():
+        if not acc:
+            raise ValueError(f"segment account_id must be a non-empty str, got {acc!r}")
+        if type(seg) is not int or seg < 0:
+            raise ValueError(f"segment for {acc!r} must be a non-negative int, got {seg!r}")
+        out[acc] = seg
+    return out
+
+
 class QmtBrokerPort:
     """Trading BrokerPort adapter bound to a single `qpx-<execution_group>` GatewayClient."""
 
@@ -96,6 +107,7 @@ class QmtBrokerPort:
         *,
         client_factory: ClientFactory | None = None,
         now_us: Callable[[], int] | None = None,
+        initial_segments: Mapping[str, int] | None = None,
     ) -> None:
         self._cfg = cfg
         self.domain: ExecDomain = cfg.domain
@@ -106,11 +118,20 @@ class QmtBrokerPort:
         self._shim: SdkShim | None = None
         self._sink: BrokerEventSink | None = None
         self._accounts: tuple[str, ...] = ()
+        self._initial_segments: dict[str, int] = (
+            _validate_segments(initial_segments) if initial_segments is not None else {}
+        )
         self._segments: dict[str, int] = {}
         self._replay_start_cursors: dict[str, int] = {}
         self._fact_q: deque[BrokerFact] = deque()
         self._drain_lock = asyncio.Lock()
         self._drain_task: asyncio.Task[None] | None = None
+
+    def seed_segments(self, segments: Mapping[str, int]) -> None:
+        """Seed per-account starting segments from persisted stream_watermarks before open()."""
+        if self._client is not None:
+            raise RuntimeError("cannot seed segments while QmtBrokerPort is open")
+        self._initial_segments.update(_validate_segments(segments))
 
     @property
     def config(self) -> QmtBrokerConfig:
@@ -153,7 +174,7 @@ class QmtBrokerPort:
             raise RuntimeError("QmtBrokerPort is already open")
         self._sink = sink
         self._accounts = tuple(accounts)
-        self._segments = {acc: 0 for acc in self._accounts}
+        self._segments = {acc: self._initial_segments.get(acc, 0) for acc in self._accounts}
         self._replay_start_cursors = {}
         self._fact_q.clear()
 
@@ -251,21 +272,24 @@ class QmtBrokerPort:
 
     async def _on_resync(self, account_id: str, next_seq: int, reason: str) -> None:
         session_gen, epoch = self._active_session_coords()
-        seg = self._segments.get(account_id, 0)
+        # Advance to the new segment before emitting ResyncFact (at seq=max(next_seq-1, 0)) so the
+        # marker never collides with earlier-segment inbox keys or upcoming events at next_seq, and
+        # never advances the prior segment's verified_seq before on_resync opens the new watermark row.
+        new_seg = self._segments.get(account_id, 0) + 1
+        self._segments[account_id] = new_seg
+        self._replay_start_cursors[account_id] = max(0, next_seq - 1)
         fact = ResyncFact(
             coord=StreamCoord(
                 domain=self.domain,
                 session_gen=session_gen,
                 account_id=account_id,
                 epoch=epoch,
-                segment=seg,
-                seq=next_seq,
+                segment=new_seg,
+                seq=max(next_seq - 1, 0),
             ),
             next_seq=next_seq,
             reason=to_qp_resync_reason(reason),
         )
-        self._segments[account_id] = seg + 1
-        self._replay_start_cursors[account_id] = max(0, next_seq - 1)
         self._fact_q.append(fact)
         await self._drain_facts()
 

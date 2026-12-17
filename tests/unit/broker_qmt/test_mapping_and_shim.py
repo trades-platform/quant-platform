@@ -310,6 +310,18 @@ def test_outbound_request_params_mapping() -> None:
     assert c_cid.order_uid is None
     assert c_cid.client_order_id == "20261217:1:000001"
 
+    # Non-numeric broker_order_id in gateway_order_uid (as persisted by AccountActor) falls back to cid
+    c_brk = m.to_cancel_order_params(
+        CancelRequest(
+            cancel_key="c:20261217:1:000003",
+            account_id="acc_stock_1",
+            cid="20261217:1:000001",
+            gateway_order_uid="BRK-102",
+        )
+    )
+    assert c_brk.order_uid is None
+    assert c_brk.client_order_id == "20261217:1:000001"
+
 
 def test_order_trade_ack_and_status_fact_mapping_and_ownership() -> None:
     own_snap = _sample_order_snapshot(strategy_id="qpx-main", client_order_id="20261217:1:000001")

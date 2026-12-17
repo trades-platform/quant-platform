@@ -18,9 +18,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from qp_contracts.ctl.messages import CtlLimits
 from qp_contracts.ctl.server import CtlServerIdentity
@@ -85,6 +85,11 @@ from qp_exec.link.hub import LinkHub, LinkSessionInfo, SpawnRegistration, Welcom
 from qp_exec.ref import RefCache
 
 ReconHealth = Callable[[], Health]
+
+
+@runtime_checkable
+class _SegmentSeedable(Protocol):
+    def seed_segments(self, segments: Mapping[str, int]) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,6 +327,13 @@ class ExecRuntime:
         )
         self._components = _Components(ref, relay, bus, alerts, hub, hosts, intake, ops, children, data, ctl, service)
         router = FactRouter(actors, self._wire_domain(), self._on_identity_mismatch, self._on_fact_applied)
+        if isinstance(broker, _SegmentSeedable):
+            persisted_segments = {
+                spec.account_id: wm.segment
+                for spec in cfg.accounts
+                if (wm := streams.get_watermark(j.conn, j.domain, spec.account_id)) is not None
+            }
+            broker.seed_segments(persisted_segments)
         await broker.open(router, [s.account_id for s in cfg.accounts], ports.broker_start)
         with contextlib.suppress(Exception):
             await ref.load_calendar()
