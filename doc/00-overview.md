@@ -44,7 +44,7 @@ quant-platform 是 qmt-gateway（下称 Gateway）的上游策略与执行平台
 | 03 | `03-exec-and-ledger.md` | `qp_exec` 执行中台：Router、Account Actor、双层预占、跨账户互锁、立即单片单次 `FULL` 提交、`ExecAlgo`、`RefCache`、P0–P3 撤单调度、守恒分账、子进程生命周期托管 |
 | 04 | `04-persistence-and-recovery.md` | SQLite WAL 单写者与 `<exec_db>.lock`、可执行 `user_version = 1` DDL 与加固触发器、四层会话写栅栏（G-SDK-1/2）、`UNKNOWN` 收敛、恢复屏障、内部驱动停机状态机与冷启动对照表 |
 | 05 | `05-data-monitor-and-sim.md` | `qp_data`（TickFlow SIGNAL + `qmt_qpd` 兜底、防混料、回环 TCP `DataFeed`）、`qp_monitor`（qp-exec 进程内独立 `qpm` 对账器、可卖侵占去重、Webhook + 机外死人开关心跳）、`qp_broker_sim`（同构仿真、G3 故障注入与双跑比对） |
-| 06 | `06-web-and-deploy.md` | `qp-web` 对等进程入口与离线语义、8 路由信息架构与全模块可观测、缓存/SSE 实时模型、Web 写操作边界与 HTTP 防护、静态策略发布/向导/6 阶段不可变环境构建、React 前端工程与双主题 Token |
+| 06 | `06-web-and-deploy.md` | `qp-web` 对等进程入口与离线语义、8 路由信息架构与全模块可观测、缓存/SSE 实时模型、Web 写操作边界与 HTTP 防护、静态策略发布/向导/6 阶段不可变环境构建、技术栈与 CSS Token 可换肤引擎 |
 
 阅读顺序：00 → 02 → 03 → 04 → 01 → 05 → 06。
 
@@ -54,7 +54,7 @@ quant-platform 是 qmt-gateway（下称 Gateway）的上游策略与执行平台
 
 ```mermaid
 flowchart TB
-  USER["用户 / 浏览器 (仅 127.0.0.1)"] --> WEB["qp-web (独立对等进程 · 入口与拉起者)<br/>Starlette + uvicorn · React SPA（构建期 Vite，运行期零 Node）<br/>不托管 qp-exec · 无生死依赖 · 不读库不解秘钥"]
+  USER["用户 / 浏览器 (仅 127.0.0.1)"] --> WEB["qp-web (独立对等进程 · 入口与拉起者)<br/>Starlette + uvicorn · Preact/htm<br/>不托管 qp-exec · 无生死依赖 · 不读库不解秘钥"]
   WEB -.->|"脱离方式拉起 (不进外层 Job)"| EXEC
   WEB -->|"qp-ctl/1 (127.0.0.1 双连接: read/watch + write)"| CTL
 
@@ -163,7 +163,7 @@ flowchart LR
 | 目标与路由 | 仅 `FULL` 目标；每策略 1 个固定 `book`（配置随代次版本化）；仅静态 `SPLIT` 路由（不迁仓、不提前取整）；禁止共享子单与内部划转（无可达代码路径） | `DELTA` 目标、多 book、`SHADOW` 影子代次、`PRIMARY_FAILOVER`、共享子单、内部划转 |
 | 链路与控制 | `qp-link/1` 走继承 stdio 管道 + `init → hello → welcome`；`DataFeed` 走回环 TCP + `feed_changed`；`qp-ctl/1` 走 `127.0.0.1` 回环 TCP（无鉴权、`ctx` 校验、`audit_log.request_key` 去重 + 精确版本 CAS）；禁用 `link_outbox` | 持久回报 `link_outbox` 重放、TLS/mTLS、远程访问鉴权 |
 | 数据源 | `qp-exec` 内 `RefCache` 直连网关获取 `REFERENCE`；`qp-data` 子进程对接 `TickFlow`（`SIGNAL` 静态绑定）与 `qmt_qpd`（兜底），按需拉取缓存、防混料、`SOURCE_CHANGED`+`GAP` | Parquet/DuckDB 历史库、ZMQ PUB/SUB 总线、离线批量下载、多源自动热切换 |
-| Web 与策略部署 | `qp-web`（WM-A 只读与离线语义 + WM-B 关门/`MANUAL` 解除/停机/策略启停切代 + WM-C 静态 wheelhouse 创建向导、不可变 `envs/<env_id>/` 6 阶段构建、上次运行清单）；`warm-paper`（默认）/`warm-charcoal` 双主题（不跟随系统深色）；M1 禁破坏性环境删除（仅 `gc --list`） | 带互斥锁的环境删除（静态发布模型始终不在运行期构建源码） |
+| Web 与策略部署 | `qp-web`（WM-A 只读与离线语义 + WM-B 关门/`MANUAL` 解除/停机/策略启停切代 + WM-C 静态 wheelhouse 创建向导、不可变 `envs/<env_id>/` 6 阶段构建、上次运行清单）；4 套浅色预设（默认 `warm-minimal`）；M1 禁破坏性环境删除（仅 `gc --list`） | 自定义皮肤导入导出与校验守卫、带互斥锁的环境删除（静态发布模型始终不在运行期构建源码） |
 | 告警与验证 | qp-exec 有界告警线程 → Webhook + 机外死人开关心跳；离线同仿真双跑规范化意图日志与期末账本等价验证（G3）；Windows Home 实机验证（G4） | 实时纸面、`qp replay` 逐输入实盘回放 |
 
 ### 5.2 M2 · 本机能力扩展
@@ -172,7 +172,7 @@ flowchart LR
 - `SHADOW` 影子代次与晋升、`link_outbox` 回报重放、`DELTA` 目标、多 book、持久化算法进度；
 - `VwapCurve`/`PovDynamic`/`Iceberg` 算法插件、显式开关下的现金现货内部划转与完整 `merge_key` 共享子单；
 - `qp_data.store`（Parquet/DuckDB 原始不复权列存 + 动态复权）、ZMQ PUB/SUB 总线、多源优先级自动热切换；
-- 实时纸面与 `qp replay` 逐输入回放；满足跨进程互斥条件的环境 GC 删除。
+- 实时纸面与 `qp replay` 逐输入回放；自定义皮肤导入导出守卫；满足跨进程互斥条件的环境 GC 删除。
 
 ### 5.3 M3+ · 跨机、多节点与多券商
 

@@ -61,6 +61,11 @@ const STALE_LIKE: ReadonlySet<FrameState> = new Set<FrameState>([
   'capacity',
 ]);
 
+/** States whose (last-known) data is shown inside the STALE boundary. */
+export function frameIsStale(state: FrameState): boolean {
+  return STALE_LIKE.has(state);
+}
+
 const OFFLINE_TEXT: Readonly<Record<string, string>> = {
   lost: '失联 · 执行根控制通道失联，请用本机 CLI 检查',
   stopped_clean: '已停机（清洁）· 下方为最近已知状态',
@@ -88,6 +93,8 @@ export interface ViewFrameProps {
   readonly hold?: { readonly holds: number; readonly pauses: number } | null;
   readonly capability?: { readonly name: string; readonly detail?: ReactNode } | null;
   readonly skeletonRows?: number;
+  readonly className?: string;
+  readonly testId?: string;
   readonly children: ReactNode;
 }
 
@@ -119,6 +126,8 @@ export function ViewFrame({
   hold = null,
   capability = null,
   skeletonRows = 3,
+  className,
+  testId,
   children,
 }: ViewFrameProps) {
   const [slow, setSlow] = useState(false);
@@ -236,7 +245,8 @@ export function ViewFrame({
 
   return (
     <section
-      className="qp-view"
+      className={className ? `qp-view ${className}` : 'qp-view'}
+      data-testid={testId}
       data-view-key={viewKey}
       data-state={state}
       data-hold={holdActive ? 'true' : undefined}
@@ -262,9 +272,11 @@ export function ViewFrame({
             {actions}
           </div>
         ) : null}
-        {line}
+        {state === 'empty' ? null : line}
         {state === 'capability' && capability?.detail ? capability.detail : null}
         {body}
+        {/* Empty: the table header stays and the single empty line sits right under it. */}
+        {state === 'empty' ? line : null}
       </StaleBoundary>
     </section>
   );
