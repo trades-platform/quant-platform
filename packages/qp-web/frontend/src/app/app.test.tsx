@@ -68,6 +68,18 @@ describe('app/AppShell', () => {
     expect(screen.getByRole('button', { name: '打开导航' })).toBeTruthy();
   });
 
+  it('renders the route title as the single h1 inside the top bar and mirrors it in document.title', async () => {
+    renderApp('/accounts/acc1');
+    await act(async () => {});
+    const h1s = document.querySelectorAll('h1');
+    expect(h1s).toHaveLength(1);
+    expect(h1s[0]?.textContent).toBe('账户 acc1');
+    expect(h1s[0]?.closest('[data-testid="route-title"]')).not.toBeNull();
+    expect(document.querySelector('main .qp-route-title, main h1')).toBeNull();
+    expect(screen.getByTestId('route-title').querySelector('a[href="/accounts"]')?.textContent).toBe('账户与门控');
+    expect(document.title).toBe('账户 acc1 · QP 平台控制台');
+  });
+
   it('the freshness ticker sits in a fixed-width, right-aligned tabular slot (no per-second jitter)', () => {
     renderApp('/orders');
     const value = screen.getByTestId('freshness').querySelector('.qp-fresh-value');

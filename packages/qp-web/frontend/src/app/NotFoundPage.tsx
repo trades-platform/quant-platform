@@ -8,7 +8,6 @@ export function NotFoundPage({ path }: { path: string }) {
   return (
     <section aria-label="未找到页面">
       <PageMasthead
-        eyebrow="控制台路由"
         title="未找到页面"
         sub={
           <>

@@ -59,7 +59,14 @@ function UnknownChip({ ri }: { ri: RuntimeInfoData | undefined }) {
   );
 }
 
-export function TopBar({ onOpenDrawer }: { onOpenDrawer: () => void }) {
+export function TopBar({
+  onOpenDrawer,
+  titleSlotRef,
+}: {
+  onOpenDrawer: () => void;
+  /** Receives the element that hosts the current route's h1 (filled by PageMasthead via a portal). */
+  titleSlotRef?: (el: HTMLElement | null) => void;
+}) {
   const link = useLink();
   const ri = useView<RuntimeInfoData>('runtime_info');
   const bars = useView<BarriersData>('barriers');
@@ -103,6 +110,8 @@ export function TopBar({ onOpenDrawer }: { onOpenDrawer: () => void }) {
           {env} · {group}
         </span>
       </Link>
+
+      <div className="qp-route-title" ref={titleSlotRef} data-testid="route-title" />
 
       <div className="qp-ident-strip" title={dbId ? `db_id: ${dbId}` : undefined}>
         <span className="font-mono">db {dbTail}</span>

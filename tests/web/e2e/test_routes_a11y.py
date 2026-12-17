@@ -39,7 +39,7 @@ def test_scenario1_eight_route_tour_and_axe(
         if path != "/":
             page.goto(f"{srv.base_url}{path}", wait_until="domcontentloaded")
             wait_qp_ready(page, settled=False)
-        h1_text = page.locator("main h1").first.inner_text()
+        h1_text = page.locator("h1").first.inner_text()
         if path == "/strategies/@new":
             main_text = page.locator("main").inner_text()
             assert "新建策略向导" not in h1_text, "/strategies/@new must route to strategy detail, not wizard"
