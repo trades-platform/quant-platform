@@ -1,0 +1,56 @@
+import { describe, expect, it } from 'vitest';
+
+import { EM_DASH } from '@/lib/num';
+import {
+  ageMsBetween,
+  diffUsToMs,
+  fmtAgeDec,
+  fmtAgeMs,
+  fmtStopwatchMs,
+  fmtTsUs,
+  MonotonicClock,
+  parseRetryAfterMs,
+  usToMs,
+} from './index';
+
+describe('lib/time', () => {
+  it('formats timestamps in Asia/Shanghai market timezone with exact milliseconds', () => {
+    expect(fmtTsUs('1765872123456789')).toBe('2025-12-16 16:02:03.456');
+    expect(fmtTsUs(null)).toBe(EM_DASH);
+    expect(fmtTsUs(undefined)).toBe(EM_DASH);
+    expect(usToMs('1765872123456789')).toBe(1765872123456);
+    expect(diffUsToMs('2000', '1000')).toBe(1);
+    expect(diffUsToMs('1000', '2000')).toBe(0);
+    expect(ageMsBetween('5000000', '2000000')).toBe(3000);
+    expect(ageMsBetween(null, '2000000')).toBeNull();
+  });
+
+  it('formats ages and stopwatches compactly', () => {
+    expect(fmtAgeMs(812)).toBe('0.8s');
+    expect(fmtAgeMs(12_000)).toBe('12s');
+    expect(fmtAgeMs(185_000)).toBe('3m 05s');
+    expect(fmtAgeMs(7_260_000)).toBe('2h 01m');
+    expect(fmtAgeMs(null)).toBe(EM_DASH);
+    expect(fmtAgeDec('812')).toBe('0.8s');
+    expect(fmtAgeDec(null)).toBe(EM_DASH);
+    expect(fmtStopwatchMs(65_400)).toBe('01:05');
+    expect(fmtStopwatchMs(null)).toBe(EM_DASH);
+    expect(parseRetryAfterMs('3')).toBe(3000);
+    expect(parseRetryAfterMs('bad', 1500)).toBe(1500);
+  });
+
+  it('MonotonicClock estimates webNowUs from server anchor + monotonic delta and fails closed on backwards clock', () => {
+    let mono = 1000;
+    const clk = new MonotonicClock(() => mono);
+    expect(clk.estimatedUs()).toBeNull();
+    clk.anchor('1000000000');
+    expect(clk.estimatedUs()).toBe('1000000000');
+    mono = 2500;
+    expect(clk.estimatedUs()).toBe('1001500000');
+    expect(clk.ageMsSince('1000500000')).toBe(1000);
+    // Backwards monotonic clock fails closed
+    mono = 500;
+    expect(clk.estimatedUs()).toBeNull();
+    expect(clk.ageMsSince('1000500000')).toBeNull();
+  });
+});

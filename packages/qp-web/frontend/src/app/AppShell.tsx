@@ -20,9 +20,10 @@ import { Link, useLocation } from 'react-router';
 import { StatusDot, StatusPill } from '@/components/domain/StatusPill';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { useClock, useLink, useView } from '@/hooks/useRealtime';
-import { ageMsBetween, cmpDec, fmtAgeMs, fmtStopwatchMs, sumDec } from '@/lib/num';
+import { cmpDec, sumDec } from '@/lib/num';
 import { applyTheme, readStoredTheme, subscribeThemeStorage, type ThemeId } from '@/lib/theme';
-import type { BarriersData, OperationsData, RiskAndQueuesData, RuntimeInfoData } from '@/lib/types';
+import { ageMsBetween, fmtAgeMs, fmtStopwatchMs } from '@/lib/time';
+import type { BarriersData, OperationsData, RiskAndQueuesData, RuntimeInfoData } from '@/types/wire';
 
 const NAV_ITEMS: readonly { to: string; label: string; icon: LucideIcon }[] = [
   { to: '/', label: '运行总览', icon: LayoutDashboard },

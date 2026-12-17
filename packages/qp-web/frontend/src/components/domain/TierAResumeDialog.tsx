@@ -5,8 +5,8 @@ import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { useLink, useView } from '@/hooks/useRealtime';
-import { buildViewKey } from '@/lib/api';
-import type { ResumePreviewData, RiskAndQueuesData } from '@/lib/types';
+import { viewKey } from '@/lib/api';
+import type { ResumePreviewData, RiskAndQueuesData } from '@/types/wire';
 
 import { StatusPill } from './StatusPill';
 
@@ -31,7 +31,7 @@ function TierAResumeDialogBody({
   onClose: () => void;
 }) {
   const link = useLink();
-  const key = buildViewKey('resume_preview', { pause_id: pause.pause_id, pause_ver: pause.pause_ver });
+  const key = viewKey('resume_preview', { pause_id: pause.pause_id, pause_ver: pause.pause_ver });
   const preview = useView<ResumePreviewData>(key);
   const [reason, setReason] = useState('');
   const [acked, setAcked] = useState(false);
