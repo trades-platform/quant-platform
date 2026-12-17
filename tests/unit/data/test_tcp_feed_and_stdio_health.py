@@ -490,6 +490,16 @@ def test_history_fallback_enforces_snapshot_fence_without_lookahead() -> None:
         )
 
     class _LookaheadUpstream(_StubSignalSource):
+        def caps(self) -> DataCaps:
+            return DataCaps(
+                source_id=self._source_id,
+                roles=frozenset({"SIGNAL"}),
+                heavy_gate=False,
+                max_symbols_per_call=500,
+                native_bar_periods=frozenset({"5m"}),
+                stable_final_history=True,
+            )
+
         async def history(self, req: HistoryRequest) -> BarBatch | TickBatch:
             # Simulates an upstream ignoring req.end_us and returning already-sealed + unsealed bars
             return build_bar_batch(

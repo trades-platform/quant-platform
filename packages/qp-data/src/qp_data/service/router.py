@@ -29,10 +29,13 @@ from qp_contracts.rules import check_adjust_mode, trading_day_of_us
 from qp_data.client.protocol import read_anchor_day
 from qp_data.service.aggregator import BarAggregator, SealedWindow
 from qp_data.service.heavy_gate import HeavyGateConfig, HeavyGateGuard
+from qp_data.service.read_path import Generation, HistoryConfig, HistoryService
 from qp_data.sources.base import DataSourceError, ReferenceRoleForbiddenError
 from qp_data.store.memory import MemoryBarCache, assert_single_source
 
 StatusListener = Callable[[DataStatusEvent], Awaitable[None]]
+# Synchronous, I/O-free hook run inside the day barrier (the feed server allocates epoch_seq(D) there).
+RollListener = Callable[[TradingDay | None], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +77,7 @@ class SourceRouter:
         max_quote_gap_ms: int | None = None,
         cache: MemoryBarCache | None = None,
         heavy_gate_config: HeavyGateConfig | None = None,
+        history_config: HistoryConfig | None = None,
     ) -> None:
         self._calendar = calendar
         self._clock = clock
@@ -94,6 +98,10 @@ class SourceRouter:
         self._day: TradingDay | None = self._aggregator.day
         self.dropped_off_day: int = 0
         self.day_rolls: int = 0
+        self.epoch_seq: int = 0
+        self._roll_listeners: list[RollListener] = []
+        self._prev_close: dict[Symbol, int] = {}
+        self.history_service = HistoryService(self, history_config)
 
     @property
     def calendar(self) -> TradingCalendar:
@@ -106,6 +114,28 @@ class SourceRouter:
     @property
     def aggregator(self) -> BarAggregator:
         return self._aggregator
+
+    @property
+    def clock(self) -> Clock:
+        return self._clock
+
+    @property
+    def generation(self) -> Generation:
+        """Changes at every day barrier; reads and async tasks compare it after each await."""
+        return (self._day, self.day_rolls)
+
+    def add_roll_listener(self, listener: RollListener) -> None:
+        self._roll_listeners.append(listener)
+
+    def signal_source(self) -> tuple[SourceId, MarketDataSource] | None:
+        """The bound SIGNAL source (history never uses the fallback)."""
+        if self._active_signal_id is None:
+            return None
+        return self._active_signal_id, self._sources[self._active_signal_id].source
+
+    def prev_close(self, symbol: Symbol) -> int | None:
+        """`Quote.prev_close_e4` of the symbol's first quote of the current trading day, if any."""
+        return self._prev_close.get(symbol)
 
     @property
     def active_signal_source_id(self) -> SourceId | None:
@@ -125,11 +155,22 @@ class SourceRouter:
         return day
 
     def roll_to(self, day: TradingDay | None, *, now_us: int) -> None:
-        """Switch to trading day `day`: reset the aggregator, then re-observe the quote subscription from now."""
+        """Day barrier, synchronous and independent of any upstream call:
+
+        1. reset the aggregator; 2. drop Live(P) and P's prefix; 3. promote re-validated NONE staging blocks of P;
+        4. drop every FRONT / FRONT_RATIO history block and digest; 5. allocate epoch_seq(D) (roll listeners);
+        6. re-observe the quote subscription from now. The pre-open task starts when due (`maybe_schedule`).
+        """
+        prev = self._day
         self._aggregator.reset_day(day, now_us=now_us)
-        self._aggregator.observe(self._subscribed_symbols, now_us)
+        self._cache.clear()
+        self.history_service.on_roll(prev, day)
+        self._prev_close.clear()
         self._day = day
         self.day_rolls += 1
+        for listener in tuple(self._roll_listeners):
+            listener(day)
+        self._aggregator.observe(self._subscribed_symbols, now_us)
 
     def _same_day(self, ts_us: int) -> bool:
         self.ensure_day()
@@ -220,6 +261,15 @@ class SourceRouter:
     async def ingest_quote(self, quote: Quote) -> list[DataStatusEvent]:
         if not self._same_day(quote.exch_ts_ms * 1000):
             return []
+        if (
+            quote.prev_close_e4 is not None
+            and quote.prev_close_e4 > 0
+            and not quote.stale
+            and quote.source == self._active_signal_id
+            and quote.symbol not in self._prev_close
+        ):
+            self._prev_close[quote.symbol] = quote.prev_close_e4
+            self.history_service.on_prev_close(quote.symbol, quote.prev_close_e4)
         reg = self._sources.get(quote.source)
         now = self._clock.now_us()
         if reg is not None:

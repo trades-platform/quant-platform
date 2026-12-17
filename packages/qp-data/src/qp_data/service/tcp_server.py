@@ -8,10 +8,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from qp_contracts.enums import Derivation
 from qp_contracts.ids import RunId, Symbol, TradingDay
 from qp_contracts.model.ctl_views import DataSubscribersPage, DataSubscriberView
-from qp_contracts.model.market import BarBatch, DataStatusEvent, HistoryRequest, Quote, SourceSegment, TickBatch
+from qp_contracts.model.market import BarBatch, DataStatusEvent, Quote, SourceSegment, TickBatch
 from qp_contracts.model.trigger import (
     FeedStatus,
     TriggerId,
@@ -33,6 +32,7 @@ from qp_contracts.wire.frame import MAX_FRAME_BYTES
 from qp_data.client.calendar import exchange_trading_day
 from qp_data.client.errors import MixedSourceError
 from qp_data.client.protocol import (
+    ADJUST_MODES,
     DataFrameDecoder,
     bar_batch_to_dict,
     calendar_to_dict,
@@ -45,6 +45,7 @@ from qp_data.client.protocol import (
     window_close_to_dict,
 )
 from qp_data.service.aggregator import SealedWindow
+from qp_data.service.read_path import Generation
 from qp_data.service.router import SourceRouter
 from qp_data.service.stdio_health import paginate_subscribers
 from qp_data.sources.base import DataSourceError
@@ -136,10 +137,13 @@ class DataFeedServer:
         self._seq: int = 0
         self._published_seqs: set[int] = set()
         self._global_delivered_upto: int = 0
-        self._seq_released_us: dict[int, int] = {}
-        self._seq_end_us: dict[int, int] = {}
+        # T(s): the market time a snapshot frozen at seq s may see. Window seqs carry their boundary; seqs without a
+        # window (day barrier) inherit the previous value; the instance starts at started_us - allowed_lateness.
+        agg = router.aggregator
+        self._seq_t: dict[int, int] = {0: agg.started_us - agg.allowed_lateness_us}
 
         self._router.add_status_listener(self._on_status_event)
+        self._router.add_roll_listener(self._on_roll)
 
     @property
     def feed_instance(self) -> str:
@@ -212,7 +216,49 @@ class DataFeedServer:
         self._router.ensure_day(now)
         sealed = self._router.aggregator.check_deadline_seals(now)
         await self._publish_sealed_windows(sealed)
+        self._router.history_service.maybe_schedule(now)
         return sealed
+
+    # ------------------------------------------------------------------ sequence numbers
+
+    @property
+    def epoch_seq(self) -> int:
+        return self._router.epoch_seq
+
+    def _alloc_seq(self, t_us: int | None) -> int:
+        """The single sequence allocation point (window seals and day barriers), never interleaved."""
+        prev_t = self._t_of(self._seq)
+        self._seq += 1
+        self._seq_t[self._seq] = prev_t if t_us is None else t_us
+        return self._seq
+
+    def _t_of(self, vis: int | None) -> int:
+        seq = self._seq if vis is None else vis
+        t = self._seq_t.get(seq)
+        if t is not None:
+            return t
+        known = [k for k in self._seq_t if k <= seq]
+        return self._seq_t[max(known)] if known else self._seq_t[min(self._seq_t)]
+
+    def _publish_seq(self, seq: int) -> None:
+        self._published_seqs.add(seq)
+        while self._global_delivered_upto + 1 in self._published_seqs:
+            self._global_delivered_upto += 1
+
+    def _on_roll(self, day: TradingDay | None) -> None:
+        """epoch_seq(D), atomically: record it, advance the global watermark, mark it sent on every connection
+        (new connections get it in their handshake base); then recycle the previous day's sequence indices."""
+        seq = self._alloc_seq(None)
+        self._router.epoch_seq = seq
+        self._publish_seq(seq)
+        for client in self._clients:
+            if not client.closed:
+                client.mark_sent(seq)
+        for old in [k for k in self._seq_t if k < seq]:
+            del self._seq_t[old]
+        self._published_seqs = {s for s in self._published_seqs if s > self._global_delivered_upto}
+        for client in self._clients:
+            client.sent_seqs = {s for s in client.sent_seqs if s > client.delivered_upto}
 
     async def advance_watermark(
         self,
@@ -242,17 +288,19 @@ class DataFeedServer:
         for client in list(self._clients):
             if client.closed:
                 continue
-            frame = encode_data_frame(
-                "heartbeat",
-                {
-                    "feed_instance": self._feed_instance,
-                    "delivered_upto": client.delivered_upto,
-                    "server_us": now,
-                },
-                ts_us=now,
-                max_frame_bytes=self._max_frame_bytes,
-            )
-            await client.send_frame(frame, now_us=now)
+            await client.send_frame(self._heartbeat_frame(client, now), now_us=now)
+
+    def _heartbeat_frame(self, client: _ClientConn, now: int) -> bytes:
+        return encode_data_frame(
+            "heartbeat",
+            {
+                "feed_instance": self._feed_instance,
+                "delivered_upto": client.delivered_upto,
+                "server_us": now,
+            },
+            ts_us=now,
+            max_frame_bytes=self._max_frame_bytes,
+        )
 
     async def _publish_sealed_windows(self, sealed_list: Sequence[SealedWindow]) -> None:
         if not sealed_list:
@@ -266,15 +314,10 @@ class DataFeedServer:
             windows.sort(key=lambda w: TRIGGER_PERIOD_MINUTES[w.period])
             by_period = {w.period: w for w in windows}
             released_us = max(w.released_us for w in windows)
-            self._seq += 1
-            seq = self._seq
-            self._seq_released_us[seq] = released_us
-            self._seq_end_us[seq] = end_us
+            seq = self._alloc_seq(end_us)
             for sw in windows:
                 self._router.publish_sealed(sw, publish_seq=seq)
-            self._published_seqs.add(seq)
-            while self._global_delivered_upto + 1 in self._published_seqs:
-                self._global_delivered_upto += 1
+            self._publish_seq(seq)
 
             now = self._clock.now_us()
             for client in list(self._clients):
@@ -357,6 +400,9 @@ class DataFeedServer:
                     affected_start_us=aff_start,
                     affected_end_us=aff_end,
                 )
+                if ev.kind == "RECOVERED":
+                    # Watermark first: the connection must hold every sequence the recovery depends on.
+                    await client.send_frame(self._heartbeat_frame(client, now), now_us=now)
                 frame = encode_data_frame(
                     "feed_status",
                     feed_status_to_dict(fs),
@@ -389,8 +435,6 @@ class DataFeedServer:
             client_id = str(hello_env.p.get("client_id", "unknown"))
             client = _ClientConn(client_id=client_id, writer=writer, max_queue=self._max_client_queue)
             client.delivered_upto = self._global_delivered_upto
-            for s in range(1, self._global_delivered_upto + 1):
-                client.sent_seqs.add(s)
             self._clients.append(client)
 
             welcome = encode_data_frame(
@@ -448,7 +492,7 @@ class DataFeedServer:
         try:
             self._router.ensure_day()
             if msg_type == "bars_req":
-                batch = self._handle_bars_req(client, p)
+                batch = await self._handle_bars_req(client, p)
                 await self._send_resp(
                     client,
                     resp_type,
@@ -535,108 +579,88 @@ class DataFeedServer:
             raise _ServerReqError("E_BAD_REQUEST", f"invalid visible_seq {vis!r}")
         if vis > client.delivered_upto:
             raise _ServerReqError("E_SNAPSHOT_AHEAD", f"visible_seq {vis} > delivered_upto {client.delivered_upto}")
+        if vis < self._router.epoch_seq:
+            raise _ServerReqError(
+                "E_SNAPSHOT_EXPIRED", f"visible_seq {vis} predates today's day barrier {self._router.epoch_seq}"
+            )
         return vis
 
-    def _check_read(self, period: str, adjust_mode: object) -> None:
-        mode = "NONE" if adjust_mode is None else adjust_mode
-        if mode != "NONE":
-            # Adjusted reads need the history layer; until it lands only unadjusted prices are served.
-            raise _ServerReqError("E_ADJUST_UNSUPPORTED", f"adjust_mode {mode!r} is not served by this qp-data")
-        if is_bar_period(period) and self._router.day is None:
-            raise _ServerReqError("E_CALENDAR", "the trading calendar does not cover today: no read anchor day")
+    def _expect_gen(self, gen: Generation) -> None:
+        self._router.ensure_day()
+        if self._router.generation != gen:
+            raise _ServerReqError("E_SNAPSHOT_EXPIRED", "the trading day changed during the read")
 
-    def _handle_bars_req(self, client: _ClientConn, p: dict[str, Any]) -> BarBatch:
+    @staticmethod
+    def _adjust_mode(raw: object) -> str:
+        mode = "NONE" if raw is None else raw
+        if not isinstance(mode, str) or mode not in ADJUST_MODES:
+            raise _ServerReqError("E_ADJUST_UNSUPPORTED", f"unknown adjust_mode {mode!r}")
+        return mode
+
+    async def _handle_bars_req(self, client: _ClientConn, p: dict[str, Any]) -> BarBatch:
         vis = self._check_snapshot(client, p)
-        self._check_read(str(p["period"]), p.get("adjust_mode"))
-        return self._router.cache.bars(
-            symbol=str(p["symbol"]),
-            period=str(p["period"]),
-            count=int(p["count"]),
-            max_seq=vis,
-            require_single_source=bool(p.get("require_single_source", False)),
-        )
-
-    def _snapshot_cutoff_us(self, vis: int | None, *, period: str) -> int:
-        """Compute upper bound on bar release time visible at `vis` (never leaks unsealed/future bars)."""
-        started_us = self._router.aggregator.started_us
-        if vis is None:
-            return self._clock.now_us()
-        if period in TRIGGER_PERIOD_MINUTES:
-            # Post-start 5m/60m bars are sealed exclusively by qp-data into cache under publish_seq;
-            # upstream fallback may only contribute bars already sealed before qp-data started.
-            return started_us
-        if vis == 0:
-            return started_us
-        return self._seq_released_us.get(vis, started_us)
+        gen = self._router.generation
+        period = str(p["period"])
+        mode = self._adjust_mode(p.get("adjust_mode"))
+        single = bool(p.get("require_single_source", False))
+        if is_bar_period(period):
+            batch = await self._router.history_service.read(
+                symbol=str(p["symbol"]),
+                period=period,
+                adjust_mode=mode,
+                t_us=self._t_of(vis),
+                max_seq=vis,
+                gen=gen,
+                count=int(p["count"]),
+                require_single_source=single,
+            )
+        else:
+            if mode != "NONE":
+                raise _ServerReqError("E_ADJUST_UNSUPPORTED", f"{period} is served unadjusted only")
+            batch = self._router.cache.bars(
+                symbol=str(p["symbol"]), period=period, count=int(p["count"]), max_seq=vis, require_single_source=single
+            )
+        self._expect_gen(gen)
+        return batch
 
     async def _handle_history_req(self, client: _ClientConn, p: dict[str, Any]) -> BarBatch | TickBatch:
         vis = self._check_snapshot(client, p)
+        gen = self._router.generation
         raw_req = p["request"]
-        self._check_read(str(raw_req["period"]), raw_req.get("adjust_mode") if isinstance(raw_req, dict) else None)
+        if isinstance(raw_req, dict):
+            self._adjust_mode(raw_req.get("adjust_mode"))
         req = history_req_from_dict(raw_req)
         req_single = bool(p.get("require_single_source", False))
-        lateness_us = self._router.aggregator.allowed_lateness_us
-        cutoff_us = self._snapshot_cutoff_us(vis, period=req.period)
+        t_us = self._t_of(vis)
 
-        if req.period != "tick" and len(req.symbols) == 1:
-            cached = self._router.cache.history(req, max_seq=vis, require_single_source=False)
-            if req.period in TRIGGER_PERIOD_MINUTES and req.start_us >= cutoff_us:
-                if req_single:
-                    assert_single_source(cached)
-                return cached
-            if self._router.active_signal_source_id is None:
-                if req_single:
-                    assert_single_source(cached)
-                return cached
-            upstream_end = min(req.end_us, cutoff_us)
-            if upstream_end <= req.start_us:
-                if req_single:
-                    assert_single_source(cached)
-                return cached
-            up_req = HistoryRequest(
-                symbols=req.symbols,
+        if is_bar_period(req.period):
+            if len(req.symbols) != 1:
+                raise _ServerReqError("E_BAD_REQUEST", "history() serves exactly one symbol per request")
+            batch = await self._router.history_service.read(
+                symbol=req.symbols[0],
                 period=req.period,
-                start_us=req.start_us,
-                end_us=upstream_end,
-            )
-            upstream = await self._router.history(up_req, require_single_source=False)
-            if not isinstance(upstream, BarBatch):
-                raise _ServerReqError("E_BAD_DATA", "expected BarBatch from upstream history")
-            fenced_up = _fence_bar_batch(
-                upstream,
+                adjust_mode=req.adjust_mode,
+                t_us=t_us,
+                max_seq=vis,
+                gen=gen,
                 start_us=req.start_us,
                 end_us=req.end_us,
-                cutoff_us=cutoff_us,
-                lateness_us=lateness_us,
+                require_single_source=req_single,
             )
-            merged = _merge_bar_batches(fenced_up, cached)
-            if req_single:
-                assert_single_source(merged)
-            return merged
+            self._expect_gen(gen)
+            return batch
 
+        # Ticks and periods outside the vocabulary: unadjusted passthrough fenced at the snapshot's market time.
+        if req.adjust_mode != "NONE":
+            raise _ServerReqError("E_ADJUST_UNSUPPORTED", f"{req.period} history is served unadjusted only")
         upstream = await self._router.history(req, require_single_source=False)
+        self._expect_gen(gen)
         if isinstance(upstream, TickBatch):
-            tick_cutoff_us = (
-                self._seq_end_us.get(vis, self._router.aggregator.started_us)
-                if vis is not None and vis > 0
-                else cutoff_us
-            )
-            fenced_tick = _fence_tick_batch(
-                upstream,
-                start_us=req.start_us,
-                end_us=req.end_us,
-                cutoff_us=tick_cutoff_us,
-            )
+            fenced_tick = _fence_tick_batch(upstream, start_us=req.start_us, end_us=req.end_us, cutoff_us=t_us)
             if req_single:
                 assert_single_source(fenced_tick)
             return fenced_tick
-        fenced_bar = _fence_bar_batch(
-            upstream,
-            start_us=req.start_us,
-            end_us=req.end_us,
-            cutoff_us=cutoff_us,
-            lateness_us=lateness_us,
-        )
+        fenced_bar = _fence_bar_batch(upstream, start_us=req.start_us, end_us=req.end_us, cutoff_us=t_us, lateness_us=0)
         if req_single:
             assert_single_source(fenced_bar)
         return fenced_bar
@@ -752,44 +776,6 @@ def _fence_bar_batch(
         derivations=out.derivations,
         segments=_rebuild_bar_segments(out),
         gaps=out.gaps,
-    )
-
-
-def _merge_bar_batches(pre_start: BarBatch, cached: BarBatch) -> BarBatch:
-    """Merge pre-start upstream history with authoritative seq-frozen cached bars (cache wins on ties)."""
-    if not pre_start.sources and not pre_start.gaps:
-        return cached
-    if not cached.sources and not cached.gaps:
-        return pre_start
-    col_keys = tuple(dict.fromkeys((*cached.columns.keys(), *pre_start.columns.keys())))
-    rows_by_start: dict[int, tuple[dict[str, int], str, Derivation]] = {}
-    for src_batch in (pre_start, cached):
-        bstarts = src_batch.columns.get("bar_start_us", ())
-        for i, s_us in enumerate(bstarts):
-            row_vals = {k: (src_batch.columns[k][i] if k in src_batch.columns else 0) for k in col_keys}
-            rows_by_start[s_us] = (row_vals, src_batch.sources[i], src_batch.derivations[i])
-    ordered_keys = sorted(rows_by_start)
-    cols = {k: tuple(rows_by_start[s][0][k] for s in ordered_keys) for k in col_keys}
-    srcs = tuple(rows_by_start[s][1] for s in ordered_keys)
-    derivs = tuple(rows_by_start[s][2] for s in ordered_keys)
-    merged_gaps = tuple(sorted(set(pre_start.gaps) | set(cached.gaps)))
-    tmp = BarBatch(
-        symbol=cached.symbol,
-        period=cached.period,
-        columns=cols,
-        sources=srcs,
-        derivations=derivs,
-        segments=(),
-        gaps=merged_gaps,
-    )
-    return BarBatch(
-        symbol=tmp.symbol,
-        period=tmp.period,
-        columns=tmp.columns,
-        sources=tmp.sources,
-        derivations=tmp.derivations,
-        segments=_rebuild_bar_segments(tmp),
-        gaps=tmp.gaps,
     )
 
 

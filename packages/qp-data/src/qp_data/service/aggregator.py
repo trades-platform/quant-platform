@@ -263,6 +263,12 @@ class BarAggregator:
     def takeover_us(self, symbol: Symbol) -> int:
         return self._takeover.get(symbol, self._default_takeover_us)
 
+    def observed_takeover_us(self, symbol: Symbol) -> int | None:
+        """Takeover point of a symbol the live layer observes today; None for symbols it does not observe."""
+        if symbol in self._takeover or symbol in self._tracks:
+            return self.takeover_us(symbol)
+        return None
+
     # ------------------------------------------------------------------ configuration
 
     def set_watermark_capability(self, source_id: SourceId, *, supports_watermark: bool) -> None:

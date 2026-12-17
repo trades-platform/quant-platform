@@ -3,9 +3,14 @@
 from qp_data.store.memory import (
     BarStore,
     ColumnarStoreUnavailableError,
+    DayBlock,
+    HistoryStore,
+    LiveDayStore,
     MemoryBarCache,
     ParquetDuckDbStoreStub,
+    StoreError,
     assert_single_source,
+    block_digest,
     build_bar_batch,
     build_tick_batch,
 )
@@ -18,4 +23,9 @@ __all__ = [
     "assert_single_source",
     "build_bar_batch",
     "build_tick_batch",
+    "DayBlock",
+    "HistoryStore",
+    "LiveDayStore",
+    "StoreError",
+    "block_digest",
 ]

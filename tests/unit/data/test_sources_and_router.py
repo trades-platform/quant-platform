@@ -168,7 +168,7 @@ def test_tickflow_refuses_reference_role_and_fails_closed() -> None:
 
     src = TickFlowSource(TickFlowConfig(), transport=FakeTransport({}))
     assert src.caps().roles == frozenset({"SIGNAL"})
-    assert src.caps().has_native_seq is True
+    assert src.caps().has_native_seq is False  # live quotes carry no sequence number
 
     async def check_ref() -> None:
         with pytest.raises(ReferenceRoleForbiddenError):
@@ -185,44 +185,41 @@ def test_tickflow_refuses_reference_role_and_fails_closed() -> None:
     asyncio.run(check_ref())
 
 
-def test_tickflow_parses_bars_ticks_quotes_and_dividends_without_floats() -> None:
+def test_tickflow_parses_klines_quotes_and_ex_factors_without_floats() -> None:
     start_us = at_us(DAY, "09:30:00")
     end_us = at_us(DAY, "09:35:00")
+    # The transport hands JSON floats over as their source text (json parse_float=str).
     transport = FakeTransport(
         {
-            "v1/history": {
-                "bars": [
-                    {
-                        "bar_start_us": start_us,
-                        "bar_end_us": end_us,
-                        "open": "10.1234",
-                        "high_e4": 102_000,
-                        "low": "10.0000",
-                        "close": "10.1500",
-                        "volume": 500,
-                        "amount_e4": 50_750_000,
-                        "final": True,
-                    }
-                ]
+            "v1/klines": {
+                "data": {
+                    "timestamp": [start_us // 1000],
+                    "open": ["10.1234"],
+                    "high": ["10.2"],
+                    "low": ["10.0"],
+                    "close": ["10.15"],
+                    "volume": [500],
+                    "amount": ["5075.0"],
+                }
             },
             "v1/quotes": {
-                "quotes": [
+                "data": [
                     {
                         "symbol": SYM,
-                        "exch_ts_ms": start_us // 1000 + 5000,
-                        "last": "10.15",
+                        "timestamp": start_us // 1000 + 5000,
+                        "last_price": "10.15",
+                        "prev_close": "10.0",
                         "volume": 500,
-                        "amount_e4": 50_750_000,
-                        "seq": 42,
+                        "amount": "5075.0",
                     }
                 ]
             },
-            "v1/dividends": {
-                "factors": [{"symbol": SYM, "ex_date": DAY, "factor_e8": 105_000_000}],
+            "v1/klines/ex-factors": {
+                "data": {SYM: [{"ex_factor": "1.0465191932", "timestamp": at_us(DAY, "00:00:00") // 1000}]},
             },
         }
     )
-    clock = FakeClock(start_us + 6_000_000)
+    clock = FakeClock(at_us(DAY, "16:00:00"))
     src = TickFlowSource(TickFlowConfig(), transport=transport, now_us_fn=clock.now_us)
     seen: list[Quote] = []
 
@@ -231,8 +228,12 @@ def test_tickflow_parses_bars_ticks_quotes_and_dividends_without_floats() -> Non
         assert isinstance(batch, BarBatch)
         assert batch.columns["open_e4"] == (101_234,)
         assert batch.columns["close_e4"] == (101_500,)
+        assert batch.columns["amount_e4"] == (50_750_000,)
+        assert batch.columns["bar_end_us"] == (end_us,) and batch.columns["final"] == (1,)
         assert batch.sources == ("tickflow",)
         assert batch.derivations == ("NATIVE",)
+        call = transport.calls[-1]
+        assert call[0] == "v1/klines" and call[1]["adjust"] == "none" and call[1]["start_time"] == str(start_us // 1000)
 
         async def on_q(q: Quote) -> None:
             seen.append(q)
@@ -240,24 +241,16 @@ def test_tickflow_parses_bars_ticks_quotes_and_dividends_without_floats() -> Non
         sub = await src.subscribe_quotes([SYM], on_q)
         await src.poll_quotes_once()
         assert len(seen) == 1
-        assert seen[0].src_gen == 1 and seen[0].src_seq == 42 and seen[0].last_e4 == 101_500
+        assert seen[0].src_gen == 1 and seen[0].src_seq is None and seen[0].last_e4 == 101_500
+        assert seen[0].prev_close_e4 == 100_000
         sub.close()
 
         divs = await src.dividend_factors(symbols=[SYM], start_day=DAY, end_day=DAY)
-        assert len(divs) == 1 and divs[0].factor_e8 == 105_000_000
+        assert len(divs) == 1 and divs[0].factor_e8 == 104_651_919 and divs[0].ex_date == DAY
 
-        tick_transport = FakeTransport(
-            {
-                "v1/history": {
-                    "ticks": [{"exch_ts_ms": start_us // 1000, "last": "10.10", "volume": 100, "amount_e4": 10_100_000}]
-                }
-            }
-        )
-        tsrc = TickFlowSource(TickFlowConfig(), transport=tick_transport, now_us_fn=clock.now_us)
-        tbatch = await tsrc.history(HistoryRequest(symbols=(SYM,), period="tick", start_us=start_us, end_us=end_us))
-        assert isinstance(tbatch, TickBatch)
-        assert tbatch.columns["last_e4"] == (101_000,)
-        assert tbatch.sources == ("tickflow",)
+        with pytest.raises(DataSourceError) as no_tick:
+            await src.history(HistoryRequest(symbols=(SYM,), period="tick", start_us=start_us, end_us=end_us))
+        assert no_tick.value.code == "E_UNSUPPORTED"
 
     asyncio.run(scenario())
 
