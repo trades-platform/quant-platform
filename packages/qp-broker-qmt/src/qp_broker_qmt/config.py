@@ -30,6 +30,7 @@ _VALID_CODECS: frozenset[str] = frozenset({"msgpack", "json"})
 _VALID_CHANNEL_MODES: frozenset[str] = frozenset({"multiplexed", "split"})
 _VALID_CHANNEL_BINDINGS: frozenset[str] = frozenset({"required", "allow_none"})
 _MIN_FRAME_BYTES = 1 << 20
+MONITOR_IDENTITY_PREFIX = "qpm-"
 _MAX_FRAME_BYTES = 32 << 20
 
 
@@ -356,6 +357,10 @@ class QmtMonitorConfig:
         if self.seq_store_path is not None and self.exec_seq_store_path is not None:
             if Path(self.seq_store_path).resolve() == Path(self.exec_seq_store_path).resolve():
                 raise ValueError("monitor seq_store_path must be independent from exec_seq_store_path")
+        # The observe-all monitor session is its own `qpm-<execution_group>` identity, never an exec/data identity.
+        group = self.identity.removeprefix(MONITOR_IDENTITY_PREFIX)
+        if group == self.identity or not group:
+            raise ValueError(f"monitor identity must be 'qpm-<execution_group>', got {self.identity!r}")
 
     @property
     def domain(self) -> ExecDomain:
@@ -386,6 +391,7 @@ class QmtMonitorConfig:
 __all__ = [
     "DEFAULT_M1_BIZ",
     "DEFAULT_M1_PRICE_TYPES",
+    "MONITOR_IDENTITY_PREFIX",
     "ChannelBinding",
     "ChannelMode",
     "DataRole",

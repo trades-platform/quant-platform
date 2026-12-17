@@ -547,10 +547,10 @@ def test_account_view_and_market_dtos_zero_float() -> None:
 
 
 def test_market_table_float64_to_e4_and_error_guards() -> None:
-    # Out-of-order + duplicate timestamps + float64 cells
+    # Out-of-order + duplicate (end-labelled) timestamps + float64 cells
     table = w.NbMarketTable(
         columns=["open", "high", "low", "close", "volume", "amount"],
-        index=["20261217093500", "20261217093000", "20261217093000"],
+        index=["20261217094000", "20261217093500", "20261217093500"],
         rows=[
             [10.25, 10.30, 10.20, 10.28, 1200.0, 12336.0],
             [10.10, 10.20, 10.05, 10.15, 800.0, 8120.0],

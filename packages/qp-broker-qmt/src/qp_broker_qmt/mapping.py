@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -714,14 +714,40 @@ def parse_qmt_timestamp_us(raw: object) -> int:
     raise MappingError("E_BAD_DATA", f"unrecognized market table timestamp: {raw!r}")
 
 
-_PERIOD_DURATION_US: dict[str, int] = {
-    "1m": 60 * 1_000_000,
-    "5m": 300 * 1_000_000,
-    "15m": 900 * 1_000_000,
-    "30m": 1800 * 1_000_000,
-    "60m": 3600 * 1_000_000,
-    "1d": 86_400 * 1_000_000,
-}
+MINUTE_BAR_PERIODS: frozenset[str] = frozenset({"1m", "5m", "15m", "30m", "60m"})
+NATIVE_BAR_PERIODS: frozenset[str] = MINUTE_BAR_PERIODS | {"1d"}
+
+
+def _window_resolver(period: str) -> Callable[[int], tuple[int, int, str]]:
+    """Map a QMT bar stamp to its canonical `rules.bar_windows` window `(start_us, end_us)` and trading day.
+
+    QMT labels intraday bars by their END time (`60m` -> 10:30/11:30/14:00/15:00, the session-anchored windows of
+    `rules.bar_windows`). A stamp equal to a session start (e.g. the `1m` 09:30 opening-auction bar) carries trades
+    of the first window of that session and is folded into it. A `1d` row (stamp `YYYYMMDD` -> 00:00 UTC+8) is the
+    single daily window `(first session start, last session end)`. Any other stamp is not on a window boundary.
+    """
+    cache: dict[str, tuple[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]]] = {}
+
+    def resolve(stamp_us: int) -> tuple[int, int, str]:
+        day = qp_rules.trading_day_of_us(stamp_us)
+        hit = cache.get(day)
+        if hit is None:
+            hit = (qp_rules.bar_windows(day, period), qp_rules.cn_a_sessions(day))
+            cache[day] = hit
+        windows, sessions = hit
+        if period == "1d":
+            start, end = windows[0]
+            return start, end, day
+        for start, end in windows:
+            if end == stamp_us:
+                return start, end, day
+        for sess_start, _sess_end in sessions:
+            if sess_start == stamp_us:
+                first = next(win for win in windows if win[0] == sess_start)
+                return first[0], first[1], day
+        raise MappingError("E_BAD_DATA", f"{period} stamp {stamp_us} is not on a bar window boundary")
+
+    return resolve
 
 
 def map_market_table_bars(
@@ -734,9 +760,16 @@ def map_market_table_bars(
     adjust_mode: qp_enums.AdjustMode = "NONE",
     start_us: int | None = None,
     end_us: int | None = None,
-    final_cutoff_us: int | None = None,
+    final_before_day: str | None = None,
 ) -> tuple[Bar, ...]:
-    """Decode QMT raw NbMarketTable (float64 cells) into zero-float Bar DTOs sorted/deduped by bar_start_us."""
+    """Decode a QMT raw NbMarketTable (float64 cells) into zero-float Bars on canonical `bar_windows`.
+
+    Rows are deduplicated by stamp (last wins); rows sharing a window (session-open stamp) are merged. Rows are kept
+    when `start_us <= bar_start_us < end_us`. `final` is set for trading days strictly before `final_before_day`
+    (the read anchor day D; all rows are final when it is None).
+    """
+    if period not in NATIVE_BAR_PERIODS:
+        raise MappingError("E_UNSUPPORTED", f"no native QMT bar windows for period {period!r}")
     col_idx = {name.lower(): idx for idx, name in enumerate(table.columns)}
     required = ("open", "high", "low", "close")
     missing_cols = [c for c in required if c not in col_idx]
@@ -746,18 +779,14 @@ def map_market_table_bars(
     time_col = col_idx.get("time")
     vol_col = col_idx.get("volume")
     amt_col = col_idx.get("amount")
-    dur_us = _PERIOD_DURATION_US.get(period, 0)
+    resolve = _window_resolver(period)
 
-    by_ts: dict[int, Bar] = {}
+    rows_by_stamp: dict[int, tuple[int, int, int, int, int, int]] = {}
     for row_i, row in enumerate(table.rows):
         if len(row) < len(table.columns):
             raise MappingError("E_BAD_DATA", f"row {row_i} shorter than table columns")
         raw_ts = row[time_col] if time_col is not None else (table.index[row_i] if row_i < len(table.index) else None)
-        bar_start_us = parse_qmt_timestamp_us(raw_ts)
-        if start_us is not None and bar_start_us < start_us:
-            continue
-        if end_us is not None and bar_start_us >= end_us:
-            continue
+        stamp_us = parse_qmt_timestamp_us(raw_ts)
 
         open_e4 = require_positive_e4(row[col_idx["open"]], field_name="open", adjust_mode=adjust_mode)
         high_e4 = require_positive_e4(row[col_idx["high"]], field_name="high", adjust_mode=adjust_mode)
@@ -773,30 +802,97 @@ def map_market_table_bars(
         amount_e4 = safe_float_to_e4(amt_raw)
         if amount_e4 is None or amount_e4 < 0:
             raise MappingError("E_BAD_DATA", f"invalid amount cell at row {row_i}: {amt_raw!r}")
+        rows_by_stamp[stamp_us] = (open_e4, high_e4, low_e4, close_e4, volume, amount_e4)
 
-        is_final = True if final_cutoff_us is None else (bar_start_us < final_cutoff_us)
-        by_ts[bar_start_us] = Bar(
-            symbol=symbol,
-            period=period,
-            bar_start_us=bar_start_us,
-            bar_end_us=bar_start_us + dur_us,
-            open_e4=open_e4,
-            high_e4=high_e4,
-            low_e4=low_e4,
-            close_e4=close_e4,
-            volume=volume,
-            amount_e4=amount_e4,
-            source=source,
-            src_gen=src_gen,
-            derivation="NATIVE",
-            final=is_final,
-            complete=True,
+    merged: dict[tuple[int, int], tuple[str, list[int]]] = {}
+    for stamp_us in sorted(rows_by_stamp):
+        o, h, lo, c, v, a = rows_by_stamp[stamp_us]
+        win_start, win_end, day = resolve(stamp_us)
+        cur = merged.get((win_start, win_end))
+        if cur is None:
+            merged[(win_start, win_end)] = (day, [o, h, lo, c, v, a])
+        else:
+            acc = cur[1]
+            acc[1] = max(acc[1], h)
+            acc[2] = min(acc[2], lo)
+            acc[3] = c
+            acc[4] += v
+            acc[5] += a
+
+    out: list[Bar] = []
+    for (win_start, win_end), (day, (o, h, lo, c, v, a)) in sorted(merged.items()):
+        if start_us is not None and win_start < start_us:
+            continue
+        if end_us is not None and win_start >= end_us:
+            continue
+        out.append(
+            Bar(
+                symbol=symbol,
+                period=period,
+                bar_start_us=win_start,
+                bar_end_us=win_end,
+                open_e4=o,
+                high_e4=h,
+                low_e4=lo,
+                close_e4=c,
+                volume=v,
+                amount_e4=a,
+                source=source,
+                src_gen=src_gen,
+                derivation="NATIVE",
+                final=True if final_before_day is None else day < final_before_day,
+                complete=True,
+            )
         )
+    return tuple(out)
 
-    return tuple(by_ts[ts] for ts in sorted(by_ts))
+
+def map_market_table_ticks(
+    table: w.NbMarketTable,
+    *,
+    start_us: int | None = None,
+    end_us: int | None = None,
+) -> dict[str, tuple[int, ...]]:
+    """Decode a QMT raw tick table into zero-float columns `exch_ts_ms/last_e4/volume/amount_e4` (time-ordered).
+
+    Volume and amount are QMT's raw values (cumulative within the day); rows are deduplicated by time (last wins)
+    and kept when `start_us <= exch_ts_ms * 1000 < end_us`.
+    """
+    col_idx = {name.lower(): idx for idx, name in enumerate(table.columns)}
+    px_col = col_idx.get("lastprice")
+    if px_col is None:
+        raise MappingError("E_BAD_DATA", "tick table missing lastPrice column")
+    time_col = col_idx.get("time")
+    vol_col = col_idx.get("volume")
+    amt_col = col_idx.get("amount")
+    by_ms: dict[int, tuple[int, int, int]] = {}
+    for row_i, row in enumerate(table.rows):
+        if len(row) < len(table.columns):
+            raise MappingError("E_BAD_DATA", f"row {row_i} shorter than table columns")
+        raw_ts = row[time_col] if time_col is not None else (table.index[row_i] if row_i < len(table.index) else None)
+        ts_us = parse_qmt_timestamp_us(raw_ts)
+        if (start_us is not None and ts_us < start_us) or (end_us is not None and ts_us >= end_us):
+            continue
+        last_e4 = require_float_to_e4(row[px_col], field_name="lastPrice")
+        if last_e4 < 0:
+            raise MappingError("E_BAD_DATA", f"negative lastPrice at row {row_i}")
+        volume = safe_nonneg_int(row[vol_col] if vol_col is not None else 0)
+        amount_e4 = safe_float_to_e4(row[amt_col] if amt_col is not None else 0)
+        if volume is None or amount_e4 is None or amount_e4 < 0:
+            raise MappingError("E_BAD_DATA", f"invalid tick volume/amount at row {row_i}")
+        by_ms[ts_us // 1000] = (last_e4, volume, amount_e4)
+    stamps = sorted(by_ms)
+    return {
+        "exch_ts_ms": tuple(stamps),
+        "last_e4": tuple(by_ms[t][0] for t in stamps),
+        "volume": tuple(by_ms[t][1] for t in stamps),
+        "amount_e4": tuple(by_ms[t][2] for t in stamps),
+    }
 
 
 __all__ = [
+    "MINUTE_BAR_PERIODS",
+    "NATIVE_BAR_PERIODS",
     "MappingError",
     "build_account_view",
     "classify_trade_error",
@@ -810,6 +906,7 @@ __all__ = [
     "map_download_job",
     "map_instrument_detail",
     "map_market_table_bars",
+    "map_market_table_ticks",
     "map_nb_event",
     "map_order_snapshot",
     "map_place_result",
