@@ -77,7 +77,7 @@ describe('strategies/serialRestore', () => {
       log.push(`wait:${op}`);
       return 'SUCCEEDED';
     });
-    const out = await executeSerialRestore(items, envs, { submit, wait, onUpdate: () => {}, shouldStop: () => false });
+    const out = await executeSerialRestore(items, envs, { preflight: () => null, submit, wait, onUpdate: () => {}, shouldStop: () => false });
 
     expect(sent).toEqual(['s1', 's2']);
     expect(log).toEqual(['send:s1', 'wait:op-s1', 'send:s2']);
@@ -90,6 +90,7 @@ describe('strategies/serialRestore', () => {
     const items = [item('s1', '1', '1'), item('s2', '1', '1'), item('s3', '1', '1')];
     const envs = items.map((i) => startEnvelope(i, CTX));
     const failedOp = await executeSerialRestore(items, envs, {
+      preflight: () => null,
       submit: async (env) => accepted(`op-${env.body.params.strategy_id}`),
       wait: async (op) => (op === 'op-s1' ? 'FAILED' : 'SUCCEEDED'),
       onUpdate: () => {},
@@ -99,6 +100,7 @@ describe('strategies/serialRestore', () => {
 
     const envs2 = items.map((i) => startEnvelope(i, CTX));
     const unknown = await executeSerialRestore(items, envs2, {
+      preflight: () => null,
       submit: async (env) => (env.body.params.strategy_id === 's1' ? accepted('op-s1') : reply('UNKNOWN')),
       wait: async () => 'SUCCEEDED',
       onUpdate: () => {},
@@ -269,6 +271,53 @@ describe('/strategies serial last-run restore', () => {
     const progress = within(screen.getByTestId('restore-progress')).getAllByRole('row').slice(1);
     expect(progress.map((r) => r.getAttribute('data-state'))).toEqual(['SUCCEEDED', 'FAILED', 'SKIPPED']);
     expect(document.body.textContent).not.toContain('恢复成功');
+    h.engine.stop();
+  });
+
+  it('re-checks the live link before every item and stops unsent once the console was upgraded mid-run', async () => {
+    const views = {
+      strategy_catalog: { items: [lastRun('s1', '3', '10'), lastRun('s2', '5', '11'), lastRun('s3', '2', '12')] },
+      strategy_sessions: { items: [] },
+      'operations?active_only=true': { items: [] },
+      runtime_info: RUNTIME_INFO,
+      risk_and_queues: { pauses: [] },
+      baselines: { open_anomalies: [] },
+      'operation?operation_id=op-1': { operation_id: 'op-1', action: 'strat_start', scope_key: 'STRATEGY:s1', strategy_id: 's1', state: 'SUCCEEDED', phase: 'LIVE', reason: null, created_us: '1', updated_us: '2' },
+    };
+    const hello = { client_id: 'c1', web_instance: H32, build_id: H64, cache_epoch: '1', boot_seq: '7', web_now_us: '1000000000', exec_fresh_us: '999900000' };
+    const h: Harness = harness(views, () => {
+      // The console is upgraded while item 1 is in flight: a hello with a new build_id locks all writes.
+      h.es.emit('hello', { ...hello, build_id: 'c'.repeat(64) });
+      return json({ origin: 'exec', status: 'OK', result: { status: 'ACCEPTED', operation_id: 'op-1', audit_id: '9' } });
+    });
+
+    render(
+      <RealtimeProvider engine={h.engine}>
+        <MemoryRouter initialEntries={['/strategies']}>
+          <StrategiesPage />
+        </MemoryRouter>
+      </RealtimeProvider>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      h.es.emit('hello', hello);
+    });
+
+    const btn = await screen.findByTestId('btn-serial-restore');
+    await waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(false), { timeout: 3000 });
+    fireEvent.click(btn);
+    const dialog = screen.getByTestId('serial-restore-confirm');
+    fireEvent.click(within(dialog).getByTestId('confirm-ack'));
+    fireEvent.click(within(dialog).getByTestId('confirm-submit'));
+
+    const summary = await screen.findByTestId('restore-summary', {}, { timeout: 3000 });
+    await waitFor(() => expect(summary.textContent).toBe('已完成 1/3 · 第 2 项失败 · 尚未发送 1 项'), { timeout: 3000 });
+    expect(h.engine.getLinkSnapshot().writesLocked).toBe(true);
+    const starts = h.posts.filter((p) => p.url === '/api/actions/strat-start');
+    expect(starts.map((p) => p.body.params['strategy_id'])).toEqual(['s1']);
+    const progress = within(screen.getByTestId('restore-progress')).getAllByRole('row').slice(1);
+    expect(progress.map((r) => r.getAttribute('data-state'))).toEqual(['SUCCEEDED', 'FAILED', 'SKIPPED']);
+    expect(progress[1]?.textContent).toContain('未发送');
     h.engine.stop();
   });
 });

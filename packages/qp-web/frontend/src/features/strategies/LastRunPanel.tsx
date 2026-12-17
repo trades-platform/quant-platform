@@ -11,7 +11,7 @@ import { useEngine, useLink } from '@/hooks/useRealtime';
 import { receiptFeed } from '@/hooks/useReceipts';
 import { cliResume, lastRunCandidates, type RestoreProgressRow, type RestoreRowState } from '@/lib/domain';
 import { prevDec, type VerStr } from '@/lib/num';
-import type { LinkSnap, ViewSlot } from '@/lib/realtime';
+import type { RealtimeEngine, ViewSlot } from '@/lib/realtime';
 import {
   buildWriteContext,
   evaluateWriteGate,
@@ -55,22 +55,58 @@ export interface LastRunPanelProps {
   readonly ops: ViewSlot<OperationsData>;
 }
 
+interface FrozenHello {
+  readonly web_instance: string;
+  readonly build_id: string;
+}
+
 interface Review {
   readonly items: readonly RestoreItem[];
   readonly envelopes: readonly FrozenEnvelope<StratStartParams>[];
+  /** The qp-web instance the operator reviewed; every send must still target it. */
+  readonly hello: FrozenHello;
 }
 
-function sendWith(link: LinkSnap, abort: () => void) {
+/** L0 re-check against the live link before each item (the run may outlive an instance change or upgrade). */
+function liveSendBlock(engine: RealtimeEngine, hello: FrozenHello, envelope: FrozenEnvelope<StratStartParams>): string | null {
+  const now = engine.getLinkSnapshot();
+  const nowCtx = buildWriteContext(now.meta);
+  const frozen = envelope.body.ctx;
+  if (
+    now.writesLocked ||
+    now.hello === null ||
+    now.hello.web_instance !== hello.web_instance ||
+    now.hello.build_id !== hello.build_id ||
+    nowCtx === null ||
+    nowCtx.env !== frozen.env ||
+    nowCtx.execution_group !== frozen.execution_group ||
+    nowCtx.db_id !== frozen.db_id ||
+    nowCtx.boot_seq !== frozen.boot_seq
+  ) {
+    return '平台或控制台实例已变化：未发送';
+  }
+  const scopeKey = envelope.body.scope_key;
+  const gate = evaluateWriteGate({
+    action: 'strat-start',
+    scopeKey,
+    link: now,
+    runtimeInfo: engine.getViewSnapshot<RuntimeInfoData>('runtime_info'),
+    blockingReceipt: receiptFeed.ledger.blocking('strat-start', scopeKey),
+  });
+  return gate.reason === null ? null : `${gate.reason}：未发送`;
+}
+
+function sendWith(engine: RealtimeEngine, hello: FrozenHello) {
   return async (envelope: FrozenEnvelope<StratStartParams>): Promise<SubmitWriteResult> => {
     const res = await submitWrite({
       envelope,
       instance: {
-        web_instance: link.hello?.web_instance ?? '',
-        build_id: link.hello?.build_id ?? '',
+        web_instance: hello.web_instance,
+        build_id: hello.build_id,
         boot_seq: envelope.body.ctx.boot_seq,
       },
       ledger: receiptFeed.ledger,
-      abortInFlightViews: abort,
+      abortInFlightViews: () => engine.abortInFlightViews(),
     });
     receiptFeed.refresh();
     if (res.outcome === 'UNKNOWN') {
@@ -131,9 +167,14 @@ export function LastRunPanel({ catalog, sessions, ri, rq, ops }: LastRunPanelPro
 
   const openReview = () => {
     const ctx = buildWriteContext(link.meta);
-    if (ctx === null) return;
+    const hello = link.hello;
+    if (ctx === null || hello === null) return;
     // One request key per strategy, generated and frozen when the operator opens the review.
-    setReview({ items, envelopes: items.map((i) => startEnvelope(i, ctx)) });
+    setReview({
+      items,
+      envelopes: items.map((i) => startEnvelope(i, ctx)),
+      hello: { web_instance: hello.web_instance, build_id: hello.build_id },
+    });
   };
 
   const run = async (r: Review) => {
@@ -143,7 +184,8 @@ export function LastRunPanel({ catalog, sessions, ri, rq, ops }: LastRunPanelPro
     const shouldStop = () => stopRef.current || unmountedRef.current;
     try {
       await executeSerialRestore(r.items, r.envelopes, {
-        submit: sendWith(link, () => engine.abortInFlightViews()),
+        preflight: (env) => liveSendBlock(engine, r.hello, env),
+        submit: sendWith(engine, r.hello),
         wait: (opId) => waitOperation(opId, { shouldAbort: () => unmountedRef.current }),
         onUpdate: (next) => {
           if (!unmountedRef.current) setRows(next);

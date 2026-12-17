@@ -97,6 +97,8 @@ export async function waitOperation(operationId: string, opts: WaitOperationOpti
 }
 
 export interface SerialRestoreDeps {
+  /** Live re-check right before each send; a non-null reason fails that item unsent and stops the run. */
+  readonly preflight: (env: FrozenEnvelope<StratStartParams>) => string | null;
   readonly submit: (env: FrozenEnvelope<StratStartParams>) => Promise<SubmitWriteResult>;
   readonly wait: (operationId: string) => Promise<string>;
   readonly onUpdate: (rows: readonly RestoreProgressRow<RestoreItem>[]) => void;
@@ -113,6 +115,8 @@ export function executeSerialRestore(
     start: async (row) => {
       const env = envelopes[items.indexOf(row.row)];
       if (!env) return { ok: false, reason: '缺少已冻结的请求' };
+      const blocked = deps.preflight(env);
+      if (blocked !== null) return { ok: false, reason: blocked };
       return startOutcome(await deps.submit(env));
     },
     waitOperation: deps.wait,
