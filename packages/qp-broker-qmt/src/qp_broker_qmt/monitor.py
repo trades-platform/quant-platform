@@ -32,7 +32,7 @@ from qp_broker_qmt.mapping import (
 from qp_contracts.model.account import AccountView, OrderPage, PageReq, TradePage
 from qp_contracts.model.caps import Visibility
 from qp_contracts.model.common import ExecDomain, StreamCoord
-from qp_contracts.model.facts import BrokerFact, ReplayDoneFact, ResyncFact
+from qp_contracts.model.facts import BrokerFact, ReplayDoneFact, ResyncFact, SessionFact
 from qp_contracts.ports.monitor import MonitorSink
 
 MONITOR_VISIBILITY = Visibility(observe_all=True, external_orders="PARTIAL", unlinked_fills="HIDDEN_IN_STREAM")
@@ -138,7 +138,10 @@ class QmtMonitorEventPort:
         self._deliver_lock = asyncio.Lock()
         self._authenticated = asyncio.Event()
         self._failure: BaseException | None = None
+        self._failed = asyncio.Event()
         self._blocked = False
+        # Session generations the sink has seen AUTHENTICATED without a matching CLOSED yet.
+        self._open_gens: set[str] = set()
         self._segments: dict[str, int] = {}
         self._replay_start: dict[str, int] = {}
         self._last_session: AuthenticatedSession | None = None
@@ -146,6 +149,18 @@ class QmtMonitorEventPort:
 
     def visibility(self) -> Visibility:
         return MONITOR_VISIBILITY
+
+    @property
+    def failure(self) -> BaseException | None:
+        """The error that stopped the port (e.g. `MonitorPrivilegeError` after a reconnect without observe-all)."""
+        return self._failure
+
+    async def wait_failed(self) -> BaseException:
+        """Return once the port has stopped for good; the sink has then received CLOSED for every open session."""
+        await self._failed.wait()
+        if self._failure is None:  # pragma: no cover - the event is only set after a failure is recorded
+            raise MonitorSessionError("E_SESSION_CLOSED", "port stopped without a recorded failure")
+        return self._failure
 
     # ------------------------------------------------------------------ stream
 
@@ -195,7 +210,10 @@ class QmtMonitorEventPort:
             sess = shim.active_session
             if sess is None or not sess.observe_all:
                 # Never forward anything from a session without observe-all; stop before the first replay event.
+                refused = sess.session_gen if sess is not None else None
+                kept = [f for f in self._pending if not (isinstance(f, SessionFact) and f.session_gen == refused)]
                 self._pending.clear()
+                self._pending.extend(kept)
                 self._fail(MonitorPrivilegeError(f"gateway session for {self._cfg.identity} lacks observe_all"))
                 return
             self._last_session = sess
@@ -227,9 +245,27 @@ class QmtMonitorEventPort:
         self._blocked = True
         self._failure = exc
         self._authenticated.set()
+        # Tell the sink the stream ended: every session it saw (or will see) AUTHENTICATED gets a terminal CLOSED.
+        open_gens = set(self._open_gens)
+        for f in self._pending:
+            if isinstance(f, SessionFact):
+                if f.state == "AUTHENTICATED":
+                    open_gens.add(f.session_gen)
+                elif f.state == "CLOSED":
+                    open_gens.discard(f.session_gen)
+        for gen in sorted(open_gens):
+            self._pending.append(SessionFact(domain=self.domain, session_gen=gen, state="CLOSED"))
+        self._spawn(self._final_flush())
         client = self._client
         if client is not None:
             self._spawn(client.close())
+
+    async def _final_flush(self) -> None:
+        try:
+            async with self._deliver_lock:
+                await self._drain(force=True)
+        finally:
+            self._failed.set()
 
     def _spawn(self, coro: Any) -> None:
         task = asyncio.get_running_loop().create_task(coro)
@@ -259,16 +295,25 @@ class QmtMonitorEventPort:
         async with self._deliver_lock:
             await self._drain()
 
-    async def _drain(self) -> None:
+    async def _drain(self, *, force: bool = False) -> None:
+        while self._pending and self._sink is not None and (force or not self._blocked):
+            await self._send(self._pending.popleft())
+
+    async def _send(self, fact: BrokerFact) -> None:
         sink = self._sink
-        while self._pending and sink is not None and not self._blocked:
-            await sink.on_fact(self._pending.popleft())
+        if sink is None:
+            return
+        await sink.on_fact(fact)
+        if isinstance(fact, SessionFact):
+            if fact.state == "AUTHENTICATED":
+                self._open_gens.add(fact.session_gen)
+            elif fact.state == "CLOSED":
+                self._open_gens.discard(fact.session_gen)
 
     async def _deliver(self, fact: BrokerFact) -> None:
         async with self._deliver_lock:
             await self._drain()
-            if self._sink is not None:
-                await self._sink.on_fact(fact)
+            await self._send(fact)
 
     async def _on_event(self, ev: NbEvent) -> None:
         # Raising here stops the client without advancing its cursor: nothing is acknowledged past a refusal.
