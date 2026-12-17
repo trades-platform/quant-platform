@@ -1,25 +1,76 @@
 import type { ColumnDef } from '@tanstack/react-table';
-import { Play, SquareTerminal } from 'lucide-react';
+import { Play } from 'lucide-react';
+import { createContext, useContext } from 'react';
 
+import { useWriteGate } from '@/hooks/useWriteGate';
 import { decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
 import type { PauseRow } from '@/types/wire';
 
+import { CliCommandCard, type CliCommandSpec } from './CliCommandCard';
 import { DataTable } from './DataTable';
 import { Num } from './Num';
 import { ScopeBadge } from './ScopeBadge';
 import { StatusDot, StatusPill } from './StatusPill';
-import { WritePlaceholder } from './WritePlaceholder';
+import { WriteButton } from './WriteButton';
 
 export function PauseKindBadge({ kind }: { kind: string }) {
   return kind === 'MANUAL' ? <StatusPill kind="WARN" text="MANUAL" /> : <StatusPill kind="DANGER" text={kind} />;
 }
 
-/** Release entry per pause: MANUAL is a web (Tier A) action, SHUTDOWN/EMERGENCY are CLI-only; none wired yet. */
+const ResumeContext = createContext<((pause: PauseRow) => void) | null>(null);
+
+function ManualRelease({ pause, onResume }: { pause: PauseRow; onResume: (pause: PauseRow) => void }) {
+  const gate = useWriteGate({ action: 'resume-manual', scopeKey: pause.scope_key });
+  return (
+    <WriteButton
+      label="预览解除…"
+      icon={Play}
+      danger
+      gate={gate}
+      onClick={() => onResume(pause)}
+      testId={`resume-${pause.pause_id}`}
+    />
+  );
+}
+
+/** Release entry per pause: MANUAL opens the Tier A double-lock dialog; SHUTDOWN/EMERGENCY are CLI-only (no button). */
 function ReleaseCell({ pause }: { pause: PauseRow }) {
+  const onResume = useContext(ResumeContext);
   if (pause.state !== 'ACTIVE') return <span className="qp-muted">—</span>;
-  if (pause.kind === 'MANUAL') return <WritePlaceholder label="预览解除…" icon={Play} danger />;
-  return <WritePlaceholder label={`${pause.kind} 解除（CLI）…`} icon={SquareTerminal} />;
+  if (pause.kind === 'MANUAL') {
+    return onResume ? <ManualRelease pause={pause} onResume={onResume} /> : <span className="qp-muted">—</span>;
+  }
+  return <span className="qp-muted">仅主机 CLI（命令见表下）</span>;
+}
+
+/**
+ * CLI-only release of a SHUTDOWN/EMERGENCY pause: first `shutdown-verify` attaches the drain double-scan audit,
+ * then `resume --kind <KIND> --verify-audit-id <id>` (the pause_ver changes after verify, so step 2 is only
+ * shown once the verify audit is on the row).
+ */
+export function pauseCliSpec(pause: PauseRow): { readonly title: string; readonly spec: CliCommandSpec } | null {
+  if (pause.state !== 'ACTIVE' || pause.kind === 'MANUAL') return null;
+  const verified = pause.verify_audit_id !== null && pause.verify_audit_id !== undefined;
+  if (!verified) {
+    return {
+      title: `核验 ${pause.kind} 暂停 ${pause.pause_id}（第 1 步，仅主机 CLI）`,
+      spec: { kind: 'shutdown-verify', pause: { pause_id: pause.pause_id, pause_ver: pause.pause_ver } },
+    };
+  }
+  return {
+    title: `解除 ${pause.kind} 暂停 ${pause.pause_id}（仅主机 CLI）`,
+    spec: {
+      kind: 'resume',
+      pause: {
+        pause_id: pause.pause_id,
+        pause_ver: pause.pause_ver,
+        kind: pause.kind,
+        verify_audit_id: pause.verify_audit_id,
+        scope_key: pause.scope_key,
+      },
+    },
+  };
 }
 
 export const PAUSE_COLUMNS: ColumnDef<PauseRow, unknown>[] = [
@@ -60,8 +111,32 @@ export const PAUSE_COLUMNS: ColumnDef<PauseRow, unknown>[] = [
   { id: 'release', header: '解除', enableSorting: false, cell: (c) => <ReleaseCell pause={c.row.original} /> },
 ];
 
-export function PauseTable({ rows, stale, label }: { rows: readonly PauseRow[]; stale: boolean; label: string }) {
+export function PauseTable({
+  rows,
+  stale,
+  label,
+  onResume,
+}: {
+  rows: readonly PauseRow[];
+  stale: boolean;
+  label: string;
+  /** Opens the page-level Tier A resume dialog for a MANUAL pause (kept outside the table so it survives row churn). */
+  onResume?: (pause: PauseRow) => void;
+}) {
+  const cli = rows.flatMap((p) => {
+    const c = pauseCliSpec(p);
+    return c ? [{ id: p.pause_id, ...c }] : [];
+  });
   return (
-    <DataTable data={rows} columns={PAUSE_COLUMNS} getRowId={(p) => p.pause_id} label={label} stale={stale} />
+    <ResumeContext.Provider value={onResume ?? null}>
+      <DataTable data={rows} columns={PAUSE_COLUMNS} getRowId={(p) => p.pause_id} label={label} stale={stale} />
+      {cli.length > 0 ? (
+        <div className="qp-cli-stack" data-testid="pause-cli">
+          {cli.map((c) => (
+            <CliCommandCard key={c.id} title={c.title} spec={c.spec} />
+          ))}
+        </div>
+      ) : null}
+    </ResumeContext.Provider>
   );
 }
