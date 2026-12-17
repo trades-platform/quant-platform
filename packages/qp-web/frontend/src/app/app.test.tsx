@@ -130,11 +130,9 @@ describe('app/router (static table)', () => {
     ['/nope', '未找到页面'],
   ])('%s → %s', (path, title) => {
     render(
-      <RealtimeProvider engine={quietEngine()}>
-        <MemoryRouter initialEntries={[path]}>
-          <AppRoutes />
-        </MemoryRouter>
-      </RealtimeProvider>,
+      <MemoryRouter initialEntries={[path]}>
+        <AppRoutes />
+      </MemoryRouter>,
     );
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(title);
   });
