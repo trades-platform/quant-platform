@@ -9,6 +9,9 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+# Browser E2E suites need the opt-in `e2e` dependency group (Playwright); without it they are not collected.
+collect_ignore_glob = [] if importlib.util.find_spec("playwright") is not None else ["web/e2e"]
+
 
 def _sdk_required() -> bool:
     pyproject = REPO_ROOT / "pyproject.toml"

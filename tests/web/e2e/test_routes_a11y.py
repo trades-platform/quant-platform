@@ -96,3 +96,24 @@ def test_scenario1_overview_1280_axe_scrollable_region(
     wait_qp_ready(page, expected_transport="stream")
     run_axe_strict(page)
     probes.assert_clean(page)
+
+
+def test_resume_dialog_wide_table_stays_keyboard_scrollable(
+    start_harness: Callable[..., HarnessServer],
+    open_probed_page: Callable[..., tuple[Page, Any, Any]],
+) -> None:
+    """Wider fonts can make the resume impact table overflow: the scroll region must stay keyboard-reachable."""
+    srv = start_harness("healthy", freeze_clock=True)
+    page, probes, _ctx = open_probed_page(srv.base_url, viewport=(1440, 900))
+    page.goto(f"{srv.base_url}/", wait_until="domcontentloaded")
+    wait_qp_ready(page, expected_transport="stream")
+    page.locator('[data-testid="btn-open-resume-preview"]').click()
+    page.locator("dialog[open] .qp-table").first.wait_for(state="visible", timeout=5_000)
+    widened = page.evaluate(
+        "() => [...document.querySelectorAll('dialog[open] .qp-table')].map((t) => {"
+        " t.style.minWidth = '3000px'; return t.parentElement.scrollWidth > t.parentElement.clientWidth; })"
+    )
+    assert widened and all(widened)
+    run_axe_strict(page)
+    assert page.evaluate("() => document.activeElement?.textContent?.trim() ?? ''") == "取消"
+    probes.assert_clean(page)
