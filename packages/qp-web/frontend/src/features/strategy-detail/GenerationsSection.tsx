@@ -163,7 +163,7 @@ export function GenerationsSection({ d, actions }: { d: StrategyDetailData; acti
         />
       </SwitchCtx.Provider>
       {d.generations.data?.next_before ? (
-        <p className="m-0 text-xs text-[var(--fg-3)]">仅显示最近 50 个代次；更早代次请用主机 CLI 查询。</p>
+        <p className="m-0 text-xs text-[var(--fg-3)]">仅显示最近 50 个代次（更早请用主机 CLI）。</p>
       ) : null}
 
       {d.gens.length >= 2 ? (

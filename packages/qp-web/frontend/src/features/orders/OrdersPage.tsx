@@ -182,9 +182,7 @@ export function OrdersPage() {
   return (
     <section aria-label="订单与队列" className="qp-page">
       <PageMasthead
-        eyebrow="委托与队列"
         title="订单与队列"
-        sub="活动单按账户分组；历史委托、成交与目标为时点快照。网页不提供撤单入口：撤单经策略停止、目标撤回或带撤单的暂停完成。"
       />
 
       <div className="qp-filter-bar" data-testid="account-filter">

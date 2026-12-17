@@ -202,9 +202,7 @@ export function AccountsPage() {
   return (
     <section aria-label="账户与交易门" className="qp-page">
       <PageMasthead
-        eyebrow="账户与门控"
         title="账户与交易门"
-        sub="交易门、就绪度与屏障按账户汇总；现金列为该账户各子账本行的合计，不代表柜台物理资产。可按账户暂停（窄范围止损），解除与屏障命令见账户详情。"
       />
       <div className="qp-stack">
         <ViewFrame

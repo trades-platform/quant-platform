@@ -166,7 +166,7 @@ export function PackageStep({
         </Button>
       </div>
 
-      {wheels.kind === 'loading' ? <p className="qp-note-line m-0">正在扫描 wheelhouse（仅读元数据，不执行策略代码）…</p> : null}
+      {wheels.kind === 'loading' ? <p className="qp-note-line m-0">正在扫描 wheelhouse…</p> : null}
       {wheels.kind === 'error' ? <ToolError what="列出策略 wheel" code={wheels.code} detail={wheels.detail} /> : null}
       {wheels.kind === 'ready' && wheels.wheels.length === 0 ? <p className="qp-note-line m-0">wheelhouse 中没有策略 wheel。</p> : null}
 
@@ -180,7 +180,6 @@ export function PackageStep({
         <dt className="text-xs text-[var(--fg-2)]">入口点</dt>
         <dd className="m-0 font-mono">{draft.entryPoint || '—'}</dd>
       </dl>
-      <p className="m-0 text-xs text-[var(--fg-3)]">网页不打包 wheel、不执行策略代码；列表来自主机 wheelhouse 的元数据扫描。</p>
     </div>
   );
 }

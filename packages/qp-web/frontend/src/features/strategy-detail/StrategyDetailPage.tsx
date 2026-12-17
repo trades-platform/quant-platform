@@ -85,7 +85,6 @@ function DetailMasthead({ strategyId }: { strategyId: string }) {
         </>
       }
       title={`策略 ${strategyId}`}
-      sub="生命周期、代次差异、触发计划、运行目标与相关审计。"
       actions={
         <Link to={strategyDeployHref(strategyId)} className="qp-btn">
           <UiIcon icon={FilePlus2} size={16} />
