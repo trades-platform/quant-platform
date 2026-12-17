@@ -17,7 +17,7 @@ from qmt_gateway.errors import GatewayError
 from qmt_gateway.sdk.client import GatewayClient
 from qmt_gateway.sdk.types import ClientState, NbEvent
 
-from qp_broker_qmt import QmtBrokerConfig, QmtDataConfig, QmtMonitorConfig
+from qp_broker_qmt import QmtBrokerConfig, QmtDataConfig, QmtMonitorConfig, TlsClientSettings, ZmqClientSettings
 from qp_broker_qmt import mapping as m
 from qp_broker_qmt._sdk_shim import SdkShim, check_client_seams
 from qp_contracts import enums as qp_enums
@@ -144,6 +144,49 @@ def test_configs_validate_and_hide_secret_from_repr(tmp_path: Path) -> None:
     )
     assert tok_qpm not in repr(mcfg)
     assert mcfg.domain.identity == "qpm-main"
+
+
+def test_config_repr_hides_inline_zmq_and_tls_secrets(tmp_path: Path) -> None:
+    tok = "synthetic-test-val-04"
+    zmq_priv = "synthetic-curve-" + "key-99"
+    tls_key = str(tmp_path / "client-private.key")
+    zmq_cfg = ZmqClientSettings(secret_key=zmq_priv)
+    tls_cfg = TlsClientSettings(key_file=tls_key)
+
+    configs = (
+        QmtBrokerConfig(
+            url="zmq+tcp://127.0.0.1:9001",
+            identity="qpx-main",
+            secret=tok,
+            gateway_id="gw-prod-1",
+            zmq=zmq_cfg,
+            tls=tls_cfg,
+        ),
+        QmtDataConfig(
+            url="zmq+tcp://127.0.0.1:9001",
+            identity="qpd-main",
+            secret=tok,
+            gateway_id="gw-prod-1",
+            accounts=("acc_stock_1",),
+            zmq=zmq_cfg,
+            tls=tls_cfg,
+        ),
+        QmtMonitorConfig(
+            url="zmq+tcp://127.0.0.1:9001",
+            identity="qpm-main",
+            secret=tok,
+            gateway_id="gw-prod-1",
+            zmq=zmq_cfg,
+            tls=tls_cfg,
+        ),
+    )
+    for cfg in configs:
+        rendered = repr(cfg)
+        assert tok not in rendered
+        assert zmq_priv not in rendered
+        assert tls_key not in rendered
+        assert "zmq=" not in rendered
+        assert "tls=" not in rendered
 
 
 def test_config_rejects_float_rate_limits_and_monitor_collisions(tmp_path: Path) -> None:
