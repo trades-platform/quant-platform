@@ -3,6 +3,10 @@
 Every sealed batch gets a dense `feed_seq`; `delivered_upto` only advances over a contiguous, fully sent
 prefix, so a later batch delivered early never makes an earlier, still-unsent batch look delivered.
 Windows are sealed by deadline at `end_us + allowed_lateness_us`, so `released_us > end_us` always holds.
+
+All seven bar periods are served. Boundaries are scheduled only for periods that some subscription asks for or the
+dataset has bars in. Completeness follows the data service's own observation of each symbol (rules A and B), not
+the host's subscription time. Pushed bars are always unadjusted; FRONT_RATIO is a pull-only read on the anchor day.
 """
 
 from __future__ import annotations
@@ -20,15 +24,18 @@ from qp_contracts.model.trigger import (
     MissingReason,
     PeriodSlice,
     TriggerPeriod,
+    TriggerPlanLimits,
     WindowClose,
     WindowSubscribeAck,
 )
 from qp_contracts.rules import (
+    BAR_PERIODS,
     CN_A_SESSION_TEMPLATE_VER,
     TRIGGER_PERIOD_MINUTES,
     at_us,
     bar_windows,
     cn_a_sessions,
+    is_bar_period,
     trading_day_of_us,
 )
 
@@ -37,9 +44,7 @@ StatusCallback = Callable[[FeedStatus], Awaitable[None]]
 
 RANK_STATUS = (0, 0, "")
 RANK_CLOSE = (1, 0, "")
-# Periods the simulated window feed seals today; the other bar periods are refused until the backtest
-# feed schedules them (subscriptions must never silently go without boundaries).
-SIM_WINDOW_PERIODS: frozenset[TriggerPeriod] = frozenset({"5m", "60m"})
+MAX_WINDOW_CELLS = TriggerPlanLimits().max_window_cells
 
 
 @dataclass
@@ -113,8 +118,12 @@ class SimWindowFeed:
     ) -> SimWindowSubscription:
         if not symbols or len(set(symbols)) != len(symbols):
             raise SimDataError("E_BAD_REQUEST", "symbols must be non-empty and unique")
-        if not periods or len(set(periods)) != len(periods) or any(p not in SIM_WINDOW_PERIODS for p in periods):
+        if not periods or len(set(periods)) != len(periods) or not all(is_bar_period(p) for p in periods):
             raise SimDataError("E_UNSUPPORTED", f"unsupported trigger periods {tuple(periods)!r}")
+        if len(symbols) * len(periods) > MAX_WINDOW_CELLS:
+            raise SimDataError(
+                "E_CAPACITY", f"{len(symbols)} symbols x {len(periods)} periods exceed {MAX_WINDOW_CELLS} window cells"
+            )
         self._n_sub += 1
         now = self.clock.now_us()
         ack = WindowSubscribeAck(
@@ -148,12 +157,18 @@ class SimWindowFeed:
 
     # ------------------------------------------------------------------ scheduling
 
+    def scheduled_periods(self) -> tuple[TriggerPeriod, ...]:
+        """Periods that get boundaries: asked for by an open subscription or present in the dataset."""
+        wanted = {p for sub in self._subs if not sub.closed for p in sub.ack.periods}
+        wanted.update(p for p in self.source.dataset.periods() if is_bar_period(p))
+        return tuple(p for p in BAR_PERIODS if p in wanted)
+
     def schedule_day(self, day: str) -> None:
         """Schedule deadline seals for every boundary of `day` not yet scheduled and still in the future."""
         if not self.source.dataset.calendar.is_trading_day(day):
             return
         now = self.clock.now_us()
-        boundaries = sorted({end for p in SIM_WINDOW_PERIODS for _, end in bar_windows(day, p)})
+        boundaries = sorted({end for p in self.scheduled_periods() for _, end in bar_windows(day, p)})
         for end in boundaries:
             release = end + self.allowed_lateness_us
             if end in self._scheduled or end <= now:
@@ -205,7 +220,9 @@ class SimWindowFeed:
                 break
             self._next_unpublished += 1
             if (bar.symbol, bar.period, bar.bar_start_us) not in self._published_keys:
-                rest.append(self.source.effective_bar(bar))
+                live = self.source.live_bar(bar)
+                if live is not None:  # a partial-start window is a gap, never a bar
+                    rest.append(live)
         if rest:
             # Not addressed to any subscription on this connection: counts as delivered once published.
             self._seq += 1
@@ -231,21 +248,21 @@ class SimWindowFeed:
         start_us = next(s for s, e in bar_windows(day, period) if e == end_us)
         bars: list[Bar] = []
         missing: list[Missing] = []
-        ds = self.source.dataset
-        interrupted = any(start_us < ep.since_us < end_us for ep in self.source.epochs[1:])
+        src = self.source
+        ds = src.dataset
         for sym in sub.ack.symbols:
             reason: MissingReason | None = None
             raw = ds.bar_at(sym, period, start_us, end_us)
-            if start_us < sub.ack.effective_from_us:
+            if src.partial_start(sym, period, start_us, end_us):
                 reason = "PARTIAL_START"
-            elif self.source.is_suspended(sym):
+            elif src.is_suspended(sym):
                 reason = "SUSPENDED"
             elif raw is not None:
                 bars.append(self.source.effective_bar(raw))
                 continue
             elif (sym, period, end_us) in ds.no_trade:
                 reason = "NO_TRADE"
-            elif ds.in_gap(sym, start_us, end_us) or interrupted:
+            elif ds.in_gap(sym, start_us, end_us) or src.window_interrupted(sym, period, start_us, end_us):
                 reason = "GAP"
             else:
                 reason = "NO_DATA"
@@ -323,10 +340,12 @@ class SimDataFeed:
         self._feed = feed
         self.visible_seq = visible_seq
         self.feed_instance = feed.feed_instance
+        # The read anchor day D this snapshot belongs to; FRONT_RATIO reads after the day rolls are expired.
+        self.anchor_day = feed.source.anchor_day_or_none()
 
     def _rows(self, symbol: str, period: str) -> list[Bar]:
         rows: dict[int, Bar] = {
-            b.bar_start_us: b for b in self._feed.source.visible_bars(symbol, period, as_of_us=self._feed.start_us)
+            b.bar_start_us: b for b in self._feed.source.observed_bars(symbol, period, as_of_us=self._feed.start_us)
         }
         for seq, bar in self._feed.published:
             if seq <= self.visible_seq and bar.symbol == symbol and bar.period == period:
@@ -344,25 +363,32 @@ class SimDataFeed:
     ) -> BarBatch:
         if count < 1:
             raise ValueError("count must be >= 1")
-        _require_unadjusted(adjust_mode)
-        rows = self._rows(symbol, period)[-count:]
+        rows, anchor = self._mode_rows(symbol, period, adjust_mode)
+        rows = rows[-count:]
         if require_single_source and len({b.source for b in rows}) > 1:
             raise SimDataError("E_MIXED_SOURCE", f"{symbol} {period} spans sources {sorted({b.source for b in rows})}")
-        return bar_batch(symbol, period, rows)
+        return bar_batch(symbol, period, rows, adjust_mode=adjust_mode, anchor_day=anchor)
 
     async def history(self, req: HistoryRequest) -> BarBatch | TickBatch:
-        _require_unadjusted(req.adjust_mode)
         if len(req.symbols) != 1:
             raise SimDataError("E_BAD_REQUEST", "history() serves exactly one symbol per request")
         sym = req.symbols[0]
-        rows = [b for b in self._rows(sym, req.period) if req.start_us <= b.bar_start_us < req.end_us]
-        return bar_batch(sym, req.period, rows)
+        rows, anchor = self._mode_rows(sym, req.period, req.adjust_mode)
+        rows = [b for b in rows if req.start_us <= b.bar_start_us < req.end_us]
+        return bar_batch(sym, req.period, rows, adjust_mode=req.adjust_mode, anchor_day=anchor)
 
-
-def _require_unadjusted(mode: AdjustMode) -> None:
-    # Adjusted replay needs per-anchor-day series (no look-ahead); until then only unadjusted prices are served.
-    if mode != "NONE":
-        raise SimDataError("E_ADJUST_UNSUPPORTED", f"simulated feed serves adjust_mode NONE only, not {mode}")
+    def _mode_rows(self, symbol: str, period: str, mode: AdjustMode) -> tuple[list[Bar], str | None]:
+        """NONE: the snapshot's rows. FRONT_RATIO: served only on the snapshot's own anchor day D (fail closed)."""
+        src = self._feed.source
+        src.check_adjust(period, mode)
+        rows = self._rows(symbol, period)
+        if mode == "NONE":
+            return rows, None
+        if self.anchor_day is None:
+            raise SimDataError("E_CALENDAR", "the trading calendar does not cover the snapshot day")
+        if src.anchor_day_or_none() != self.anchor_day:
+            raise SimDataError("E_SNAPSHOT_EXPIRED", f"snapshot anchored at {self.anchor_day} is from an earlier day")
+        return src.front_ratio_rows(symbol, period, self.anchor_day, rows), self.anchor_day
 
 
 class SimSessionCalendar:
