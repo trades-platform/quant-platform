@@ -38,7 +38,6 @@ from qp_contracts.model.market import (
     Quote,
     TickBatch,
 )
-from qp_contracts.money import to_e4
 from qp_contracts.rules import (
     TICKFLOW_SDK_ADJUST_TYPE,
     TRIGGER_PERIOD_MINUTES,
@@ -61,24 +60,35 @@ def _default_now_us() -> int:
     return time.time_ns() // 1000
 
 
-def _parse_e4(val: Any, field_name: str) -> int:
-    if isinstance(val, bool):
-        raise DataSourceError("E_BAD_DATA", f"{field_name} must not be bool")
-    if isinstance(val, int):
-        return val
-    if isinstance(val, (str, Decimal)):
-        try:
-            return to_e4(val)
-        except Exception as exc:
-            raise DataSourceError("E_BAD_DATA", f"invalid decimal for {field_name}: {exc}") from exc
-    raise DataSourceError("E_BAD_DATA", f"unsupported type for {field_name}: {type(val).__name__}")
+def _e4_verbatim(val: Any, field_name: str) -> int:
+    """A field already in integer e4 units (`*_e4` keys): taken as-is, never rescaled."""
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise DataSourceError("E_BAD_DATA", f"{field_name} must be an integer e4 value, got {val!r}")
+    return val
 
 
-def _opt_e4(raw: Mapping[str, Any], key_e4: str, key_dec: str | None = None) -> int | None:
+def _yuan_to_e4(val: Any, field_name: str, *, round_half_up: bool) -> int:
+    """A decimal yuan field of the REST API (`last_price`, `prev_close`, `amount`, ...), whether the JSON carried an
+    integer (`10`) or a decimal (`10.15`, handed over as its source text): always scaled by 10_000.
+    Prices must be exact at 4 places; amounts are rounded half-up."""
+    dec = _decimal(val, field_name)
+    scaled = dec * _E4
+    if round_half_up:
+        scaled = scaled.to_integral_value(rounding=ROUND_HALF_UP)
+    elif scaled != scaled.to_integral_value():
+        raise DataSourceError("E_BAD_DATA", f"{field_name}: {val!r} has more than 4 decimal places")
+    if scaled < 0 or scaled > _INT64_MAX:
+        raise DataSourceError("E_BAD_DATA", f"{field_name}: {val!r} out of range")
+    return int(scaled)
+
+
+def _opt_e4(
+    raw: Mapping[str, Any], key_e4: str, key_dec: str | None = None, *, round_half_up: bool = False
+) -> int | None:
     if key_e4 in raw and raw[key_e4] is not None:
-        return _parse_e4(raw[key_e4], key_e4)
+        return _e4_verbatim(raw[key_e4], key_e4)
     if key_dec is not None and key_dec in raw and raw[key_dec] is not None:
-        return _parse_e4(raw[key_dec], key_dec)
+        return _yuan_to_e4(raw[key_dec], key_dec, round_half_up=round_half_up)
     return None
 
 
@@ -98,14 +108,12 @@ def _req_int(raw: Mapping[str, Any], key: str) -> int:
     return val
 
 
-def _int_tuple(raw: Mapping[str, Any], key: str, *, parse_e4: bool = False) -> tuple[int, ...]:
+def _int_tuple(raw: Mapping[str, Any], key: str) -> tuple[int, ...]:
     vals = raw.get(key)
     if vals is None:
         return ()
     if not isinstance(vals, (list, tuple)):
         raise DataSourceError("E_BAD_DATA", f"field '{key}' must be sequence")
-    if parse_e4:
-        return tuple(_parse_e4(x, f"{key}[]") for x in vals)
     out: list[int] = []
     for x in vals:
         if isinstance(x, bool) or not isinstance(x, int):
@@ -363,10 +371,10 @@ class TickFlowSource(ExternalSignalSourceMixin):
         if len(req.symbols) != 1:
             raise DataSourceError("E_BAD_REQUEST", "history() serves one symbol per request")
         symbol = req.symbols[0]
-        if req.period == "tick":
-            raise DataSourceError("E_UNSUPPORTED", "TickFlow has no tick history endpoint")
         if check_adjust_mode(self.caps(), req.period, req.adjust_mode) is not None:
             raise DataSourceError("E_ADJUST_UNSUPPORTED", f"{req.period} history as {req.adjust_mode} is not served")
+        if req.period == "tick":
+            raise DataSourceError("E_UNSUPPORTED", "TickFlow has no tick history endpoint")
         if req.period not in self._config.native_bar_periods:
             raise DataSourceError("E_UNSUPPORTED", f"TickFlow has no native {req.period} klines")
         if req.end_us <= req.start_us:
@@ -376,7 +384,10 @@ class TickFlowSource(ExternalSignalSourceMixin):
             {
                 "symbol": symbol,
                 "period": req.period,
-                "start_time": str(req.start_us // 1000),
+                # Daily klines are stamped 00:00 (UTC+8) of their trading day: ask from that day's midnight.
+                "start_time": str(
+                    (at_us(trading_day_of_us(req.start_us), "00:00:00") if req.period == "1d" else req.start_us) // 1000
+                ),
                 "end_time": str((req.end_us - 1) // 1000),
                 "count": str(self._config.kline_count),
                 "adjust": TICKFLOW_SDK_ADJUST_TYPE[req.adjust_mode],
@@ -469,10 +480,10 @@ class TickFlowSource(ExternalSignalSourceMixin):
             low_e4=_opt_e4(raw, "low_e4", "low"),
             prev_close_e4=_opt_e4(raw, "prev_close_e4", "prev_close"),
             volume=_opt_int(raw, "volume"),
-            amount_e4=_opt_e4(raw, "amount_e4", "amount"),
-            bid_px_e4=_int_tuple(raw, "bid_px_e4", parse_e4=True),
+            amount_e4=_opt_e4(raw, "amount_e4", "amount", round_half_up=True),
+            bid_px_e4=_int_tuple(raw, "bid_px_e4"),
             bid_vol=_int_tuple(raw, "bid_vol"),
-            ask_px_e4=_int_tuple(raw, "ask_px_e4", parse_e4=True),
+            ask_px_e4=_int_tuple(raw, "ask_px_e4"),
             ask_vol=_int_tuple(raw, "ask_vol"),
             source=self._source_id,
             src_gen=effective_gen,
