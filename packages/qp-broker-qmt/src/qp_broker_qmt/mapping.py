@@ -291,29 +291,14 @@ def to_place_order_params(req: OrderRequest) -> w.PlaceOrderParams:
     )
 
 
-def _parse_positive_order_uid(value: str | None) -> int | None:
-    if not value or not value.isascii() or not value.isdigit():
-        return None
-    uid = int(value)
-    return uid if 1 <= uid <= INT64_MAX else None
-
-
 def to_cancel_order_params(req: CancelRequest) -> w.CancelOrderParams:
-    order_uid = _parse_positive_order_uid(req.gateway_order_uid)
-    if order_uid is not None:
-        client_order_id: str | None = None
-    elif req.cid:
-        # qp_exec may populate gateway_order_uid with broker_order_id (e.g. "BRK-102") or cid;
-        # fall back to native client_order_id cancel when gateway_order_uid is not a numeric uid.
-        client_order_id = req.cid
-    else:
-        raise ValueError(
-            f"cancel request requires a positive numeric gateway_order_uid or cid, got {req.gateway_order_uid!r}"
-        )
+    # qp_exec stores broker_order_id (exchange sysid, often a numeric string such as "1082457" or
+    # zero-padded "0012345") or cid in CancelRequest.gateway_order_uid, which is a different namespace
+    # from qmt-gateway's internal order_uid counter. Always cancel natively by client_order_id.
     return w.CancelOrderParams(
         account_id=req.account_id,
-        order_uid=order_uid,
-        client_order_id=client_order_id,
+        order_uid=None,
+        client_order_id=req.cid,
         client_cancel_id=req.cancel_key,
     )
 
