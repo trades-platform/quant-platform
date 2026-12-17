@@ -1,17 +1,7 @@
 // Write submission pipeline and automatic 1s / 3s / 10s UNKNOWN receipt recovery (§4.7).
 
 import { postJson, type FetchLike } from '@/lib/api';
-import { confirmCheck, type ConfirmCheckInput, type ConfirmCheckInstance } from '@/lib/domain/preview';
-import type { UsStr } from '@/lib/num';
-import type {
-  ApiEnvelope,
-  AuditReceiptResponse,
-  MetaDoc,
-  PreviewPause,
-  ResumePreviewData,
-  ViewMeta,
-  WriteContext,
-} from '@/types/wire';
+import type { ApiEnvelope, AuditReceiptResponse, MetaDoc, WriteContext } from '@/types/wire';
 import { classify, receiptOutcome, type ReceiptInterpretation, type WriteOutcome } from './classify';
 import {
   RECEIPT_POLL_DELAYS_MS,
@@ -120,7 +110,6 @@ export async function checkAuditReceipt(
   ledger.update(receipt.request_key, {
     state: interp.state,
     note: interp.note,
-    ...(interp.outcome !== undefined ? { audit_outcome: interp.outcome } : {}),
   });
   return interp;
 }
@@ -180,53 +169,4 @@ export function scheduleReceiptRecovery(
       }
     },
   };
-}
-
-export interface ResumeSecondLockInput {
-  /** The four pause fields the operator reviewed (pause_id, kind, scope_key, pause_ver). */
-  readonly pause: PreviewPause;
-  /** Canonical `resume_preview?pause_id&pause_ver` view key. */
-  readonly previewKey: string;
-  /** evidence_digest pinned when the operator reviewed the preview. */
-  readonly pinnedDigest: string;
-  /** The subscribed snapshot shown at the moment of the click. */
-  readonly shown: { readonly meta: ViewMeta | null; readonly data: ResumePreviewData | null | undefined };
-  /** engine.refetch (fence+1 on the preview key). */
-  readonly refetch: (keys: readonly string[]) => void;
-  /** Instance triple read after the fresh preview returns. */
-  readonly instanceNow: () => ConfirmCheckInstance | null;
-  readonly ctxNow: () => Pick<WriteContext, 'boot_seq'> | null;
-  readonly webNowUs: () => UsStr | null;
-  readonly fetchImpl?: FetchLike | undefined;
-}
-
-/**
- * Second lock of the resume-manual double lock (§4.7): fence+1 on the preview key, then a cache-bypassing
- * `POST /api/actions/resume-preview {pause_id, pause_ver, expect_digest}`. Returns null only when
- * digest_ok && match && !meta.stale && view.complete && the four pause fields match && the instance triple is
- * unchanged && webNow < the earliest may_trade deadline; otherwise the blocking reason (nothing is sent).
- */
-export async function resumeSecondLock(input: ResumeSecondLockInput): Promise<string | null> {
-  const { pause, previewKey, pinnedDigest, shown } = input;
-  if (!shown.meta || !shown.data || shown.data.evidence_digest !== pinnedDigest) {
-    return '预览已变化：请重新审阅';
-  }
-  input.refetch([previewKey]);
-  const reply = await postJson(
-    '/api/actions/resume-preview',
-    { pause_id: pause.pause_id, pause_ver: pause.pause_ver, expect_digest: pinnedDigest },
-    undefined,
-    input.fetchImpl ?? fetch,
-  );
-  const body = reply.env as ConfirmCheckInput['body'];
-  if (reply.http === 200 && body && body.match !== true) return '预览已变化：请重新审阅';
-  return confirmCheck({
-    status: reply.http,
-    body,
-    shown,
-    pause,
-    webNowUs: input.webNowUs(),
-    instance: input.instanceNow(),
-    ctx: input.ctxNow(),
-  });
 }
