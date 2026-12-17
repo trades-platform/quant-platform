@@ -1,0 +1,114 @@
+/*
+ * The single source of truth for every colour in the qp-web console.
+ * Other stylesheets and components may only reference these variables (var(--...)).
+ * tests/unit/web/test_web_tokens.py checks the values, the real component pairings (WCAG) and the
+ * distance from the Gateway terminal canvas (#0D1117). data-theme is only ever written on <html>.
+ */
+
+:root {
+  --radius-ctl: 3px;
+  --radius-card: 5px;
+  --rail: 3px;
+  --strip-width: 4px;
+  --font-sans: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif;
+  --font-serif: "Songti SC", "STZhongsong", "华文中宋", "Noto Serif CJK SC", SimSun, serif;
+  --font-mono: "Cascadia Mono", Consolas, "SFMono-Regular", ui-monospace, "Noto Sans Mono CJK SC", monospace;
+  --row-h: 32px;
+  --ctl-h: 32px;
+  --topbar-h: 48px;
+  --motion-color: 120ms;
+  --motion-overlay: 160ms;
+}
+
+:root[data-density="compact"] {
+  --row-h: 28px;
+  --ctl-h: 28px;
+}
+
+:root[data-theme="warm-paper"] {
+  color-scheme: light;
+  --bg: #FAF9F5;
+  --surface: #FFFEF9;
+  --surface-2: #F3EEE4;
+  --sunken: #ECE6DA;
+  --line: #D7CFC4;
+  --ctl-border: #8C8175;
+  --fg: #202023;
+  --fg-2: #574F48;
+  --fg-3: #6B6259;
+  --fg-disabled: #857B70;
+  --brand: #A53B1D;
+  --brand-hover: #8E3118;
+  --on-brand: #FFF8EC;
+  --strip: #A53B1D;
+  --seal: #A53B1D;
+  --seal-fg: #FFF8EC;
+  --focus: #A53B1D;
+  --primary: #202023;
+  --primary-hover: #3A3836;
+  --on-primary: #FAF9F5;
+  --up: #C21F26;
+  --down: #04704F;
+  --ok: #17683B;
+  --ok-bg: #E6F2E9;
+  --warn: #8A4B0B;
+  --warn-bg: #FBF0D2;
+  --danger: #8F1D23;
+  --danger-bg: #FBE7E5;
+  --on-danger: #FFF8EC;
+  --unknown: #6D3BA5;
+  --unknown-bg: #EEE7FA;
+  --stale-fg: #5F5A54;
+  --stale-bg: #ECE7DF;
+  --stale-border: #7A7268;
+  --hold-fg: #8F1D23;
+  --hold-border: #B4232B;
+  --hold-a: #FFF8F5;
+  --hold-b: #F3D6D2;
+  --scrim: rgb(32 32 35 / 0.55);
+  --shadow: rgb(61 43 26 / 0.12);
+}
+
+:root[data-theme="warm-charcoal"] {
+  color-scheme: dark;
+  --bg: #25211C;
+  --surface: #2D2924;
+  --surface-2: #36312B;
+  --sunken: #1F1C18;
+  --line: #4A433B;
+  --ctl-border: #8A7F72;
+  --fg: #F3ECE2;
+  --fg-2: #CBBFB0;
+  --fg-3: #AFA292;
+  --fg-disabled: #8C8276;
+  --brand: #F0A283;
+  --brand-hover: #F7BEA5;
+  --on-brand: #25211C;
+  --strip: #D9673F;
+  --seal: #E0714A;
+  --seal-fg: #1B1814;
+  --focus: #F2C879;
+  --primary: #F3ECE2;
+  --primary-hover: #DDD3C5;
+  --on-primary: #25211C;
+  --up: #FF8A82;
+  --down: #4FD69C;
+  --ok: #8FE0AE;
+  --ok-bg: #183A28;
+  --warn: #F2C879;
+  --warn-bg: #3D2F17;
+  --danger: #FFA8A2;
+  --danger-bg: #45211F;
+  --on-danger: #25211C;
+  --unknown: #D1B6FF;
+  --unknown-bg: #31263F;
+  --stale-fg: #C2B7A9;
+  --stale-bg: #36312B;
+  --stale-border: #8A7F72;
+  --hold-fg: #FFB4AE;
+  --hold-border: #FF8A82;
+  --hold-a: #45211F;
+  --hold-b: #36201D;
+  --scrim: rgb(9 8 7 / 0.7);
+  --shadow: rgb(0 0 0 / 0.35);
+}

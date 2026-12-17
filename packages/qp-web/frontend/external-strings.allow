@@ -1,0 +1,5 @@
+# Inert external URL hosts that may appear as strings inside the built bundle (never loaded; CSP blocks loads).
+# Manual audit aid only; the E2E external-request probe is the enforcing check.
+react.dev
+reactrouter.com
+www.w3.org

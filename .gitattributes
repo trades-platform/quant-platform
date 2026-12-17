@@ -7,3 +7,7 @@
 *.msgpack binary
 schemas/** text eol=lf
 golden/**/*.json text eol=lf
+# qp-web frontend: LF sources; built static output is generated and must stay byte-identical across OSes
+packages/qp-web/frontend/** text eol=lf
+packages/qp-web/frontend/package-lock.json text eol=lf linguist-generated=true
+packages/qp-web/src/qp_web/static/** -text linguist-generated=true

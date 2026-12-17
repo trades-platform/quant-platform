@@ -18,6 +18,8 @@ dev = [
   "pytest>=9.2",
   "hypothesis>=6.170",
 ]
+# Browser end-to-end tests for qp-web (opt-in: uv sync --group e2e; browsers via `playwright install chromium`).
+e2e = ["playwright==1.66.0"]
 
 # ---------------------------------------------------------------- gates config
 [tool.qp-gates.sdk]

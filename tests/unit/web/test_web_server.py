@@ -13,6 +13,10 @@ import pytest
 PORT = 18780  # must match conftest.PORT
 HOST = f"127.0.0.1:{PORT}"
 STATIC = Path(__file__).resolve().parents[3] / "packages" / "qp-web" / "src" / "qp_web" / "static"
+INDEX_HTML = (STATIC / "index.html").read_text(encoding="utf-8")
+INDEX_REFS = re.findall(r'(?:href|src)="(/static/[^"]+)"', INDEX_HTML)
+ENTRY_JS = next(r for r in INDEX_REFS if r.endswith(".js") and "/assets/" in r)
+ENTRY_CSS = next(r for r in INDEX_REFS if r.endswith(".css"))
 Caller = Any
 Reply = Any
 
@@ -50,7 +54,7 @@ def assert_secured(reply: Reply) -> None:
     ("method", "path", "kwargs", "status"),
     [
         ("GET", "/", {}, 200),
-        ("GET", "/static/js/main.js", {}, 200),
+        ("GET", ENTRY_JS, {}, 200),
         ("GET", "/static/nope.js", {}, 404),
         ("GET", "/api/nope", {}, 404),
         ("GET", "/api/meta", {}, 200),
@@ -69,10 +73,10 @@ def test_every_response_carries_security_headers(
 
 
 def test_not_modified_carries_security_headers(call: Caller) -> None:
-    first = call("GET", "/static/styles/tokens.css")
+    first = call("GET", "/static/theme-init.js")
     etag = first.header("etag")
     assert etag is not None
-    again = call("GET", "/static/styles/tokens.css", headers=[("if-none-match", etag)])
+    again = call("GET", "/static/theme-init.js", headers=[("if-none-match", etag)])
     assert again.status == 304
     assert again.body == b""
     assert_secured(again)
@@ -199,7 +203,7 @@ def test_spa_fallback_serves_index(call: Caller, path: str) -> None:
     assert reply.status == 200
     assert reply.header("content-type") == "text/html; charset=utf-8"
     assert reply.header("cache-control") == "no-cache"
-    assert b'<script type="module" src="/static/js/main.js"></script>' in reply.body
+    assert reply.body == INDEX_HTML.encode("utf-8")
 
 
 @pytest.mark.parametrize("path", ["/api", "/api/", "/api/views/runtime_info", "/api/events/x", "/api/views/x/y"])
@@ -218,11 +222,11 @@ def test_api_paths_never_fall_back(call: Caller, path: str) -> None:
         "/static/missing.js",
         "/static/../server.py",
         "/static/%2e%2e/server.py",
-        "/static/vendor/../../meta.py",
-        "/static/js/../../assets.py",
+        "/static/assets/../../meta.py",
+        "/static/assets/../../assets.py",
         "/static/index.html/",
         "/static/.hidden.js",
-        "/static/vendor/LICENSES",
+        "/static/assets",
     ],
 )
 def test_static_misses_are_404_not_fallback(call: Caller, path: str) -> None:
@@ -235,12 +239,12 @@ def test_static_misses_are_404_not_fallback(call: Caller, path: str) -> None:
     ("path", "ctype"),
     [
         ("/static/index.html", "text/html; charset=utf-8"),
-        ("/static/js/main.js", "text/javascript; charset=utf-8"),
-        ("/static/vendor/preact-htm.standalone.module.js", "text/javascript; charset=utf-8"),
-        ("/static/vendor/pico.min.css", "text/css; charset=utf-8"),
-        ("/static/icons/pico-chevron.svg", "image/svg+xml"),
-        ("/static/vendor/MANIFEST.json", "application/json"),
-        ("/static/vendor/LICENSES/htm-LICENSE.txt", "text/plain; charset=utf-8"),
+        ("/static/theme-init.js", "text/javascript; charset=utf-8"),
+        ("/static/favicon.svg", "image/svg+xml"),
+        (ENTRY_JS, "text/javascript; charset=utf-8"),
+        (ENTRY_CSS, "text/css; charset=utf-8"),
+        ("/static/build-manifest.json", "application/json"),
+        ("/static/THIRD-PARTY-LICENSES.md", "text/markdown; charset=utf-8"),
     ],
 )
 def test_fixed_mime_table(call: Caller, path: str, ctype: str) -> None:
@@ -251,11 +255,27 @@ def test_fixed_mime_table(call: Caller, path: str, ctype: str) -> None:
 
 
 def test_static_etag_is_content_sha256(call: Caller) -> None:
-    reply = call("GET", "/static/js/lib/decimal.js")
-    digest = hashlib.sha256((STATIC / "js/lib/decimal.js").read_bytes()).hexdigest()
-    assert reply.header("etag") == f'"{digest}"'
-    assert reply.body == (STATIC / "js/lib/decimal.js").read_bytes()
-    assert call("GET", "/static/js/lib/decimal.js", headers=[("if-none-match", '"other"')]).status == 200
+    reply = call("GET", ENTRY_JS)
+    body = (STATIC / ENTRY_JS.removeprefix("/static/")).read_bytes()
+    assert reply.header("etag") == f'"{hashlib.sha256(body).hexdigest()}"'
+    assert reply.body == body
+    assert call("GET", ENTRY_JS, headers=[("if-none-match", '"other"')]).status == 200
+
+
+@pytest.mark.parametrize("ref", INDEX_REFS)
+def test_every_index_reference_is_served_as_an_asset_not_the_spa_fallback(call: Caller, ref: str) -> None:
+    reply = call("GET", ref)
+    assert reply.status == 200
+    assert reply.header("content-type") != "text/html; charset=utf-8"
+    assert reply.body == (STATIC / ref.removeprefix("/static/")).read_bytes()
+
+
+@pytest.mark.parametrize("path", ["/theme-init.js", "/favicon.svg"])
+def test_root_level_asset_paths_are_spa_routes(call: Caller, path: str) -> None:
+    # Public assets live only under /static/; the same names at the root are SPA routes (and never referenced).
+    assert path not in INDEX_REFS and f'"{path}"' not in INDEX_HTML
+    reply = call("GET", path)
+    assert reply.header("content-type") == "text/html; charset=utf-8"
 
 
 def test_head_request(call: Caller) -> None:

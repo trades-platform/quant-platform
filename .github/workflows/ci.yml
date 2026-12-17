@@ -74,12 +74,122 @@ jobs:
       - name: pytest (unit, property, contract)
         run: uv run pytest
 
+  # The browser console is built by Vite into packages/qp-web/src/qp_web/static and committed; these jobs prove
+  # the committed output is exactly what the locked sources build to (Linux and Windows).
+  web-build:
+    name: Web Build (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: packages/qp-web/frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: packages/qp-web/frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: packages/qp-web/frontend/package-lock.json
+      - name: npm ci
+        run: npm ci --ignore-scripts
+      - name: typecheck
+        run: npm run typecheck
+      - name: lint
+        run: npm run lint
+      - name: unit tests (vitest)
+        run: npm test
+      - name: build + check-dist
+        run: npm run build
+      - name: committed static output matches the build
+        working-directory: .
+        run: |
+          git diff --exit-code -- packages/qp-web/src/qp_web/static
+          untracked="$(git status --porcelain --untracked-files=all -- packages/qp-web/src/qp_web/static)"
+          [ -z "$untracked" ] || { echo "$untracked"; echo "untracked build output: rebuild and commit"; exit 1; }
+      - uses: ./.github/actions/qp-setup
+        with:
+          python-version: "3.12"
+          sync-args: "--all-packages"
+      - name: secrets scan over the fresh build
+        working-directory: .
+        run: uv run python tools/ci_gates.py --check secrets
+
+  web-build-windows:
+    name: Web Build (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: packages/qp-web/frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: packages/qp-web/frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: packages/qp-web/frontend/package-lock.json
+      - name: npm ci
+        run: npm ci --ignore-scripts
+      - name: unit tests (vitest)
+        run: npm test
+      - name: build + check-dist
+        run: npm run build
+      - name: Windows build is byte-identical to the committed output
+        working-directory: .
+        run: |
+          git diff --exit-code -- packages/qp-web/src/qp_web/static
+          untracked="$(git status --porcelain --untracked-files=all -- packages/qp-web/src/qp_web/static)"
+          [ -z "$untracked" ] || { echo "$untracked"; echo "untracked build output"; exit 1; }
+
+  web-e2e:
+    name: Web E2E (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: detect browser suites
+        id: suites
+        run: |
+          if compgen -G "tests/web/e2e/test_*.py" > /dev/null; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::no browser E2E suites yet (tests/web/e2e/test_*.py)"
+          fi
+      - if: steps.suites.outputs.present == 'true'
+        uses: ./.github/actions/qp-setup
+        with:
+          python-version: "3.12"
+          sync-args: "--all-packages --extra server --group e2e"
+      - if: steps.suites.outputs.present == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: packages/qp-web/frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: packages/qp-web/frontend/package-lock.json
+      - name: npm ci (axe-core for accessibility checks)
+        if: steps.suites.outputs.present == 'true'
+        working-directory: packages/qp-web/frontend
+        run: npm ci --ignore-scripts
+      - name: install Chromium
+        if: steps.suites.outputs.present == 'true'
+        run: uv run playwright install --with-deps chromium
+      - name: browser E2E
+        if: steps.suites.outputs.present == 'true'
+        run: uv run pytest tests/web/e2e -p no:cacheprovider
+
   # Single required status check for branch protection. Future integration and
   # simulation jobs are added to `needs` only; protection rules never change.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [static-checks, tests]
+    needs: [static-checks, tests, web-build, web-build-windows, web-e2e]
     runs-on: ubuntu-latest
     steps:
       - name: all required jobs succeeded

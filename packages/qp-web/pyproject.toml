@@ -20,3 +20,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/qp_web"]
+# static/ is the committed Vite build of ../frontend; the frontend sources never ship.
+exclude = ["src/qp_web/static/**/*.map"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["frontend/node_modules", "frontend/.vite", "frontend/coverage", "frontend/test-results"]
