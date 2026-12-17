@@ -14,7 +14,7 @@ import pytest
 
 pytest.importorskip("starlette")
 
-from webkit import (  # noqa: E402
+from tests.unit.web.webkit import (  # noqa: E402
     DB_ID,
     PORT,
     FakeExec,
@@ -672,8 +672,8 @@ def test_offline_stopped_clean_and_platform_start(tmp_path: Path) -> None:
             launch = (await asgi(app, "GET", "/api/meta")).json()["launch"]
             assert launch["in_flight"] is True and launch["launch_key_tail"] == "web.l2"[-6:]
             assert launch["newer_than_status"] is True
-            rt.launcher.proc.kill()  # type: ignore[union-attr]
-            rt.launcher.proc.wait()  # type: ignore[union-attr]
+            rt.launcher.proc.kill()
+            rt.launcher.proc.wait()
             done = (await asgi(app, "GET", "/api/meta")).json()["launch"]
             assert done["in_flight"] is False and done["exit_code_known"] is True and done["exit_code"] is not None
 
@@ -799,7 +799,7 @@ def test_every_deploy_argv_parses_with_the_real_qp_cli() -> None:
     from qp_web.runtime import DEPLOY_TOOLS, build_env_argv, job_argv, tool_argv
 
     pf = Path("/srv/qp/run/web/check-params-1.json")
-    built = {
+    built: dict[str, tuple[list[str], str, dict[str, Any]]] = {
         "catalog": (tool_argv("catalog"), "list", {}),
         "envs": (tool_argv("envs"), "gc", {"list": True}),
         "check-params": (
@@ -926,7 +926,7 @@ def test_ok_result_is_decimal_strings() -> None:
 
 
 def _deploy_with_twap(duration: Any) -> dict[str, Any]:
-    params = json.loads(json.dumps(SAMPLES["strat-deploy"][1]))
+    params: dict[str, Any] = json.loads(json.dumps(SAMPLES["strat-deploy"][1]))
     params["book_config"]["exec_default"]["params"] = {"algo": "TwapFixed", "duration_ms": duration, "num_slices": "4"}
     return params
 
@@ -1016,7 +1016,7 @@ def test_subscribed_event_views_are_reread_after_unresponsive_recovers() -> None
 
 
 def test_unsubscribed_timer_view_expires_after_timer_s() -> None:
-    from qp_contracts.ctl.actions import DataSubscribersPage
+    from qp_contracts.model.ctl_views import DataSubscribersPage
 
     async def body() -> None:
         fake = FakeExec(handlers={"data_subscribers": lambda req: DataSubscribersPage(items=())})
@@ -1155,8 +1155,8 @@ def test_view_reads_need_their_capability_and_are_not_forwarded() -> None:
             assert (await asgi(app, "GET", LONG_AUDIT)).status == 200
         await full.stop()
 
-    from qp_contracts.ctl.actions import AuditTailPage
     from qp_contracts.ctl.messages import CTL_CAPABILITIES
+    from qp_contracts.model.ctl_views import AuditTailPage
 
     run(body())
 

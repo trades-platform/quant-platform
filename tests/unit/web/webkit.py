@@ -148,8 +148,11 @@ class FakeExec:
             return OkResult()
         if req.action == "audit_receipt":
             return AuditReceiptView(
-                request_key=req.params.request_key, state="NOT_FOUND", boot_seq=self.boot_seq, as_of_us=1
-            )  # type: ignore[attr-defined]
+                request_key=req.params.request_key,  # type: ignore[attr-defined]
+                state="NOT_FOUND",
+                boot_seq=self.boot_seq,
+                as_of_us=1,
+            )
         return (CtlCode.E_UNSUPPORTED, None)
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

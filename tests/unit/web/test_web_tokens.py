@@ -187,3 +187,29 @@ def test_shape_and_density_tokens() -> None:
     assert root["row-h"] == "32px"
     assert BLOCKS[':root[data-density="compact"]']["row-h"] == "28px"
 
+
+PAPER_EXT_KEYS = {
+    "paper-surface", "paper-edge", "paper-gradient", "paper-shadow", "paper-radius", "table-pad-x", "page-gutter",
+}
+
+
+def _mix_white_97(hex_: str) -> str:
+    r, g, b = _rgb(hex_)
+    return f"#{round(r * 0.97 + 255 * 0.03):02X}{round(g * 0.97 + 255 * 0.03):02X}{round(b * 0.97 + 255 * 0.03):02X}"
+
+
+def test_paper_extension_tokens_present() -> None:
+    combined = BLOCKS[':root[data-theme="warm-paper"],\n:root[data-theme="warm-charcoal"]']
+    assert set(combined) == PAPER_EXT_KEYS
+
+
+@pytest.mark.parametrize("theme", THEMES)
+@pytest.mark.parametrize("fg", TEXT_ON_BASES)
+@pytest.mark.parametrize("stop", ("0%", "68%", "100%"))
+def test_paper_gradient_three_stop_contrast(theme: str, fg: str, stop: str) -> None:
+    v = THEME_VARS[theme]
+    bg = _mix_white_97(v["surface"]) if stop == "0%" else v["surface"] if stop == "68%" else v["surface-2"]
+    ratio = contrast(v[fg], bg)
+    assert ratio >= 4.5, f"{theme} paper@{stop}: {fg} {v[fg]} on {bg} = {ratio:.2f} < 4.5"
+
+
