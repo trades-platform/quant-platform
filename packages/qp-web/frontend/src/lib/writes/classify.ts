@@ -1,6 +1,6 @@
 // Write outcome classification and audit-receipt interpretation (§4.7).
 
-import type { ApiEnvelope, AuditReceiptOutcome, AuditReceiptResponse } from '@/types/wire';
+import type { ApiEnvelope, AuditReceiptResponse } from '@/types/wire';
 
 export type WriteOutcome = 'EXECUTED' | 'REJECTED' | 'UNKNOWN';
 
@@ -71,8 +71,6 @@ export interface ReceiptInterpretation {
   readonly note: string | null;
   readonly done: boolean;
   readonly notFound?: true;
-  /** Raw audit-receipt outcome when the probe got an HTTP 200 answer. */
-  readonly outcome?: AuditReceiptOutcome;
 }
 
 /**
@@ -85,10 +83,10 @@ export function receiptOutcome(
 ): ReceiptInterpretation {
   if (status === 200) {
     const o = body?.['outcome'];
-    if (o === 'COMMITTED') return { state: 'EXECUTED', note: '回执确认：已提交（首次结果）', done: true, outcome: o };
-    if (o === 'KEY_REUSED') return { state: 'CONFLICT', note: '该请求键已用于另一请求', done: true, outcome: o };
-    if (o === 'PRIOR_BOOT') return { state: 'UNKNOWN', note: '记录属于上一轮启动，仅展示', done: true, outcome: o };
-    if (o === 'NOT_FOUND') return { state: 'UNKNOWN', note: null, done: false, notFound: true, outcome: o };
+    if (o === 'COMMITTED') return { state: 'EXECUTED', note: '回执确认：已提交（首次结果）', done: true };
+    if (o === 'KEY_REUSED') return { state: 'CONFLICT', note: '该请求键已用于另一请求', done: true };
+    if (o === 'PRIOR_BOOT') return { state: 'UNKNOWN', note: '记录属于上一轮启动，仅展示', done: true };
+    if (o === 'NOT_FOUND') return { state: 'UNKNOWN', note: null, done: false, notFound: true };
     return { state: 'UNKNOWN', note: '回执应答无法识别：结果仍未知', done: true };
   }
   const code = typeof body?.['code'] === 'string' ? body['code'] : null;
