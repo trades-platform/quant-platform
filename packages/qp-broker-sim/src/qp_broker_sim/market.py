@@ -346,10 +346,24 @@ class SimMarketDataSource:
 
     def front_ratio_rows(self, symbol: str, period: str, anchor_day: str, none_rows: Sequence[Bar]) -> list[Bar]:
         """FRONT_RATIO rows on anchor day D: the series anchored at D (days before D) followed by D's own NONE rows
-        (the factor on D is 1.0). Fails closed when the dataset has no series anchored at D."""
+        (the factor on D is 1.0). Fails closed when the dataset has no series anchored at D, or when that series
+        does not cover every pre-D window the unadjusted series has (never a silently shortened history)."""
         series = self.dataset.front_ratio_series(anchor_day, symbol, period)
         if series is None:
             raise SimDataError("E_HISTORY_UNAVAILABLE", f"no FRONT_RATIO history anchored at {anchor_day}")
+        covered = {(b.bar_start_us, b.bar_end_us) for b in series}
+        missing = sorted(
+            {
+                trading_day_of_us(b.bar_start_us)
+                for b in self.dataset.series(symbol, period)
+                if trading_day_of_us(b.bar_start_us) < anchor_day and (b.bar_start_us, b.bar_end_us) not in covered
+            }
+        )
+        if missing:
+            raise SimDataError(
+                "E_HISTORY_UNAVAILABLE",
+                f"FRONT_RATIO history anchored at {anchor_day} for {symbol} {period} misses days {missing}",
+            )
         today = [b for b in none_rows if trading_day_of_us(b.bar_start_us) == anchor_day]
         return [self.effective_bar(b) for b in series] + today
 
