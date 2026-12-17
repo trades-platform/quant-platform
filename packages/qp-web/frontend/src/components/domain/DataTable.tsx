@@ -157,6 +157,7 @@ export function DataTable<T>({
       ) : null}
       <div
         ref={scrollRef}
+        tabIndex={0}
         className="qp-table-wrap qp-dt-scroll"
         data-scroll={scrollable ? 'y' : undefined}
         onScroll={(e) => {

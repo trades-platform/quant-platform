@@ -11,7 +11,7 @@ import { PageMasthead } from '@/components/domain/PageMasthead';
 import { StatusPill } from '@/components/domain/StatusPill';
 import { frameIsStale, useViewFrame, ViewFrame } from '@/components/domain/ViewFrame';
 import { Button } from '@/components/ui/Button';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/Tabs';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/ToggleGroup';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { HEAD_CURSOR, useCursorPages } from '@/hooks/useCursorPages';
@@ -220,8 +220,10 @@ export function OrdersPage() {
                 </TabsTrigger>
               ))}
             </TabsList>
+            <TabsContent value={tab}>
+              <ActivityHistory key={tab} kind={tab} />
+            </TabsContent>
           </Tabs>
-          <ActivityHistory key={tab} kind={tab} />
         </section>
       </div>
     </section>

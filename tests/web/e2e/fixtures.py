@@ -39,6 +39,8 @@ from qp_contracts.model.common import ExecDomain
 from qp_contracts.model.ctl_views import (
     AccountGateView,
     AccountStaticView,
+    ActivityPage,
+    ActivityRecordView,
     ActorRuntimeView,
     AnomalyRowView,
     AuditEntryView,
@@ -52,10 +54,14 @@ from qp_contracts.model.ctl_views import (
     ChildProcRuntimeView,
     CurrentTargetRef,
     DataSourceHealthView,
+    DataSubscribersPage,
+    DataSubscriberView,
+    DirectionLockView,
     EnvRefItem,
     EnvRefsView,
     GenerationSummaryView,
     LastRunRef,
+    LedgerDetailView,
     LongOperationsView,
     LongOperationView,
     ObsStatus,
@@ -84,9 +90,11 @@ from qp_contracts.model.ctl_views import (
     RuntimeRefView,
     StrategyCatalogItem,
     StrategyCatalogView,
+    StrategyGenerationsPage,
     StrategyProcessView,
     StrategySessionsView,
     StrategySessionView,
+    UnallocatedView,
 )
 from qp_contracts.model.facts import ReadinessFact, SessionFact
 
@@ -791,14 +799,96 @@ def build_fake_exec(state: HarnessState) -> FakeExec:
     def handle_strat_validate(_req: Any) -> StratValidateResult:
         return StratValidateResult(valid=True, config_sha256="c1" * 32, errors=(), warnings=())
 
+    def handle_ledger_detail(req: Any) -> LedgerDetailView:
+        bl = handle_book_ledger(req)
+        return LedgerDetailView(
+            cash_rows=bl.cash_rows,
+            position_rows=bl.position_rows,
+            direction_locks=(
+                DirectionLockView(
+                    entity_id="ent_alpha", symbol="600519.SH", side="BUY", account_id="acc_alpha", local_order_id=77
+                ),
+            ),
+            unallocated=(UnallocatedView(account_id="acc_alpha", cash_delta_e4=-5_000, positions=()),),
+        )
+
+    def handle_activity(req: Any) -> ActivityPage:
+        t = state.now_us()
+        raw_kind = getattr(req.params, "kind", "orders")
+        kind: Literal["targets", "orders", "trades"]
+        if raw_kind == "targets":
+            kind = "targets"
+        elif raw_kind == "trades":
+            kind = "trades"
+        else:
+            kind = "orders"
+        before = getattr(req.params, "before", None)
+        older = before is not None and before < ((1 << 63) - 1)
+        base = t - (3_600_000_000 if older else 60_000_000)
+        items = tuple(
+            ActivityRecordView(
+                kind=kind,
+                record_id=f"{kind[0]}-{'old' if older else 'new'}-{i}",
+                ts_us=base - i * 30_000_000,
+                account_id="acc_alpha" if i % 2 == 0 else "acc_beta",
+                strategy_id="alpha_meanrev" if i % 2 == 0 else "csi500_rot",
+                book="main",
+                generation=4 if i % 2 == 0 else 2,
+                target_id=1090 - i,
+                symbol="600519.SH" if i % 2 == 0 else "000001.SZ",
+                summary=f"{kind} {'BUY 100 FILLED' if i % 2 == 0 else 'SELL 200 CANCELLED'}",
+            )
+            for i in range(3)
+        )
+        return ActivityPage(items=items, next_before=None if older else base - 3 * 30_000_000)
+
+    def handle_subscribers(_req: Any) -> DataSubscribersPage:
+        t = state.now_us()
+        return DataSubscribersPage(
+            items=(
+                DataSubscriberView(
+                    strategy_id="alpha_meanrev", queue_depth=0, dropped_cnt=0, last_delivered_us=t - 200_000
+                ),
+                DataSubscriberView(
+                    strategy_id="csi500_rot", queue_depth=3, dropped_cnt=12, last_delivered_us=t - 900_000
+                ),
+            )
+        )
+
+    def handle_strategy_generations(req: Any) -> StrategyGenerationsPage:
+        t = state.now_us()
+        sid = getattr(req.params, "strategy_id", "alpha_meanrev")
+        return StrategyGenerationsPage(
+            strategy_id=sid,
+            items=(
+                GenerationSummaryView(
+                    generation=4,
+                    state="ACTIVE",
+                    entry_point=f"{sid}:run",
+                    wheel_sha256="e1" * 32,
+                    env_id="f1" * 32,
+                    params_hash="11" * 32,
+                    book_cfg_hash="22" * 32,
+                    spec_hash="33" * 32,
+                    registered_us=t - 7_200_000_000,
+                    promoted_us=t - 3_600_000_000,
+                ),
+            ),
+            next_before=None,
+        )
+
     fx = FakeExec(boot_seq=state.boot_seq, drop_on_write=(sc == "unknown"))
     fx.handlers = {
         "runtime_info": handle_runtime_info,
         "strategy_sessions": handle_sessions,
         "strategy_catalog": handle_catalog,
+        "strategy_generations": handle_strategy_generations,
         "account_gates": handle_gates,
         "open_intents": handle_open_intents,
         "book_ledger": handle_book_ledger,
+        "ledger_detail": handle_ledger_detail,
+        "activity": handle_activity,
+        "data_subscribers": handle_subscribers,
         "barriers": handle_barriers,
         "baselines": handle_baselines,
         "risk_and_queues": handle_risk_queues,
