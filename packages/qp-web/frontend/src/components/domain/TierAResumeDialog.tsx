@@ -171,7 +171,7 @@ function ResumeManualBody({
         </div>
       ) : null}
       {d ? (
-        <div className="qp-table-wrap rounded-[3px] border border-[var(--line)]">
+        <div className="qp-table-wrap rounded-[3px] border border-[var(--line)]" tabIndex={0} role="region" aria-label="受影响路径">
           <table className="qp-table">
             <thead>
               <tr>
