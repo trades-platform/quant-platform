@@ -457,7 +457,7 @@ export function OverviewPage() {
               </Link>
             </div>
 
-            <div className="qp-table-wrap">
+            <div className="qp-table-wrap" tabIndex={0}>
               <table className="qp-table">
                 <thead>
                   <tr>
@@ -537,7 +537,7 @@ export function OverviewPage() {
                 <span>{audit.stale ? '最近已知审计记录为空（视图已过期）。' : '当前无最近审计记录。'}</span>
               </div>
             ) : (
-              <div className="qp-table-wrap">
+              <div className="qp-table-wrap" tabIndex={0}>
                 <table className="qp-table">
                   <thead>
                     {auditTable.getHeaderGroups().map((hg) => (

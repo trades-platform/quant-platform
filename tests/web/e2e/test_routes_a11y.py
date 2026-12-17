@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-import pytest
 from playwright.sync_api import Page
 from tests.web.e2e.conftest import run_axe_strict, wait_qp_ready
 from tests.web.e2e.harness import HarnessServer
@@ -82,13 +81,6 @@ def test_scenario1_eight_route_tour_and_axe(
     probes.assert_clean(page)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "W4a follow-up: OverviewPage audit_tail .qp-table-wrap lacks tabIndex=0 "
-        "when horizontally scrollable at 1280x800"
-    ),
-)
 def test_scenario1_overview_1280_axe_scrollable_region(
     start_harness: Callable[..., HarnessServer],
     open_probed_page: Callable[..., tuple[Page, Any, Any]],
