@@ -472,9 +472,6 @@ export interface OpenIntentRow {
 
 export interface OpenIntentsData {
   readonly items: readonly OpenIntentRow[];
-  /** Producers with bounded intents always set it; null/absent means completeness is unknown. */
-  readonly truncated?: boolean | null;
-  readonly total?: DecStr | null;
 }
 
 export interface BarrierRow {
