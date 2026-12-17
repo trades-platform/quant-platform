@@ -3,7 +3,7 @@
 
 import { parseStoredJson, stringifyStoredJson } from '@/lib/json';
 import type { VerStr } from '@/lib/num';
-import type { WriteBody } from '@/types/wire';
+import type { AuditReceiptOutcome, WriteBody } from '@/types/wire';
 import type { WriteRoutePath } from './requestKey';
 
 export const RECEIPTS_KEY = 'qp.web.receipts';
@@ -25,6 +25,12 @@ export interface ReceiptRecord {
   readonly body?: WriteBody | undefined;
   readonly code?: string | null | undefined;
   readonly note?: string | null | undefined;
+  /** Last audit-receipt outcome (HTTP 200 answers only). */
+  readonly audit_outcome?: AuditReceiptOutcome | null | undefined;
+  /** Automatic 1s/3s/10s probes already spent (persisted so a reload continues, not restarts). */
+  readonly audit_attempts?: number | undefined;
+  /** Automatic recovery has finished (definitive answer or attempts exhausted): manual check only. */
+  readonly audit_done?: boolean | undefined;
 }
 
 export interface StorageLike {
@@ -84,6 +90,10 @@ export class ReceiptLedger {
     const items = this.list().map((r) => (r.request_key === requestKey ? { ...r, ...patch } : r));
     this.save(items);
     return items.find((r) => r.request_key === requestKey) ?? null;
+  }
+
+  remove(requestKey: string): void {
+    this.save(this.list().filter((r) => r.request_key !== requestKey));
   }
 
   voidMismatched(inst: InstanceTriplet): ReceiptRecord[] {
