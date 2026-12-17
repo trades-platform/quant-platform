@@ -8,6 +8,7 @@ import {
   Link2,
   Network,
   RadioTower,
+  RotateCw,
   ServerCog,
   SquareTerminal,
   type LucideIcon,
@@ -24,7 +25,7 @@ import { StatusDot, StatusPill } from '@/components/domain/StatusPill';
 import { SubSection } from '@/components/domain/SubSection';
 import { UnknownAge } from '@/components/domain/UnknownAge';
 import { frameIsStale, useViewFrame, ViewFrame } from '@/components/domain/ViewFrame';
-import { DataRestartAction } from '@/components/domain/OpsWrites';
+import { WritePlaceholder } from '@/components/domain/WritePlaceholder';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { useLink, useView } from '@/hooks/useRealtime';
 import { cmpDec, decSortingFn } from '@/lib/num';
@@ -422,7 +423,7 @@ export function ModulesPage() {
                   ]}
                 >
                   <div className="qp-module-actions">
-                    <DataRestartAction testId="write-data-restart-modules" />
+                    <WritePlaceholder label="重启 qp-data…" icon={RotateCw} />
                   </div>
                 </ModuleCard>
               </div>

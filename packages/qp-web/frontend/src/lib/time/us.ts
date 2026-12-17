@@ -48,6 +48,15 @@ export function fmtTsUs(us: UsStr | string | null | undefined): string {
   return `${f['year'] ?? '0000'}-${f['month'] ?? '00'}-${f['day'] ?? '00'} ${f['hour'] ?? '00'}:${f['minute'] ?? '00'}:${f['second'] ?? '00'}.${milli}`;
 }
 
+/** "HH:mm:ss" wall clock in the market timezone (Asia/Shanghai) for a microsecond timestamp; null -> null. */
+export function marketHmsUs(us: UsStr | string | null | undefined): string | null {
+  if (isNullish(us) || !isDecStr(us)) return null;
+  const ms = Number(toBig(us) / 1000n);
+  if (!Number.isFinite(ms)) return null;
+  const f = formatParts(ms);
+  return `${f['hour'] ?? '00'}:${f['minute'] ?? '00'}:${f['second'] ?? '00'}`;
+}
+
 /** Compact age: "0.8s", "12s", "3m 05s", "2h 01m". */
 export function fmtAgeMs(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return EM_DASH;

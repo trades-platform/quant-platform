@@ -8,6 +8,7 @@ export {
   fmtTsUs,
   MARKET_TZ,
   MARKET_TZ_LABEL,
+  marketHmsUs,
   nowUsDec,
   parseRetryAfterMs,
   usToMs,

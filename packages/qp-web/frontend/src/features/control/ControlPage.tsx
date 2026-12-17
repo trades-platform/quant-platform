@@ -5,9 +5,11 @@ import {
   ListTodo,
   Power,
   RefreshCw,
+  RotateCw,
   ScrollText,
   ShieldAlert,
   SquareTerminal,
+  Undo2,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
@@ -18,32 +20,22 @@ import { EnvBuildTimeline } from '@/components/domain/EnvBuildTimeline';
 import { KeyValueList } from '@/components/domain/KeyValueList';
 import { LogViewer } from '@/components/domain/LogViewer';
 import { Num } from '@/components/domain/Num';
-import {
-  DataRestartAction,
-  FreezeAction,
-  PauseAction,
-  ShutdownAbortAction,
-  ShutdownAction,
-  useSafetyViews,
-} from '@/components/domain/OpsWrites';
 import { PageMasthead } from '@/components/domain/PageMasthead';
 import { PauseTable } from '@/components/domain/PauseTable';
 import { LIFECYCLE_STEPS, LONG_OP_PHASES, PhaseSteps } from '@/components/domain/PhaseSteps';
 import { ScopeBadge } from '@/components/domain/ScopeBadge';
 import { StatusDot, StatusPill } from '@/components/domain/StatusPill';
 import { frameIsStale, useViewFrame, ViewFrame } from '@/components/domain/ViewFrame';
+import { WritePlaceholder } from '@/components/domain/WritePlaceholder';
 import { Button } from '@/components/ui/Button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/Collapsible';
-import { NativeSelect } from '@/components/ui/NativeSelect';
 import { UiIcon } from '@/components/ui/UiIcon';
-import { ResumeManualDialog, type ResumeManualPause } from '@/features/resume-manual';
 import { useCursorPages } from '@/hooks/useCursorPages';
 import { useEngine, useView } from '@/hooks/useRealtime';
 import { getJson, viewKey } from '@/lib/api';
 import { cmpDec, decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
 import type {
-  AccountGatesData,
   AuditEntryRow,
   AuditTailData,
   BarriersData,
@@ -60,36 +52,7 @@ const ts = (us: string | null | undefined) => <span className="qp-ts">{fmtTsUs(u
 
 // ---------------------------------------------------------------- pauses, barriers, shutdown
 
-/**
- * New pause / freeze entry: the operator names the object first (GLOBAL → Tier B pause; an account → Tier C
- * pause or freeze), so the confirm dialog always echoes an explicit scope_key.
- */
-function PauseWriteBar() {
-  const gates = useView<AccountGatesData>('account_gates');
-  const safety = useSafetyViews();
-  const accounts = (gates.data?.items ?? []).map((g) => g.account_id);
-  const [target, setTarget] = useState('GLOBAL');
-  const scopeKey = target === 'GLOBAL' ? 'GLOBAL' : `ACCOUNT:${target}`;
-  return (
-    <span className="qp-write-scope" data-testid="pause-write-bar">
-      <label className="inline-flex items-center gap-2 text-xs text-[var(--fg-2)]">
-        <span>对象</span>
-        <NativeSelect value={target} aria-label="暂停/冻结对象" onChange={(e) => setTarget(e.currentTarget.value)}>
-          <option value="GLOBAL">全局（GLOBAL）</option>
-          {accounts.map((a) => (
-            <option key={a} value={a}>
-              账户 {a}
-            </option>
-          ))}
-        </NativeSelect>
-      </label>
-      <PauseAction scopeKey={scopeKey} views={safety} />
-      <FreezeAction accountId={target === 'GLOBAL' ? null : target} />
-    </span>
-  );
-}
-
-function PausesSection({ onResume }: { onResume: (pause: ResumeManualPause) => void }) {
+function PausesSection() {
   const slot = useView<RiskAndQueuesData>('risk_and_queues');
   const pauses = useMemo(
     () =>
@@ -112,10 +75,10 @@ function PausesSection({ onResume }: { onResume: (pause: ResumeManualPause) => v
           <span className="qp-section-count">{active} 生效</span>
         </>
       }
-      actions={<PauseWriteBar />}
+      actions={<WritePlaceholder label="新建暂停…" icon={CirclePause} />}
       emptyText="当前没有任何暂停记录"
     >
-      <PauseTable rows={pauses} stale={frameIsStale(frame.state)} label="暂停登记册" onResume={onResume} />
+      <PauseTable rows={pauses} stale={frameIsStale(frame.state)} label="暂停登记册" />
       <p className="qp-note-line">MANUAL 暂停可在网页预览影响后解除（开门，需双锁复验）；SHUTDOWN / EMERGENCY 只能经主机 CLI 解除。</p>
     </ViewFrame>
   );
@@ -147,7 +110,6 @@ function BarriersSection() {
 
 function ShutdownSection() {
   const slot = useView<RuntimeInfoData>('runtime_info');
-  const safety = useSafetyViews();
   const frame = useViewFrame(slot);
   const life = slot.data?.lifecycle;
   return (
@@ -163,9 +125,9 @@ function ShutdownSection() {
       }
       actions={
         <span className="qp-action-row">
-          <ShutdownAction views={safety} />
-          <ShutdownAbortAction views={safety} />
-          <DataRestartAction />
+          <WritePlaceholder label="停机…" icon={Power} danger />
+          <WritePlaceholder label="中止停机…" icon={Undo2} />
+          <WritePlaceholder label="重启 qp-data…" icon={RotateCw} />
         </span>
       }
     >
@@ -457,16 +419,15 @@ function DeployJobsSection() {
 }
 
 export function ControlPage() {
-  const [resumeTarget, setResumeTarget] = useState<ResumeManualPause | null>(null);
   return (
     <section aria-label="运维控制" className="qp-page">
       <PageMasthead
         eyebrow="运维控制"
         title="运维控制"
-        sub="暂停、冻结、停机、长动作与审计。写入口按三层互锁启用，不可用时就近写明原因；CLI 专属操作只给出可复制的命令。"
+        sub="暂停、屏障、停机、长动作与审计。写入口尚未接入，均以禁用按钮标明；CLI 专属操作只给出命令。"
       />
       <div className="qp-stack">
-        <PausesSection onResume={setResumeTarget} />
+        <PausesSection />
         <BarriersSection />
         <ShutdownSection />
         <OperationsSection />
@@ -474,7 +435,6 @@ export function ControlPage() {
         <EnvRefsSection />
         <DeployJobsSection />
       </div>
-      <ResumeManualDialog pause={resumeTarget} onClose={() => setResumeTarget(null)} />
     </section>
   );
 }

@@ -211,19 +211,15 @@ async function renderAt(path: string, views: Record<string, unknown> = BASE_VIEW
 const frameOf = (testId: string) => screen.getByTestId(testId);
 const waitReady = (testId: string) => waitFor(() => expect(frameOf(testId).getAttribute('data-state')).toBe('ready'));
 
-const DRAINING_ONLY = '平台停机排空（DRAINING）中，仅允许 freeze 与中止停机';
-
-/** A gated write entry: `enabled`, or disabled with its visible reason (linked via aria-describedby). */
-function writeEntry(testId: string): { enabled: boolean; why: string | null } {
-  const wrap = screen.getByTestId(testId);
-  const btn = wrap.querySelector('button') as HTMLButtonElement;
-  const why = document.getElementById(btn.getAttribute('aria-describedby') ?? '')?.textContent ?? null;
-  expect(wrap.getAttribute('data-write-gate')).toBe(btn.disabled ? 'disabled' : 'enabled');
-  return { enabled: !btn.disabled, why };
+function expectAllWritesDisabled() {
+  const placeholders = document.querySelectorAll('[data-write-placeholder="true"]');
+  expect(placeholders.length).toBeGreaterThan(0);
+  for (const ph of placeholders) {
+    const btn = ph.querySelector('button') as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(document.getElementById(btn.getAttribute('aria-describedby') ?? '')?.textContent).toBe('写链路待 W5');
+  }
 }
-
-const untilEntry = (testId: string, enabled: boolean) =>
-  waitFor(() => expect(writeEntry(testId).enabled).toBe(enabled));
 
 describe('/orders', () => {
   it('renders per-account open intents with exact >2^53 quantities and aligned prices', async () => {
@@ -302,8 +298,7 @@ describe('/modules', () => {
     expect(actors.querySelector('.qp-stopwatch')?.textContent).toMatch(/^\d\d:\d\d$/);
     expect(within(screen.getByTestId('children')).getByText('EXITED')).toBeTruthy();
     expect(screen.getByTestId('sources').textContent).toContain('阻塞 qp-exec 定价');
-    // data-restart is a Tier B write: refused while DRAINING, with the reason next to the button.
-    await waitFor(() => expect(writeEntry('write-data-restart-modules').why).toBe(DRAINING_ONLY));
+    expectAllWritesDisabled();
   });
 });
 
@@ -319,7 +314,7 @@ describe('/accounts and /accounts/:id', () => {
     expect(screen.getByTestId('account-caps').textContent).toContain('LIMIT');
   });
 
-  it('shows the account detail with ledger, barriers (CLI only) and DRAINING-gated writes', async () => {
+  it('shows the account detail with ledger, barriers (CLI only) and disabled write placeholders', async () => {
     await renderAt('/accounts/acc1');
     await waitReady('account-gate');
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('账户 acc1');
@@ -333,13 +328,7 @@ describe('/accounts and /accounts/:id', () => {
     expect(frameOf('account-pauses').textContent).toContain('p-m1');
     expect(frameOf('account-pauses').textContent).toContain('p-sd');
     expect(frameOf('account-pauses').textContent).not.toContain('p-old');
-    // DRAINING: freeze stays available, pause and the Tier A MANUAL resume are refused with a visible reason.
-    await untilEntry('write-freeze', true);
-    expect(writeEntry('write-pause').why).toBe('平台停机排空（DRAINING）中，禁止新建暂停（允许 freeze 或中止停机）');
-    expect(writeEntry('resume-p-m1').why).toBe(DRAINING_ONLY);
-    // The SHUTDOWN pause has no button at all: only the copy-only verify command.
-    const cli = within(frameOf('account-pauses')).getByTestId('pause-cli');
-    expect(cli.querySelector('.qp-cli-code code')?.textContent).toBe('qp admin shutdown-verify --pause-id p-sd --pause-ver 1 --reason "<reason>"');
+    expectAllWritesDisabled();
   });
 
   it('an unknown (well-formed) account id renders a clean not-found state', async () => {
@@ -354,27 +343,24 @@ describe('/accounts and /accounts/:id', () => {
   });
 });
 
-describe('/control', () => {
-  it('shows pauses, barriers, lifecycle, long-op phases and audit; DRAINING gates the write entries (§4.6)', async () => {
+describe('/control (read-only)', () => {
+  it('shows pauses, barriers, lifecycle, long-op phases and audit with every write entry disabled', async () => {
     await renderAt('/control');
     await waitReady('pauses');
     const pauses = frameOf('pauses');
     const manual = within(pauses).getByText('p-m1').closest('tr') as HTMLElement;
     expect(within(manual).getByRole('button', { name: /预览解除/ })).toHaveProperty('disabled', true);
     const shutdown = within(pauses).getByText('p-sd').closest('tr') as HTMLElement;
-    expect(within(shutdown).queryByRole('button')).toBeNull();
-    expect(shutdown.textContent).toContain('仅主机 CLI');
+    expect(within(shutdown).getByRole('button', { name: /SHUTDOWN 解除（CLI）/ })).toHaveProperty('disabled', true);
     expect(within(pauses).getByText('p-old').closest('tr')?.textContent).toContain('RELEASED');
 
-    // DRAINING: only shutdown-abort and (an account-scoped) freeze are open.
-    await untilEntry('write-shutdown-abort', true);
-    expect(writeEntry('write-pause').why).toBe('平台停机排空（DRAINING）中，禁止新建暂停（允许 freeze 或中止停机）');
-    expect(writeEntry('write-shutdown').why).toBe(DRAINING_ONLY);
-    expect(writeEntry('write-data-restart').why).toBe(DRAINING_ONLY);
-    expect(writeEntry('write-freeze').why).toBe('冻结须先选择具体账户（不支持全局冻结）');
-    fireEvent.change(screen.getByLabelText('暂停/冻结对象'), { target: { value: 'acc1' } });
-    await untilEntry('write-freeze', true);
-    expect(writeEntry('write-pause').enabled).toBe(false);
+    for (const name of ['新建暂停…', '停机…', '中止停机…', '重启 qp-data…']) {
+      expect(screen.getByRole('button', { name }).hasAttribute('disabled')).toBe(true);
+    }
+    expectAllWritesDisabled();
+    // Nothing on the page is an enabled write: only refresh / paging / log controls remain clickable.
+    const enabled = Array.from(document.querySelectorAll<HTMLButtonElement>('main button, button')).filter((b) => !b.disabled);
+    for (const b of enabled) expect(b.textContent).not.toMatch(/暂停…|解除|停机|重启/);
 
     await waitReady('operations');
     const op = within(frameOf('operations')).getByText('strat_switch').closest('li') as HTMLElement;

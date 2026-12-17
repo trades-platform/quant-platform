@@ -8,7 +8,6 @@ import { Input } from '@/components/ui/Input';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { receiptFeed, useReceipts, type ReceiptFeed } from '@/hooks/useReceipts';
 import { useEngine, useLink, useView } from '@/hooks/useRealtime';
-import { blockingReceipt } from '@/hooks/useWriteGate';
 import { wireJson } from '@/lib/json';
 import type { ViewSlot } from '@/lib/realtime';
 import {
@@ -191,7 +190,9 @@ function ConfirmWriteWired(props: ConfirmWriteProps & { readonly write: ConfirmW
   }
   const envelope = frozen.sig === sig ? frozen.env : null;
 
-  const blocking = blockingReceipt(receipts, action, scopeKey);
+  const blocking =
+    receipts.find((r) => r.state === 'UNKNOWN' && r.action === action && r.scope_key === scopeKey && r.audit_outcome !== 'PRIOR_BOOT') ??
+    null;
   const gate = evaluateWriteGate({
     action,
     scopeKey,
