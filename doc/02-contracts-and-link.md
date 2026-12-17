@@ -10,9 +10,9 @@ packages/qp-contracts/src/qp_contracts/
   __init__.py          # 仅 docstring + __version__
   ids.py               # 受约束标识、ClientKey 格式化/解析、ASCII 正则
   money.py             # 定点数运算（与 Gateway domain/money.py 逐位对拍）
-  enums.py             # 平台自有 StrEnum 与 Literal 类型
+  enums.py             # 平台自有 StrEnum 与 Literal 类型（含 BarPeriod、AdjustMode、M1_ADJUST_MODES、DataErrorCode）
   canonical.py         # 规范 JSON（order="sorted"）、payload_sha256、profile_id、spec_hash
-  rules.py             # 纯函数规则表（RULE_VER="rules/1"）：品种、申报单位、价格矩阵、BizGroup、费用上界、参考事实、UTC+8 时段与窗口边界、触发计划规范化
+  rules.py             # 纯函数规则表（RULE_VER="rules/1"）：品种、申报单位、价格矩阵、BizGroup、费用上界、参考事实、UTC+8 时段与七周期窗口边界、历史上卷、复权模式门控、触发计划规范化
   algo.py              # ExecAlgo 插件协议（AlgoAction / SliceEvent / AlgoContext / ExecAlgo）
   strategy_api.py      # 统一策略接口契约（STRATEGY_API_VERSION=1, Strategy / ScheduleAware / BarCloseAware / StrategyBase / StrategyContext / TriggerState / 能力核对）
   lifecycle.py         # 无票据停机排空谓词、轮次隔离与冷启动计划纯函数
@@ -108,6 +108,7 @@ packages/qp-contracts/src/qp_contracts/
 - `BlockedReason`: `ACCOUNT_GATE_CLOSED`, `T1_UNSELLABLE`, `LIMIT_UP_DOWN`, `QUOTE_STALE`, `REF_UNAVAILABLE`, `SUSPENDED`, `UNSUPPORTED`, `QUOTA`, `INTERLOCK`
 - `BarrierState`: `OPEN`, `SCANNED_1`, `SCANNED_STABLE`, `VIEW_CHECKED`, `VERIFIED`, `MANUAL_HOLD`, `FAILED`（与 `resync_barriers.state` 的 CHECK 一致；视图字段仍是 `ShortStr`，只用于识别）
 - `PauseKind`: `MANUAL`, `SHUTDOWN`, `EMERGENCY`；`ExecLifecycleState`: `RUNNING`, `DRAINING`, `STOPPING`, `STOPPED_CLEAN`；`ExecState`: `RECOVERING`, `READY`, `PAUSED`；`HostState`: `WARMING`, `READY`, `DEGRADED`
+- 行情类型（`Literal`，不是 `StrEnum`）：`BarPeriod`: `1m`, `5m`, `15m`, `30m`, `60m`, `120m`, `1d`（窗口触发、实时聚合与历史读的全部周期词表；周线、月线和 `tick` 只走仅支持 `NONE` 的直通路径）；`AdjustMode`: `NONE`, `FRONT`, `BACK`, `FRONT_RATIO`, `BACK_RATIO`（与 QMT `DividendType`、TickFlow `AdjustType` 一一对应）；硬上限常量 `M1_ADJUST_MODES = frozenset({"NONE", "FRONT_RATIO"})`；行情读错误码 `DataErrorCode`。三者的规则见 §6.4
 
 ### 3.2 `BizGroup` 与 M1 启用矩阵
 
@@ -189,14 +190,23 @@ class ExecProfile(QpStruct, kw_only=True):
    - 入口点可选实现纯函数 `trigger_plan(params: P) -> TriggerPlan`（`PlannedEntryPoint`，不做 I/O、不读时钟、不取随机数），作为策略触发集合的唯一来源（Web、book 配置、`on_start` 均不另写日程）；`plan_hash = sha256(规范化 TriggerPlan)` 不进入 `spec_hash`；
    - `TriggerPlan{schedules: tuple[ScheduleSpec, ...], windows: tuple[WindowSpec, ...]}`：
      - **定点触发** `ScheduleSpec{id, at: HH:MM:SS, max_delay_ms = 5000}`：按固定 UTC+8 交易所本地时间（`rules.at_us`，与 OS 时区无关）每日至多一次；宿主按业务槽 `(strategy_id, book, trading_day, trigger_id, scheduled_us)` 与持久化单调已消费栅栏 `fence_us` 去重，晚启动跳过不补（`MISSED_START`），已就绪在 `max_delay_ms` 内派发、超阈记 `MISSED_LATE`，非首次启动栅栏不可用则停调记 `HALTED`；
-     - **多周期 Bar 闭合触发** `WindowSpec{id, symbols, periods: tuple[Literal["5m","60m"], ...]}`：按 A 股交易时段起点锚定（`rules.bar_windows`，`5m` 每日 48 窗、`60m` 结束于 10:30/11:30/14:00/15:00，普通窗 `[start, end)`、11:30/15:00 尾窗 `[start, end]`）；同组同刻到期的周期合并成一次 `BarCloseEvent`（切片由短到长，不跨午休）；`rules.normalize_trigger_plan` 按分钟数排序周期（`"5m"` 先于 `"60m"`）、校验唯一 `id`/时刻/关注集与容量上限。
+     - **多周期 Bar 闭合触发** `WindowSpec{id, symbols, periods: tuple[TriggerPeriod, ...]}`（`TriggerPeriod = BarPeriod`，七个周期）：窗口按 A 股交易时段起点锚定（`rules.bar_windows`，见下表），普通窗 `[start, end)`、11:30/15:00 尾窗 `[start, end]`；同组同刻到期的周期合并成一次 `BarCloseEvent`（切片由短到长，不跨午休）；`rules.normalize_trigger_plan` 按 `TRIGGER_PERIOD_MINUTES` 排序周期（`"1d"` 记 240，只用于排序，不表示连续 240 分钟），校验唯一 `id`/时刻/关注集与容量上限：总标的数 `max_total_symbols = 2000`，单组格数 `len(symbols) × len(periods) ≤ max_window_cells = 8000`（使一帧 `WindowClose` 低于 4 MiB；七个周期的组至多 1142 个标的，四个周期及以下仍可到 2000）。
+
+       | 周期 | 每日窗口数 | 边界 |
+       |---|---:|---|
+       | `1m` / `5m` / `15m` / `30m` / `60m` | 240 / 48 / 16 / 8 / 4 | 按各时段起点锚定；如 `60m` 结束于 10:30/11:30/14:00/15:00 |
+       | `120m` | 2 | 09:30–11:30、13:00–15:00，两个都是尾窗 |
+       | `1d` | 1 | `start = 09:30`、`end = 15:00`；成员是两个闭时段的并集，午休不属于它；只在 15:00 封一次 |
+
+       事件先判是否落在某个闭时段 `[a, b]` 内，不在则不属于任何窗口；日内周期取 `k = min(⌊(t − a) / Δ⌋, n − 1)`，所以 10:30:00 归下一个普通窗，11:30:00、15:00:00 归尾窗。
 3. **核心协议与可选能力（`resolve_trigger_plan` / `check_strategy_capabilities`）**：
    - **核心 `Strategy`**：`on_start`、`on_target_status`、`on_data_status`、`on_stop`（不保留 `on_timer` / `on_bar` / `on_quote`；`qp_contracts.algo.ExecAlgo.on_timer` 保持不变）；另提供空实现基类 `StrategyBase`；
    - **可选能力**：`ScheduleAware.on_schedule(ctx, ev: ScheduleEvent)`、`BarCloseAware.on_bar_close(ctx, ev: BarCloseEvent)`；声明了定点或窗口却未实现对应回调、或 `required_api_version > STRATEGY_API_VERSION` → 启动/校验直接报错（`E_TRIGGER_CAPABILITY` / `E_API_VERSION`），绝不静默降级。
 4. **运行时上下文与安全边界**：
    - `StrategyContext`：`ctx.strategy_id`、`ctx.params`、`ctx.clock`（只读 `now_us()`，不加 `sleep_until`）、`ctx.calendar`（只读 `SessionCalendar`）、`ctx.triggers`（只读 `TriggerState`：`plan`, `slot(schedule_id)`, `last_released_end_us(window_id)`）、`ctx.rng`、`ctx.data`（受冻结快照约束的拉取式 `DataFeed`）、`ctx.state`（`BoundedKV`）、`ctx.files`（`ReadOnlyFiles`）、`ctx.book_view()`、`ctx.submit(target) -> TargetAck`、`ctx.withdraw(reason)`、`ctx.logger`；
    - **不完整窗口 FULL 拦截**：在 `ev.complete == False` 的 `on_bar_close` 回调里提交 `FULL` 目标时，必须为每个缺失或不完整标的显式写出 leg（`check_incomplete_window_target`，**不依赖本地 `book_view`**），否则 `ctx.submit` 立即抛 `IncompleteWindowError` 不发给 qp-exec；
-   - **冻结回调快照**：每个回调派发前按连续交付水位冻结 `(feed_instance, visible_seq)`，回调内 `ctx.data.bars` 与 `ctx.data.history` 均只能读该快照，且 `target.asof_us <= visible_until_us`；定点触发按钟独立从不等 bar（14:50:00 回调看不到尚未封窗的 14:45–14:50 5m bar）。
+   - **冻结回调快照**：每个回调派发前按连续交付水位冻结 `(feed_instance, visible_seq)`，回调内 `ctx.data.bars` 与 `ctx.data.history` 均只能读该快照，且 `target.asof_us <= visible_until_us`；定点触发按钟独立从不等 bar（14:50:00 回调看不到尚未封窗的 14:45–14:50 5m bar）；
+   - **复权模式只在拉取时选择**：`ctx.data.bars(..., adjust_mode="NONE")` 与 `HistoryRequest.adjust_mode` 原样透传到 qp-data，§6.4 的读错误码原样交给策略；推送给 `on_bar_close` 的 bar 永远是 `NONE` 原价。
 
 ## 6. 核心端口协议（`qp_contracts.ports.*`）
 
@@ -227,8 +237,57 @@ class ExecProfile(QpStruct, kw_only=True):
 
 - `MonitorEventPort`（`ports.monitor`）：`visibility()`, `subscribe(sink, accounts, start)`, `scan_orders(...)`, `scan_trades(...)`, `account_view(...)`, `close()`——类型层面无 `place`/`cancel`。
 - `ExecControlPort`（`ports.control`）：**唯一方法 `freeze(scope: FreezeScope, reason: FreezeReason, evidence: Evidence) -> FreezeAck`**（`FreezeReason`: `EXTERNAL_DIFF | FORCED_LIQUIDATION | SELLABLE_ENCROACHED | UNEXPLAINED_DEBT | WATCHDOG | OPERATOR`）。
-- `MarketDataSource`（`ports.data_source`）：`caps() -> DataCaps`、`history(...)`、`subscribe_quotes(...)`、`dividend_factors(...)`，以及 `REFERENCE` 专属 `calendar(...)`、`instrument(...)`、`snapshot(...)`（携带外层 `age_ms`/`stale` 与 `ref_gen`）。
-- `DataFeed`（`ports.datafeed`）：策略进程消费的**只拉取**行情端口（仅 `bars(..., require_single_source=...)`、`history(...)`，受每次回调冻结快照 `(feed_instance, visible_seq)` 约束，不含 `subscribe`/`on_status`）；同模块提供策略只读日历 `SessionCalendar` 及**宿主专用**窗口订阅端口 `WindowFeed`（`subscribe_windows(...) -> WindowSubscription{ack: WindowSubscribeAck, close()}`、`calendar()`、`sessions(day)`，传递 `WindowClose` 与 `FeedStatus`，绝不暴露给策略）。qp-exec 侧交易参考仍由 `qp_exec.ref.RefCache` 直接经 `qpx` 的 `MarketDataSource` 订阅（03 §5）。
+- `MarketDataSource`（`ports.data_source`）：`caps() -> DataCaps`、`history(...)`、`subscribe_quotes(...)`、`dividend_factors(...)`，以及 `REFERENCE` 专属 `calendar(...)`、`instrument(...)`、`snapshot(...)`（携带外层 `age_ms`/`stale` 与 `ref_gen`）。`history(req)` 按 `req.adjust_mode` 向上游直取已复权的价格（平台从不本地复权），按 §6.4 门控拒绝的模式报 `E_ADJUST_UNSUPPORTED`，返回批次回显 `adjust_mode`；`dividend_factors(...)` 只作只读参考与锚日核对，qp-data 不缓存、不换算、不应用任何复权因子。
+- `DataFeed`（`ports.datafeed`）：策略进程消费的**只拉取**行情端口（仅 `bars(..., require_single_source=..., adjust_mode="NONE")`、`history(...)`（模式在 `req.adjust_mode` 里），受每次回调冻结快照 `(feed_instance, visible_seq)` 约束，不含 `subscribe`/`on_status`）；同模块提供策略只读日历 `SessionCalendar` 及**宿主专用**窗口订阅端口 `WindowFeed`（`subscribe_windows(...) -> WindowSubscription{ack: WindowSubscribeAck, close()}`、`calendar()`、`sessions(day)`，传递 `WindowClose` 与 `FeedStatus`，绝不暴露给策略）。qp-exec 侧交易参考仍由 `qp_exec.ref.RefCache` 直接经 `qpx` 的 `MarketDataSource` 订阅（03 §5）。
+
+### 6.4 行情周期、复权模式与读错误码
+
+**平台零本地复权**：复权价一律由上游数据源按请求的模式直接给出，平台不维护复权因子表、不做除权乘法或因子换算。`WindowClose`、`PeriodSlice`、`Bar` 不带复权模式，推送永远是 `NONE` 原价；撮合、账本和风控也只用原价。
+
+**契约字段**（都有默认值，`omit_defaults` 下现有默认线格式不变；`HistoryRequest`、`BarBatch` 不在 `qp-link`/`qp-ctl` 的 schema 内，那两份 schema 只有触发计划摘要里的周期枚举随 `BarPeriod` 扩成七项）：
+
+- `HistoryRequest.adjust_mode: AdjustMode = "NONE"`；
+- `BarBatch.adjust_mode: AdjustMode = "NONE"`、`BarBatch.anchor_day: TradingDay | None = None`：`adjust_mode` 回显请求的模式；`FRONT` / `FRONT_RATIO` 批次必须带 `anchor_day`（读锚日 D，即价格所用的基准日，见 05 §2.4），其余模式必须为 `None`，构造时即校验；
+- `DataCaps` 的四项历史能力（默认全关，按数据源实测后才打开）：
+  - `native_bar_periods: frozenset[BarPeriod] = frozenset()`：`history()` 原生给出、且边界符合 `bar_windows` 的周期；
+  - `rollup_pairs: frozenset[tuple[BarPeriod, BarPeriod]] = frozenset()`：明确许可的同日历史上卷 `(目标周期, 子周期)`；子周期必须严格短于目标、同一目标至多一个许可（构造时即校验），不从“有原生子周期”推断；
+  - `stable_final_history: bool = False`：已定稿的历史不会再变，是历史层的准入条件；
+  - `supported_adjust_modes: frozenset[AdjustMode] = frozenset({"NONE"})`：必须含 `NONE`。
+  - 任何包装 `MarketDataSource` 的对象重建 `DataCaps` 时都要带上全部字段；`HeavyGateGuard.caps()` 逐字段透传，只覆盖 `heavy_gate` 与单次标的上限。
+
+**`AdjustMode` 映射与 M1 门控**：
+
+| `AdjustMode` | 含义 | QMT `dividend_type`（`rules.QMT_DIVIDEND_TYPE`） | TickFlow `adjust`（`rules.TICKFLOW_SDK_ADJUST_TYPE`） | M1 |
+|---|---|---|---|---|
+| `NONE` | 不复权（原价） | `none` | `none` | 开放 |
+| `FRONT_RATIO` | 等比前复权（读锚日 D 当天的因子为 1.0） | `front_ratio` | `forward` | 开放（数据源须声明） |
+| `FRONT` | 等差前复权 | `front` | `forward_additive` | 关闭 |
+| `BACK` | 等差后复权 | `back` | `backward_additive` | 关闭 |
+| `BACK_RATIO` | 等比后复权 | `back_ratio` | `backward` | 关闭 |
+
+读请求只服务 `rules.effective_adjust_modes(caps) = caps.supported_adjust_modes & M1_ADJUST_MODES` 里的模式；`tick` 和七周期以外的周期只支持 `NONE`（`rules.check_adjust_mode`）。其余一律 `E_ADJUST_UNSUPPORTED`，数据源即使声明了 `BACK_RATIO` 也会被硬上限挡住。
+
+**七周期与历史规则函数**（`rules.py`，实盘与回测共用，纯整数运算）：
+
+- `BAR_PERIODS`、`TRIGGER_PERIOD_MINUTES`、`is_bar_period`；`trading_day_of_us(ts)`：UTC+8 的日期，不判断是否交易日；
+- `bar_windows(day, period)`（含 `"1d"`）；`window_for_event_us` / `windows_for_event_us`：先判闭时段，再整数定位；`windows_enclosing(day, ts)`：数值上 `start < ts < end` 的窗口，午休里的时刻只命中 `1d`；`windows_touched(day, lo, hi)`：闭区间 `[lo, hi]` 内任一时段内时刻所属的窗口，`hi = None` 表示 +∞；`periods_due_at(day, end_us)`：在同一时刻到期的周期，由短到长；
+- `rollup_bar(children, *, period, start_us, end_us)`：子 bar 必须同标的、同源、同一个更短的周期，全部定稿且完整，并恰好铺满父窗口在时段内的部分（日线按两个时段铺满，不要求午休有子 bar），否则抛错，由调用方把父窗口记成缺口；只用于历史层和回测数据集，实时层不上卷；
+- `history_period_source(caps, period)`：`NATIVE` / `ROLLUP` / `None`（`None` 即 `E_UNSUPPORTED`）；`rollup_child`、`requires_anchor_day`、`DATA_ERROR_RETRYABLE`。
+
+**行情读错误码**（`DataErrorCode`；qp-data、回测行情与策略宿主共用，原样交给策略）：
+
+| 错误码 | 含义 | 能否重试 |
+|---|---|---|
+| `E_ADJUST_UNSUPPORTED` | 数据源未声明该模式、超出 `M1_ADJUST_MODES`，或 `tick`/词表外周期请求复权 | 否 |
+| `E_ADJUST_RANGE` | 上游复权价非正或超出整数范围 | 否 |
+| `E_BAD_DATA` | 上游负载损坏：缺列、非法类型、整日块未定稿、窗口边界不合法、回显的模式与请求不符 | 否 |
+| `E_SNAPSHOT_EXPIRED` | 快照早于当前交易日的屏障，或读的过程中换了代 | 之后的回调可以 |
+| `E_HISTORY_UNAVAILABLE` | 上游历史拉取失败、当日前缀拿不全，或 `FRONT_RATIO` 锚日核对失败 | 是 |
+| `E_HISTORY_CONFLICT` | 被淘汰后重新加载的历史块与摘要不一致 | 否，需要换实例 |
+| `E_HISTORY_UNPROVABLE` | 需要上游定稿历史，而数据源没有声明 `stable_final_history` | 否，需要数据源声明该能力 |
+| `E_UNSUPPORTED` | 需要上游定稿历史，而该周期既不是原生的也没有上卷许可；先于 `E_HISTORY_UNPROVABLE` 判断 | 否 |
+| `E_CAPACITY` | 单次读、历史层或摘要表超过上限；窗口订阅的格数超过 `max_window_cells` | 否 |
+| `E_CALENDAR` | 日历没有覆盖到今天，没有读锚日 | 日历更新后可以 |
 
 ## 7. 共享 `qp_contracts.wire` 严格帧格式
 

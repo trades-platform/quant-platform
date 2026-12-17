@@ -22,7 +22,7 @@ flowchart TB
   subgraph DATA_PROC["子进程 qp-data (继承 qp-exec Job · 仅解 secrets[data] · 无独立管理口)"]
     TF_AD["qp_data.sources.tickflow<br/>(SIGNAL 主源, extra: tickflow)"]
     QPD_AD["QmtMarketDataSource<br/>(qmt_qpd, 策略参考/历史兜底)"]
-    AGG["SourceRouter + 唯一多周期 Bar 聚合与封窗<br/>换源(SOURCE_CHANGED+GAP) / 重连(仅GAP)"]
+    AGG["SourceRouter + 唯一七周期 Bar 聚合与封窗<br/>交易日屏障 + 历史层(源头直取复权)<br/>换源(SOURCE_CHANGED+GAP) / 重连(仅GAP)"]
     FEED["回环 TCP DataFeed + WindowFeed (127.0.0.1)"]
     TF_AD & QPD_AD --> AGG --> FEED
   end
@@ -51,7 +51,7 @@ flowchart TB
 
 ## 2. `qp_data`：多源信号分流与回环 TCP `DataFeed`
 
-`qp_data` 分为四个子包：`qp_data.client`（轻量订阅端，R6 禁重依赖，供策略宿主使用）、`qp_data.service`（`SourceRouter` + 唯一 Bar 聚合器 + 回环 TCP 服务器，由 qp-exec 派生为子进程 `qp data run`）、`qp_data.sources.<name>`（外部 `SIGNAL` 适配器如 `tickflow`，每源一个 extra）与 `qp_data.store`（M2 Parquet/DuckDB 列存）。
+`qp_data` 分为四个子包：`qp_data.client`（轻量订阅端，R6 禁重依赖，供策略宿主使用）、`qp_data.service`（`SourceRouter` + 唯一 Bar 聚合器 + 交易日屏障 + 历史层与统一读路径 + 回环 TCP 服务器，由 qp-exec 派生为子进程 `qp data run`）、`qp_data.sources.<name>`（外部 `SIGNAL` 适配器如 `tickflow`，每源一个 extra）与 `qp_data.store`（M1 内存 `LiveDayStore` / `HistoryStore`；M2 Parquet/DuckDB 列存）。
 
 ### 2.1 `SIGNAL` vs `REFERENCE` 双角色红线
 
@@ -67,16 +67,89 @@ flowchart TB
    - `tickflow` 若上游提供单调序号则直映 `Quote.(src_gen, src_seq)`，兼检上游丢包与下行丢帧；无原生序号则依赖心跳与时间戳间隔；
    - `qmt_qpd` 因 SDK `gen.quotes` 为 per-symbol 最新值合并缓冲，本地 `(src_gen, src_seq)` 仅检下行丢帧与旧 `src_gen` 迟到，上游断流靠 `Quote.stale`、重连 `src_gen += 1` 与 `exch_ts_ms` 间隔；
    - `Bar` 回调按 `TradingCalendar` 交易窗口连续性 + `src_gen` 单调性检缺口，丢弃旧 `src_gen` 并标 `GAP`。
-2. **唯一多周期 Bar 聚合、封窗与防混料**：
-   - `qp_data.service` 是全平台唯一分钟与跨周期 Bar 聚合点（策略严禁自行合 Bar）；窗口严格按 `qp_contracts.rules.bar_windows`（A 股 09:30–11:30、13:00–15:00 时段起点锚定；M1 开放 `5m` 48 窗与 `60m` 4 窗；普通窗 `[start, end)`、11:30/15:00 尾窗 `[start, end]`，过滤 `stale=True` 与非交易时段），同一窗口只允许来自单一 `(source, src_gen)`；
-   - **封窗与缺失结论**：有上游真实完整性证明（尾窗须覆盖到 `T` 本身）按 `WATERMARK` 封窗，否则一律在固定截止 `T + allowed_lateness`（`allowed_lateness > 0`，确保 `released_us > T`）按 `DEADLINE` 封窗（11:30/15:00 无下笔行情照常按钟封窗）；每个 `(周期, 标的)` 恰出一根真实 `Bar(final=True)` 或一条显式 `Missing`（`SUSPENDED` / `NO_TRADE` / `NO_DATA` / `GAP` / `PARTIAL_START`，绝不填 0 或昨收）；每个封窗批次编单调 `feed_seq` 并随批次与心跳发送 `delivered_upto` 供宿主冻结回调快照，拉取请求携带 `(feed_instance, visible_seq)`；
-   - **换源 vs 同源重连统一口径**：① 截断旧窗口并重置累计 `volume`/`amount_e4` 差分基线；② 被打断的各周期窗口（含包含该区间的 `60m`）均标 `complete = False`（不混入新来源数据）；③ **换供应商**（数据源名变更）先于受影响闭合回调发 `SOURCE_CHANGED` + `GAP` 且切换后首根 bar 标 `source_changed = True`；**同源重连**（数据源名不变、`src_gen += 1`）**只发 `GAP`，不发 `SOURCE_CHANGED`**；④ `BarBatch`/`TickBatch` 携带逐行 `sources`、`derivations`（`NATIVE | AGGREGATED | STORE`）、`segments` 与 `gaps`，`require_single_source = True` 跨源直接报错。
+2. **唯一七周期 Bar 聚合、封窗与防混料**：
+   - `qp_data.service` 是全平台唯一 Bar 聚合点（策略严禁自行合 Bar）：`BarAggregator` **恒定聚合全部七个周期**（`1m`/`5m`/`15m`/`30m`/`60m`/`120m`/`1d`，不按订阅启停），各周期直接从报价累加、不从 `1m` 上卷，且只处理 `NONE` 原价；窗口严格按 `qp_contracts.rules.bar_windows`（A 股 09:30–11:30、13:00–15:00 时段起点锚定，每标的每天 319 个窗口，见 02 §5；普通窗 `[start, end)`、11:30/15:00 尾窗 `[start, end]`，过滤 `stale=True` 与非交易时段），同一窗口只允许来自单一 `(source, src_gen)`；原生 `on_bar` 按自身周期原样落位，未定稿（`final` 不是 `True`）或边界不属于 `bar_windows` 的一律拒收计数；
+   - **封窗与缺失结论**：有上游真实完整性证明（尾窗须覆盖到 `T` 本身）按 `WATERMARK` 封窗，否则一律在固定截止 `T + allowed_lateness`（`allowed_lateness > 0`，确保 `released_us > T`）按 `DEADLINE` 封窗（11:30/15:00 无下笔行情照常按钟封窗）；同一时刻到期的周期（`rules.periods_due_at`）一起封、共占一个 `feed_seq`、切片由短到长；每个 `(周期, 标的)` 恰出一根真实 `Bar(final=True)` 或一条显式 `Missing`（`SUSPENDED` / `NO_TRADE` / `NO_DATA` / `GAP` / `PARTIAL_START`，绝不填 0 或昨收）；每个封窗批次编单调 `feed_seq` 并随批次与心跳发送 `delivered_upto` 供宿主冻结回调快照，拉取请求携带 `(feed_instance, visible_seq)`；
+   - **不完整窗口的两条规则**（取并集；只作用于尚未封窗的窗口，已封的不改、不重发）：
+     - **规则 A（一个窗口只有一个来源）**：源或 `src_gen` 在窗口内部（数值上 `start < ts < end`，`rules.windows_enclosing`）变化时，窗口截断在变化之前、`complete = False`，不再接收新来源的数据；午休里的变化落在日线内部，所以打断日线；
+     - **规则 B（可能丢失成交的区间）**：每个标的维护闭区间 `[lo, hi]`，凡拥有其中某个时段内时刻的窗口都不完整（`rules.windows_touched`）。三种触发：盘中才开始观察 `[当日开盘, 首笔有效报价]`；换源或重连 `[旧来源最后一笔可信报价, 新来源首笔有效报价]`；序号跳号或报价间隔超过 `max_quote_gap_ms` `[上一笔报价, 当前报价]`。首笔报价到来前 `hi = +∞`，期间封窗的窗口都受影响；重建基线的那笔报价只建立基线，它带的累计量不计入任何 bar；只有开盘前就建立的轨迹才以确知的零为基线；
+     - **结论**：盘中才开始观察造成的，推送 `Missing(PARTIAL_START)`、不出 bar，`Live(D)` 用同一个 `publish_seq` 记缺口；其余情况，窗口里有打断之前的旧段就产出 `complete = False` 的 bar（不与新来源合并），什么都没有就是 `Missing(GAP)`；
+   - **观察按标的记，交易日内粘性**：判定用数据服务对该标的的实际观察起点，不是宿主的订阅时刻，宿主断开重连不重置观察。**接管点**是标的进入行情订阅的时刻（服务启动时已在订阅中的标的即服务启动时刻）；结束时刻不晚于接管点的窗口不归实时层，规则 B 不标它们，由当日前缀提供（§2.5）；
+   - **换源 vs 同源重连统一口径**：① 截断旧窗口并重置累计 `volume`/`amount_e4` 差分基线；② 受影响的各周期窗口按规则 A、B 标 `complete = False`（不混入新来源数据）；③ **换供应商**（数据源名变更）先于受影响闭合回调发 `SOURCE_CHANGED` + `GAP` 且切换后首根 bar 标 `source_changed = True`；**同源重连**（数据源名不变、`src_gen += 1`）**只发 `GAP`，不发 `SOURCE_CHANGED`**；④ `BarBatch`/`TickBatch` 携带逐行 `sources`、`derivations`（`NATIVE | AGGREGATED | STORE`）、`segments` 与 `gaps`，`require_single_source = True` 跨源直接报错（只比较来源，同一数据源的原生、聚合与上卷 bar 同批不算混源）。
 
 ### 2.3 `qp-data` 子进程控制、无独立管理管道与 `feed_changed`
 
 - **控制通道**：`qp-data` 不暴露独立管理端口，经与父进程 `qp-exec` 的 stdio 控制通道上报 `ready{feed_addr, run_id}` 及 1 Hz 健康帧（自带 `qp-data` 自身 `sampled_us`、各源 `sources[]` 水位证明能力/按封窗方式计数/迟到条数与分页订阅者指标，qp-exec 原样转存供 `runtime_info` 与 `data_subscribers` 展示）。
 - **换源与重启**：M1 `SIGNAL` 数据集静态绑定单一源；换源 = 改配置 + 经 `qp-ctl` 发 `data_restart(run_id)` 让 qp-exec 重启 `qp-data` 子进程（不连带 qp-exec）。重启后 qp-exec 通过 `qp-link` 有序控制帧 `feed_changed{addr, instance}` 通知全部策略宿主切换到新实例（以 **`instance` 变化**为准，即便端口复用亦丢弃旧实例迟到数据、重新订阅 `WindowFeed`、重置累计基线并向策略发 `GAP`，数据源变更另发 `SOURCE_CHANGED`）。
-- **M1 vs M2**：M1 用本机回环 TCP（`127.0.0.1`）+ 按需缓存 + 静态单源；M2 增加 `qp_data.store`（原始不复权 Parquet + 独立除权因子表 + DuckDB 动态复权）、ZMQ PUB/SUB 实时总线与带 `failback_stable_ms` 的优先级自动主备切换。
+- **M1 vs M2**：M1 用本机回环 TCP（`127.0.0.1`）+ 内存实时层与历史层（§2.5）+ 静态单源；M2 增加 `qp_data.store` 历史落盘（Parquet + DuckDB，与内存历史层一样只保存数据源给出的价格，平台永不本地计算复权）、ZMQ PUB/SUB 实时总线与带 `failback_stable_ms` 的优先级自动主备切换。
+
+### 2.4 读锚日与交易日屏障
+
+- **读锚日 `D`**（`qp_data.client.protocol.read_anchor_day`，数据服务与客户端共用；不同于 `SessionCalendar.trading_day()`，后者对非交易日仍返回 `None`）：交易所本地日期（UTC+8）是交易日时 `D` 就是这一天（从 00:00 起）；不是交易日时 `D` 是日历里它之前最近的交易日（周末读到的 `D` 是周五，基准也是周五，周一的除权到周一才生效）；日历没有覆盖这一天（早于首日、晚于末日或日历为空）时**没有读锚日**：不切日，不再往旧交易日里聚合，七周期的读请求报 `E_CALENDAR`。
+- **`ensure_day(now)`** 幂等，是每个入口的第一步：读请求、报价、原生 bar、订阅、封窗检查、心跳、新连接握手、换源与重连。交易日不等于 `D` 的报价和原生 bar 在路由写健康状态和 `src_gen` **之前**就丢弃并计数。发现 `D` 变了就同步执行 `roll_to(D)`，不等待任何 I/O、不依赖任何上游调用成功：
+  1. `BarAggregator.reset_day(D)`：清空当日窗口状态、每个标的的轨迹（累计量基线、序号、时间戳）以及停牌与无成交标记，保留当前绑定的源和尚未消费的 `source_changed` 标记；
+  2. 丢弃 `Live(P)` 和 `P` 的当日前缀（`P` 为上一个交易日）；
+  3. **无条件清空 `HistoryStore` 中全部 `FRONT` / `FRONT_RATIO` 块及其淘汰摘要**，以及全部锚日核对状态（`NONE` 块与摘要保留），此后任何 `FRONT_RATIO` 读都拿不到以 `P` 为基准的旧缓存，也不会因除权后价格变化误报 `E_HISTORY_CONFLICT`；
+  4. 暂存区里属于 `P` 的 `NONE` 块逐块重新校验，通过的转正进 `HistoryStore`，其余丢弃；
+  5. 分配 `epoch_seq(D)`：换日和封窗共用唯一的序号分配点，一次分配里原子地记录该序号、推进全局连续水位、对每条现有连接 `mark_sent`，此后新连接握手的基线水位已包含它；随后回收此前的序号索引，计数器本身单调不清零；
+  6. 从此刻起按当前行情订阅重新登记各标的的观察起点；盘后、盘前任务到点再启动（§2.5）。
+- **代** `generation = (D, 换日次数)`。读请求入口记下代，`visible_seq < epoch_seq(D)` 直接报 `E_SNAPSHOT_EXPIRED`；每次 `await` 恢复之后、以及响应入队之前，**先 `ensure_day`，再比较代**，变了就报 `E_SNAPSHOT_EXPIRED`、不返回数据（等上游等到午夜之后的读就是这样）。换日之后、宿主收到新水位之前派发的回调冻结的是旧序号，同样过期；过期的回调不会被改成读新代。盘后暂存、盘前预热和读穿等异步任务带着代发起，完成时代不符一律丢弃。
+- **快照的行情截止 `T(s)`** 只由序号决定：封窗序号取边界的结束时刻，没有窗口的序号（换日）沿用前一个序号的值，实例初始值为 `started_us − allowed_lateness`；从不取读请求到达时的墙钟时间。
+- **先水位，后通知**：依赖某个序号的 `RECOVERED`，在这条连接已收到包含该序号的水位之后才发。
+- **窗口订阅容量**：订阅入口检查 `len(symbols) × len(periods) ≤ max_window_cells`（超出报 `E_CAPACITY`）；发送时某条连接的帧仍超过 4 MiB，只隔离这一条连接（断开让它重建），该序号不对它记成已交付，其他订阅照常收到。
+
+### 2.5 历史层与统一读路径（源头直取复权）
+
+平台不在 `qp_data` 里计算复权：`NONE` 与 `FRONT_RATIO` 历史都由上游按请求的模式直接给出。`FRONT_RATIO` 在读锚日 `D` 当天的因子恒为 1.0，所以 `D` 当天的原价就是 `D` 基准的等比前复权价，历史段可以与当日原价无缝拼接。
+
+| 空间 | 键 | 内容 | 读路径可见 | 换日时 |
+|---|---|---|---|---|
+| `Live(D)`（`LiveDayStore`） | `(symbol, period)` | 当日已封窗的 `NONE` bar 和缺口，都带 `publish_seq` | 是，按 `visible_seq` | 整体丢弃 |
+| `HistoryStore` | `(source_id, symbol, period, adjust_mode, trading_day)`，前复权块另带 `anchor_day = D` | 交易日早于 `D` 的整日定稿块，写入后不可变 | 是 | `NONE` 保留；`FRONT` / `FRONT_RATIO` 清空 |
+| 暂存区 | 同上，只有 `NONE` | 盘后拉到的当天 `NONE` 整日块 | **否** | 校验后转正，或丢弃 |
+| 当日前缀 | `(source_id, symbol, period)` | `D` 当天开盘到 `cut` 的 `NONE` 定稿块，记下已取到的截止 | 是，按 `cut` 截取 | 丢弃 |
+
+- **容量**：`history_max_rows`（默认 400 万行）超出时按序列最近访问时间整序列淘汰，先核算再淘汰，放不下就原样不动；被淘汰的块留下 8 字节规范内容摘要（覆盖行、缺口和上卷子块的摘要），以后重新加载的块与摘要不一致报 `E_HISTORY_CONFLICT`。摘要表（`max_digests`，默认 100 万）在一个实例里不淘汰，满了以后不再淘汰任何块，需要腾空间的加载报 `E_CAPACITY`。单次读超过 `max_read_rows`（默认 20 万行）也报 `E_CAPACITY`。
+- **准入条件 `caps.stable_final_history`**：未声明时，需要交易日早于 `D` 的行或当日前缀的读一律报 `E_HISTORY_UNPROVABLE`（不是降低保证后照常返回），只需要 `Live(D)` 的读正常，也不做盘后暂存、读穿和上卷。判断顺序固定：读锚日（`E_CALENDAR`）→ 复权模式门控（`E_ADJUST_UNSUPPORTED`，02 §6.4）→ 周期来源（`E_UNSUPPORTED`）→ 准入条件（`E_HISTORY_UNPROVABLE`）。
+- **周期来源**：周期在 `native_bar_periods` 里就直接拉原生的；`rollup_pairs` 里有 `(周期, 子周期)` 且子周期是原生的，就拉同一 `adjust_mode` 的子周期再用 `rules.rollup_bar` 同日汇总（`120m` 与 `1d` 都不跨交易日，同一天内各子 bar 的复权基准相同，汇总精确成立），子 bar 没铺满或不完整的父窗口记缺口；否则 `E_UNSUPPORTED`。上卷只用于历史层。
+
+**统一读路径**（`HistoryService.read`；七个周期的 `bars()` 与 `history()` 走同一个函数，结果由三段在时间上互不重叠的数据拼成）：
+
+1. **历史段**：交易日早于 `D` 的整日块，从 `HistoryStore` 按块取，缺的块带 `adjust_mode` 经加载器读穿（淘汰过的要过摘要比对）。
+2. **当日前缀**：`D` 当天结束时刻不晚于 `cut = min(T(s), 该标的接管点)` 的窗口（没进行情订阅的标的接管点按 +∞），从同一数据源的 `NONE` 定稿数据补；`NONE` 与 `FRONT_RATIO` 用同一份。上游给不出 `[开盘, cut]` 整段通过校验的定稿数据就报 `E_HISTORY_UNAVAILABLE`，不返回较短的前缀。收盘后冷启动时 `T(s)` 晚于 15:00，整个读锚日都读得到。
+3. **实时段**：`Live(D)` 里 `publish_seq ≤ visible_seq`、且结束时刻晚于 `cut` 的行和缺口，`NONE` 与 `FRONT_RATIO` 都直接拼接。
+
+`history([start, end))` 取 `start ≤ bar_start < end` 的行；`bars(count)` 先取当天，不够再按 `count ÷ 每日窗口数` 估算回看的交易日数逐批向前取历史块，数据源确实没有更早的历史（如新上市）时返回少于 `count` 的行。批次标记 `adjust_mode = 请求模式`，前复权批次带 `anchor_day = D`；`require_single_source` 只比较来源。七周期以外的周期和 `tick` 仍走直通路径，只支持 `NONE`，可见范围用 `T(s)` 栅栏。
+
+**加载器**（`HistoryLoader`，盘后、盘前和读穿共用，是服务里唯一向上游发 `history` 的地方）：相同的 `(source_id, symbol, period, adjust_mode, 区间)` 只发一次、并发请求共享结果；并发上限默认 4，`qmt_qpd` 另受 `HeavyGateGuard` 限流；**只用绑定的 `SIGNAL` 源**，从不使用兜底源；原样透传 `adjust_mode`；分钟线按 ≤ 31 个自然日、日线按 ≤ 3660 天拆页。入库校验任一条不满足就整块拒收，不部分接受：
+
+- 源、标的、周期、`adjust_mode` 与请求一致；列齐全且等长，行按起点严格递增；
+- OHLC 全部为正（复权模式报 `E_ADJUST_RANGE`，原价报 `E_BAD_DATA`），成交量与金额非负；每一行都是 `bar_windows(day, period)` 的窗口；
+- `final` 必须是布尔值，负责范围内的行必须已定稿（整日块报 `E_BAD_DATA`，当日前缀报 `E_HISTORY_UNAVAILABLE`）；
+- 请求失败或答复不完整是“没拿到”（上游其他错误一律映射为 `E_HISTORY_UNAVAILABLE`），不记成空块；
+- 负责范围内数据里没有的窗口显式记成缺口，范围外的不碰：整日块负责全天，当日前缀负责结束时刻不晚于 `cut` 的窗口。
+
+**三个时点**（只在声明了 `stable_final_history` 时执行；都只影响 `SIGNAL` 侧，不阻塞定点触发、不冻结账户、不触发换源）：
+
+| 时点 | 做什么 | 失败时 |
+|---|---|---|
+| 当天盘后（15:00 后再等 `post_close_delay`，默认 30 分钟） | 对近 `history_warm_days`（默认 5 个交易日）内读过的 `NONE` 序列，拉当天的 `NONE` 整日块放进暂存区；暂存区对读路径不可见，换日前读当天仍只读 `Live(D)`。不预拉 `FRONT_RATIO` | 跳过，次日读穿 |
+| 换日 | §2.4 的屏障 | 屏障本身不会失败 |
+| 新交易日盘前（`pre_open_ready_hms`，默认 08:45 起，15:00 前） | 补拉昨夜没转正的 `P` 的 `NONE` 块；数据源支持 `FRONT_RATIO` 时，仅对活跃预热集（近期读过的 `FRONT_RATIO` 序列加配置的 `front_warm_series`）按 `D` 基准直取历史，经锚日守卫后才缓存，不做全市场重拉 | 跳过，盘中按需读穿；`FRONT_RATIO` 读失败报 `E_HISTORY_UNAVAILABLE`，绝不回退旧基准或 `NONE` |
+
+**`FRONT_RATIO` 锚日守卫（只核对、不计算）**：防止上游尚未同步 `D` 的除权、或提前计入未来除权时把错锚数据写进缓存。
+
+- 已收到标的当天首笔有效报价（同源、非 `stale`、`prev_close_e4 > 0`）：取 `FRONT_RATIO` 历史中 `P` 的收盘价（优先日线，否则该周期 `P` 日 15:00 收盘的那根；缓存里没有就向数据源拉 `P` 这一天）与 `Quote.prev_close_e4` 比较。相等则该标的记为已核实，块可以缓存；不等则清空该标的全部 `FRONT` / `FRONT_RATIO` 块与摘要并报 `E_HISTORY_UNAVAILABLE`；暂时取不到 `P` 的收盘价则本次照常返回但不写入缓存。
+- 还没有首笔报价：调用只读 `dividend_factors(symbol, D, D)`。`D` 当天有除权，或查询失败，就照常返回但不缓存，等首笔报价再核；没有除权则暂准缓存。
+- 首笔报价到达时复核该标的已缓存的前复权块：一致记为已核实；不一致或无法核对就清空该标的全部前复权块，下次读重新加载并核对。
+
+### 2.6 线协议与数据源能力
+
+- **线协议次版本 `DATA_PROTO_MINOR = 1`**：`bars_req` / `history_req` 带 `adjust_mode`（缺省按 `NONE`，五项以外拒绝），`BarBatch` 带 `adjust_mode` 与 `anchor_day`；周期按七周期词表校验。
+- **客户端核对回显**：`adjust_mode` 与请求不符，或前复权批次的 `anchor_day` 不等于客户端用自己的日历算出的读锚日，按协议错误（`E_PROTOCOL`）处理，数据不交给策略；`tick` 答复了非 `NONE` 请求同样拒绝。这样即使对端是不认识 `adjust_mode` 的旧服务端，原价也不会被当成等比前复权价。
+- **`SourceRouter.dividend_factors`** 是只读直通，不落本地缓存；直通的 `history` 同样按 02 §6.4 门控，回显模式不符报 `E_BAD_DATA`。
+- **TickFlow 适配器**（`qp_data.sources.tickflow`）：历史走 REST `GET /v1/klines`，`adjust` 总是显式传（服务端默认是前复权），取值按 `rules.TICKFLOW_SDK_ADJUST_TYPE`。默认能力：`native_bar_periods = {1m, 5m, 15m, 30m, 60m, 1d}`、`rollup_pairs = {("120m", "60m")}`、`supported_adjust_modes = {NONE, FRONT_RATIO}`、`stable_final_history = False`——定稿不变尚未证实，所以默认只有 `Live(D)` 可读，历史段与当日前缀报 `E_HISTORY_UNPROVABLE`。该接口不返回定稿标志，适配器按“交易日早于今天，或窗口结束已过 `final_lag_us`（默认 60 秒）”置位；分钟线时间戳是窗口起点、日线是当日 00:00（UTC+8），对不上时段窗口的行整批拒收；答复行数达到 `kline_count` 上限视为可能不完整而拒收；原价必须恰好在 4 位小数以内，复权价按四舍五入转定点，非正价报 `E_ADJUST_RANGE`。
+- **`qmt_qpd` 接入要求**（适配器在 `qp_broker_qmt`）：`adjust_mode` 按 `rules.QMT_DIVIDEND_TYPE` 映射为 `dividend_type`；显式传 `fill_data=False`；`1d` 用 8 位 `YYYYMMDD`、分钟线用 14 位 `YYYYMMDDHHMMSS` 时间边界；QMT 没有原生 `120m`，用 `rollup_pairs = {("120m", "60m")}` 上卷；`float64` 单元严格转定点，缺失或非正 OHLC 拒收；不返回定稿标志时只对早于 `D` 的整日历史置位。各项能力实测通过前保持默认关闭。
 
 ## 3. `qp_monitor`：进程内独立对账器与机外死人开关
 
@@ -113,6 +186,11 @@ M1 不部署独立指标服务器与告警套件，改由 `qp-exec` 内的**独�
 2. **下单前 Bar 不可食与多周期不重算流动性**：时刻 $t$ 提交的委托只能与 `bar_start_us >= t + order_latency_us` 的新 Bar 撮合（不能食刚触发它的 5m 或包含同一区间的 60m）；5m 与 60m 是同一批成交的两种视图，撮合只使用基础执行行情与共享成交量池，多订 60m 不多吃流动性。
 3. **同 Bar 多策略共享成交量池**：竞争同一根 Bar 时按到达优先 → 价格优先 → `cid` 字典序共享 `max_participation_bp * bar.volume` 上限。
 4. **市场硬约束与缺口停撮**：遇 `Bar.complete == False`/停牌/缺口停撮；落实涨跌停、T+1/T+0、与预占一致的向上取整 `FeeSchedule` 及 **1.9s 撤单传播延迟 / `DEFERRED`**。纸面撮合不替代 E1 小额柜台核验。
+
+**回测行情的七周期与复权**：
+- `SimWindowFeed` 支持七个周期，只为有订阅或数据集里有 bar 的周期排定边界；订阅格数超过 `max_window_cells` 报 `E_CAPACITY`。完整性与实盘用同一套规则 A、B（§2.2），观察起点取模拟数据服务对该标的的观察起点，不是宿主的订阅时刻；盘中开始观察的窗口是 `PARTIAL_START` 缺口，不出 bar。
+- 推送、撮合、账本与风控只用 `SimDataset.bars` 的 `NONE` 原价。`FRONT_RATIO` 只在拉取时提供，**防未来函数**：`SimDataset.front_ratio_bars[D]` 预置“在 `D` 当天向数据源请求所得”的序列，只能含交易日早于 `D` 的 bar（含 `D` 或之后的行在构造时即拒绝）；`SimDataFeed` 只在快照的读锚日等于 `SimClock` 当前读锚日时服务 `FRONT_RATIO`，返回以 `D` 为锚的序列再接上 `D` 当天的原价，批次带 `anchor_day = D`。
+- 失败即拒绝：没有以 `D` 为锚的序列，或该序列没覆盖原价序列在 `D` 之前的全部窗口 → `E_HISTORY_UNAVAILABLE`；快照属于更早的读锚日 → `E_SNAPSHOT_EXPIRED`；日历没有覆盖当天 → `E_CALENDAR`。数据集未预置 `front_ratio_bars` 时，模拟数据源只声明 `NONE`。
 
 ### 4.3 G3 必测故障注入与断言矩阵（8 组 + 双跑等价）
 1. **`Unknown` 双分支**（服务端已落单丢 ACK vs 实际未落单）：立即 `FROZEN`、不释占不解锁、不换 `cid` 重下；
