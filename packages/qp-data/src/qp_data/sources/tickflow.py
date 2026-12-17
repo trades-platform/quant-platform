@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Protocol
 
+from qp_contracts.enums import AdjustMode, BarPeriod
 from qp_contracts.ids import SourceId, Symbol, TradingDay, is_valid
 from qp_contracts.model.caps import DataCaps
 from qp_contracts.model.market import (
@@ -23,6 +24,7 @@ from qp_contracts.model.market import (
     TickBatch,
 )
 from qp_contracts.money import to_e4
+from qp_contracts.rules import bar_windows, check_adjust_mode, is_bar_period, trading_day_of_us
 from qp_data.sources.base import (
     DataSourceError,
     ExternalSignalSourceMixin,
@@ -87,6 +89,37 @@ def _int_tuple(raw: Mapping[str, Any], key: str, *, parse_e4: bool = False) -> t
             raise DataSourceError("E_BAD_DATA", f"field '{key}[]' must be int")
         out.append(x)
     return tuple(out)
+
+
+def _req_bool(raw: Mapping[str, Any], key: str) -> bool:
+    """Strict boolean: a missing key or any non-bool (e.g. the string "false") is malformed, never True."""
+    if key not in raw:
+        raise DataSourceError("E_BAD_DATA", f"missing required bool field '{key}'")
+    val = raw[key]
+    if not isinstance(val, bool):
+        raise DataSourceError("E_BAD_DATA", f"field '{key}' must be a JSON boolean")
+    return val
+
+
+def _opt_bool(raw: Mapping[str, Any], key: str, *, default: bool) -> bool:
+    if key not in raw:
+        return default
+    return _req_bool(raw, key)
+
+
+def _check_bar_rows(period: str, bars: Sequence[Bar]) -> None:
+    """Rows strictly increasing without duplicates; seven-period rows exactly on their session windows."""
+    for prev, cur in zip(bars, bars[1:], strict=False):
+        if cur.bar_start_us <= prev.bar_start_us:
+            raise DataSourceError("E_BAD_DATA", "bar rows must be strictly increasing by bar_start_us")
+    if not is_bar_period(period):
+        return
+    for bar in bars:
+        day = trading_day_of_us(bar.bar_start_us)
+        if (bar.bar_start_us, bar.bar_end_us) not in bar_windows(day, period):
+            raise DataSourceError(
+                "E_BAD_DATA", f"bar row ({bar.bar_start_us}, {bar.bar_end_us}) is not a {period} window"
+            )
 
 
 class TickFlowTransport(Protocol):
@@ -166,6 +199,11 @@ class TickFlowConfig:
     supports_tick_history: bool = True
     poll_interval_ms: int = 1000
     timeout_s: float = 5.0
+    # History capabilities stay closed until verified against the live service.
+    native_bar_periods: frozenset[BarPeriod] = frozenset()
+    rollup_pairs: frozenset[tuple[BarPeriod, BarPeriod]] = frozenset()
+    stable_final_history: bool = False
+    supported_adjust_modes: frozenset[AdjustMode] = frozenset({"NONE"})
 
     def __post_init__(self) -> None:
         if not is_valid("source_id", self.source_id):
@@ -175,6 +213,9 @@ class TickFlowConfig:
             raise ValueError("max_symbols_per_call must be >= 1")
         if self.poll_interval_ms < 1:
             raise ValueError("poll_interval_ms must be >= 1")
+        if self.supported_adjust_modes != frozenset({"NONE"}):
+            # REST v1/history has no verified adjustment parameter yet: never label unadjusted rows as adjusted.
+            raise ValueError("TickFlow serves only NONE until its REST adjustment parameter is verified")
 
 
 class _TickFlowSubscription:
@@ -230,11 +271,19 @@ class TickFlowSource(ExternalSignalSourceMixin):
         return self._src_gen
 
     def caps(self) -> DataCaps:
-        return self._make_signal_caps(
+        base = self._make_signal_caps(
             max_symbols_per_call=self._config.max_symbols_per_call,
             has_native_seq=self._config.has_native_seq,
             supports_tick_history=self._config.supports_tick_history,
         )
+        fields: dict[str, Any] = {name: getattr(base, name) for name in DataCaps.__struct_fields__}
+        fields.update(
+            native_bar_periods=self._config.native_bar_periods,
+            rollup_pairs=self._config.rollup_pairs,
+            stable_final_history=self._config.stable_final_history,
+            supported_adjust_modes=self._config.supported_adjust_modes,
+        )
+        return DataCaps(**fields)
 
     def _check_open(self) -> None:
         if self._closed:
@@ -252,6 +301,8 @@ class TickFlowSource(ExternalSignalSourceMixin):
         symbol = req.symbols[0]
         if req.period == "tick" and not self._config.supports_tick_history:
             raise DataSourceError("E_UNSUPPORTED", "tick history disabled in TickFlowConfig")
+        if check_adjust_mode(self.caps(), req.period, req.adjust_mode) is not None:
+            raise DataSourceError("E_ADJUST_UNSUPPORTED", f"{req.period} history as {req.adjust_mode} is not served")
 
         payload = await self._transport.get_json(
             "v1/history",
@@ -297,40 +348,47 @@ class TickFlowSource(ExternalSignalSourceMixin):
                 gaps=gaps,
             )
 
-        raw_bars = payload.get("bars", [])
+        if "bars" not in payload:
+            # A missing key is a failed load, never an empty answer.
+            raise DataSourceError("E_BAD_DATA", "bar history response lacks 'bars'")
+        raw_bars = payload["bars"]
         if not isinstance(raw_bars, list):
             raise DataSourceError("E_BAD_DATA", "bar history 'bars' must be list")
         bars: list[Bar] = []
         for row in raw_bars:
             if not isinstance(row, Mapping):
                 raise DataSourceError("E_BAD_DATA", "bar row must be object")
-            open_e4 = _opt_e4(row, "open_e4", "open")
-            high_e4 = _opt_e4(row, "high_e4", "high")
-            low_e4 = _opt_e4(row, "low_e4", "low")
-            close_e4 = _opt_e4(row, "close_e4", "close")
-            if open_e4 is None or high_e4 is None or low_e4 is None or close_e4 is None:
-                raise DataSourceError("E_BAD_DATA", "bar row missing OHLC price")
-            amt_e4 = _opt_e4(row, "amount_e4", "amount")
-            bars.append(
-                Bar(
-                    symbol=symbol,
-                    period=req.period,
-                    bar_start_us=_req_int(row, "bar_start_us"),
-                    bar_end_us=_req_int(row, "bar_end_us"),
-                    open_e4=open_e4,
-                    high_e4=high_e4,
-                    low_e4=low_e4,
-                    close_e4=close_e4,
-                    volume=_req_int(row, "volume"),
-                    amount_e4=0 if amt_e4 is None else amt_e4,
-                    source=self._source_id,
-                    src_gen=self._src_gen,
-                    derivation="NATIVE",
-                    final=bool(row.get("final", True)),
-                    complete=bool(row.get("complete", True)),
-                )
-            )
+            bars.append(self._bar_row(symbol, req.period, row))
+        _check_bar_rows(req.period, bars)
         return build_bar_batch(symbol, req.period, bars, gaps=gaps)
+
+    def _bar_row(self, symbol: Symbol, period: str, row: Mapping[str, Any]) -> Bar:
+        open_e4 = _opt_e4(row, "open_e4", "open")
+        high_e4 = _opt_e4(row, "high_e4", "high")
+        low_e4 = _opt_e4(row, "low_e4", "low")
+        close_e4 = _opt_e4(row, "close_e4", "close")
+        if open_e4 is None or high_e4 is None or low_e4 is None or close_e4 is None:
+            raise DataSourceError("E_BAD_DATA", "bar row missing OHLC price")
+        if min(open_e4, high_e4, low_e4, close_e4) < 1:
+            raise DataSourceError("E_BAD_DATA", "bar row has a non-positive OHLC price")
+        amt_e4 = _opt_e4(row, "amount_e4", "amount")
+        return Bar(
+            symbol=symbol,
+            period=period,
+            bar_start_us=_req_int(row, "bar_start_us"),
+            bar_end_us=_req_int(row, "bar_end_us"),
+            open_e4=open_e4,
+            high_e4=high_e4,
+            low_e4=low_e4,
+            close_e4=close_e4,
+            volume=_req_int(row, "volume"),
+            amount_e4=0 if amt_e4 is None else amt_e4,
+            source=self._source_id,
+            src_gen=self._src_gen,
+            derivation="NATIVE",
+            final=_req_bool(row, "final"),
+            complete=_opt_bool(row, "complete", default=True),
+        )
 
     async def subscribe_quotes(
         self,

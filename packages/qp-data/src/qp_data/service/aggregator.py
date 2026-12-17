@@ -1,4 +1,22 @@
-"""Single authoritative 5m/60m bar aggregator, anti-mixing protocol, and WATERMARK/DEADLINE sealer (doc/05 §2.2)."""
+"""Single authoritative seven-period bar aggregator, completeness rules A/B, and WATERMARK/DEADLINE sealer.
+
+All seven bar periods are always aggregated straight from quotes (never rolled up from 1m) and only on
+unadjusted prices. A window is incomplete when either rule hits it before it is sealed:
+
+- Rule A (one source per window): a source / `src_gen` change at `ts` numerically inside a window
+  (`start < ts < end`) truncates it there; it takes no input from the new source.
+- Rule B (possible lost trades): per symbol a closed interval `[lo, hi]`; every window owning some in-session
+  instant of it is incomplete. Triggers: observation starting mid-day (`[day open, first quote]`, reported as
+  PARTIAL_START with no bar), source change / reconnect (`[gap start, first quote of the new source]`), and
+  sequence drops / over-long quote gaps (`[previous quote, current quote]`). Until the closing quote arrives
+  `hi` is +inf, so every window sealed meanwhile is affected.
+
+Observation is per symbol and sticky within the trading day: the takeover point is when the symbol entered
+the quote subscription (service start for symbols subscribed at start). Windows ending at or before it are not
+the live layer's responsibility. Only tracks established before the day's open start from a known zero baseline.
+Every input whose trading day differs from the current day D is dropped before any state is touched; the
+router rolls days via `reset_day`.
+"""
 
 from __future__ import annotations
 
@@ -10,11 +28,23 @@ from qp_contracts.enums import Derivation
 from qp_contracts.ids import SourceId, Symbol, TradingDay
 from qp_contracts.model.market import Bar, DataStatusEvent, Quote, TradingCalendar
 from qp_contracts.model.trigger import Missing, MissingReason, PeriodSlice, SealReason, TriggerPeriod
-from qp_contracts.rules import TRIGGER_PERIOD_MINUTES, bar_windows, cn_a_sessions, window_for_event_us
-from qp_data.client.calendar import exchange_trading_day
+from qp_contracts.rules import (
+    BAR_PERIODS,
+    TRIGGER_PERIOD_MINUTES,
+    bar_windows,
+    cn_a_sessions,
+    is_bar_period,
+    periods_due_at,
+    trading_day_of_us,
+    windows_enclosing,
+    windows_for_event_us,
+    windows_touched,
+)
+from qp_data.client.protocol import read_anchor_day
 
-SUPPORTED_PERIODS: tuple[TriggerPeriod, ...] = ("5m", "60m")
+SUPPORTED_PERIODS: tuple[TriggerPeriod, ...] = BAR_PERIODS
 WindowKey = tuple[TradingDay, TriggerPeriod, int, int]
+Mark = Literal["PARTIAL", "GAP"]
 
 
 @dataclass
@@ -82,13 +112,19 @@ class _WindowAcc:
 
 @dataclass
 class _SymbolTrack:
-    last_day: TradingDay | None = None
     last_source: SourceId | None = None
     last_src_gen: int | None = None
     last_src_seq: int | None = None
     last_exch_ts_ms: int | None = None
+    # None = baseline unknown: the next quote only establishes it (its cumulative volume is never counted).
     cum_baseline: tuple[int, int] | None = (0, 0)
     stale_active: bool = False
+    # Open rule-B intervals `[lo, +inf)` closed by the quote that re-establishes the baseline.
+    pending: dict[Mark, int] = field(default_factory=dict)
+
+
+def _baseline_known(track: _SymbolTrack) -> bool:
+    return track.cum_baseline is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +139,18 @@ class SealedWindow:
     no_trade: frozenset[Symbol]
     gapped: frozenset[Symbol]
     window_gapped: bool
+    # Observation started mid-day for these symbols: no bar, PARTIAL_START.
+    partial_start: frozenset[Symbol] = frozenset()
+    # Symbols the aggregator knew when sealing; unknown symbols take the `default_*` verdicts.
+    known: frozenset[Symbol] = frozenset()
+    default_partial: bool = False
+    default_gap: bool = False
+
+    def is_partial(self, symbol: Symbol) -> bool:
+        return symbol in self.partial_start or (symbol not in self.known and self.default_partial)
+
+    def is_gapped(self, symbol: Symbol) -> bool:
+        return self.window_gapped or symbol in self.gapped or (symbol not in self.known and self.default_gap)
 
 
 @dataclass
@@ -115,15 +163,14 @@ class SourceSealStats:
 
 @dataclass
 class BarAggregator:
-    """Sole platform multi-period (5m/60m) bar aggregator and window sealer.
+    """Sole platform seven-period bar aggregator and window sealer for the current trading day D.
 
     Enforces:
-    - CN_A session-anchored windows: regular [start, end), 11:30/15:00 tail [start, end]
+    - CN_A session-anchored windows: regular [start, end), 11:30/15:00 tail [start, end]; daily = both sessions
     - Single (source, src_gen) per window — zero cross-source mixing
-    - Source switch -> SOURCE_CHANGED + GAP, truncate open windows (5m + enclosing 60m),
-      reset cumulative diff baseline, mark interrupted complete=False, first clean bar source_changed=True
-    - Same-source reconnect -> GAP ONLY (never SOURCE_CHANGED), truncate & reset baseline
-    - WATERMARK seal (tail requires inclusive coverage to T) vs DEADLINE seal at T + allowed_lateness_us
+    - Source switch -> SOURCE_CHANGED + GAP; same-source reconnect -> GAP only; both apply rules A and B
+    - WATERMARK seal (tail requires inclusive coverage to T) vs DEADLINE seal at T + allowed_lateness_us,
+      advanced by a boundary cursor; periods closing at the same boundary seal together, short to long
     """
 
     calendar: TradingCalendar
@@ -132,10 +179,21 @@ class BarAggregator:
     max_quote_gap_ms: int | None = None
     active_source: SourceId | None = None
     active_src_gen: int = 0
+    dropped_off_day: int = 0
+    rejected_bars: int = 0
+    _day: TradingDay | None = None
+    _open_us: int = 0
+    _session_ends: frozenset[int] = frozenset()
+    _boundaries: list[tuple[int, tuple[TriggerPeriod, ...]]] = field(default_factory=list)
+    _cursor: int = 0
+    _default_takeover_us: int = 0
+    _takeover: dict[Symbol, int] = field(default_factory=dict)
+    _global_gap_lo: int | None = None
     _supports_watermark: dict[SourceId, bool] = field(default_factory=dict)
     _tracks: dict[Symbol, _SymbolTrack] = field(default_factory=dict)
-    _accs: dict[tuple[WindowKey, Symbol], _WindowAcc] = field(default_factory=dict)
+    _accs: dict[WindowKey, dict[Symbol, _WindowAcc]] = field(default_factory=dict)
     _interrupted_windows: dict[WindowKey, set[Symbol] | None] = field(default_factory=dict)
+    _marks: dict[WindowKey, dict[Symbol, Mark]] = field(default_factory=dict)
     _sealed: dict[WindowKey, SealedWindow] = field(default_factory=dict)
     _suspended: set[Symbol] = field(default_factory=set)
     _explicit_no_trade: set[tuple[Symbol, TriggerPeriod, int]] = field(default_factory=set)
@@ -143,15 +201,69 @@ class BarAggregator:
     _global_source_changed_source: SourceId | None = None
     _source_changed_emitted: set[tuple[Symbol, TriggerPeriod, SourceId]] = field(default_factory=set)
     _last_bar_end: dict[tuple[Symbol, TriggerPeriod], int] = field(default_factory=dict)
-    _known_days: set[TradingDay] = field(default_factory=set)
     _stats: dict[SourceId, SourceSealStats] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.allowed_lateness_us <= 0:
             raise ValueError(f"allowed_lateness_us must be > 0, got {self.allowed_lateness_us}")
-        start_day = exchange_trading_day(self.started_us)
-        if self.calendar.is_trading_day(start_day):
-            self._known_days.add(start_day)
+        self._enter_day(read_anchor_day(self.calendar, self.started_us), self.started_us)
+
+    # ------------------------------------------------------------------ day handling
+
+    @property
+    def day(self) -> TradingDay | None:
+        """Current trading day D (None when the calendar does not cover today)."""
+        return self._day
+
+    def _enter_day(self, day: TradingDay | None, takeover_us: int) -> None:
+        self._day = day
+        self._default_takeover_us = takeover_us
+        self._cursor = 0
+        self._boundaries = []
+        self._session_ends = frozenset()
+        self._open_us = 0
+        if day is None or not self.calendar.is_trading_day(day):
+            return
+        sessions = cn_a_sessions(day)
+        self._open_us = sessions[0][0]
+        self._session_ends = frozenset(end for _, end in sessions)
+        ends = sorted({end for p in BAR_PERIODS for _, end in bar_windows(day, p)})
+        self._boundaries = [(end, periods_due_at(day, end)) for end in ends]
+
+    def reset_day(self, day: TradingDay | None, *, now_us: int) -> None:
+        """Day barrier: drop all window state and every symbol track; keep the bound source and pending
+        `source_changed` marks. Symbols observed from `now_us` on must be re-registered via `observe`."""
+        self._tracks.clear()
+        self._accs.clear()
+        self._interrupted_windows.clear()
+        self._marks.clear()
+        self._sealed.clear()
+        self._suspended.clear()
+        self._explicit_no_trade.clear()
+        self._last_bar_end.clear()
+        self._takeover.clear()
+        self._global_gap_lo = None
+        self._enter_day(day, now_us)
+
+    def _accepts_day(self, ts_us: int) -> TradingDay | None:
+        day = trading_day_of_us(ts_us)
+        if self._day is None or day != self._day:
+            self.dropped_off_day += 1
+            return None
+        return day
+
+    def observe(self, symbols: Sequence[Symbol], ts_us: int) -> None:
+        """Record when symbols entered the quote subscription (sticky within the trading day)."""
+        if self._day is None:
+            return
+        for sym in symbols:
+            if sym not in self._takeover and sym not in self._tracks:
+                self._takeover[sym] = ts_us
+
+    def takeover_us(self, symbol: Symbol) -> int:
+        return self._takeover.get(symbol, self._default_takeover_us)
+
+    # ------------------------------------------------------------------ configuration
 
     def set_watermark_capability(self, source_id: SourceId, *, supports_watermark: bool) -> None:
         self._supports_watermark[source_id] = supports_watermark
@@ -174,15 +286,59 @@ class BarAggregator:
     def mark_no_trade(self, symbol: Symbol, period: TriggerPeriod, end_us: int) -> None:
         self._explicit_no_trade.add((symbol, period, end_us))
 
-    def track_day(self, day: TradingDay) -> None:
-        if self.calendar.is_trading_day(day):
-            self._known_days.add(day)
-
     def bind_active_source(self, source_id: SourceId, src_gen: int = 1) -> None:
         """Initial static binding before quotes flow (emits no transition events)."""
         self.active_source = source_id
         self.active_src_gen = src_gen
         self._stats.setdefault(source_id, SourceSealStats())
+
+    # ------------------------------------------------------------------ rule B bookkeeping
+
+    def _track(self, symbol: Symbol) -> _SymbolTrack:
+        track = self._tracks.get(symbol)
+        if track is not None:
+            return track
+        track = _SymbolTrack()
+        if self.takeover_us(symbol) > self._open_us:
+            track.cum_baseline = None
+            track.pending["PARTIAL"] = self._open_us
+        if self._global_gap_lo is not None:
+            track.cum_baseline = None
+            track.pending["GAP"] = self._global_gap_lo
+        self._tracks[symbol] = track
+        return track
+
+    def _is_tail(self, end_us: int) -> bool:
+        return end_us in self._session_ends
+
+    def _touched_from(self, lo_us: int, end_us: int) -> bool:
+        """Whether `[lo, +inf)` reaches the window ending at `end_us`."""
+        return lo_us < end_us or (lo_us == end_us and self._is_tail(end_us))
+
+    def _mark_touched(self, symbol: Symbol, lo_us: int, hi_us: int, kind: Mark) -> None:
+        day = self._day
+        if day is None:
+            return
+        lo, hi = min(lo_us, hi_us), max(lo_us, hi_us)
+        takeover = self.takeover_us(symbol)
+        for period, (start, end) in windows_touched(day, lo, hi):
+            wkey: WindowKey = (day, period, start, end)
+            if wkey in self._sealed or (kind == "PARTIAL" and end <= takeover):
+                continue
+            marks = self._marks.setdefault(wkey, {})
+            if marks.get(symbol) != "PARTIAL":
+                marks[symbol] = kind
+            acc = self._accs.get(wkey, {}).get(symbol)
+            if acc is not None:
+                acc.has_gap = True
+                acc.complete = False
+
+    def _resolve_pending(self, symbol: Symbol, track: _SymbolTrack, ts_us: int) -> None:
+        for kind, lo in track.pending.items():
+            self._mark_touched(symbol, lo, ts_us, kind)
+        track.pending.clear()
+
+    # ------------------------------------------------------------------ interruptions
 
     def interrupt(
         self,
@@ -194,38 +350,40 @@ class BarAggregator:
         symbols: Sequence[Symbol] = (),
         gap_start_us: int | None = None,
     ) -> list[DataStatusEvent]:
-        """Four-step anti-mixing transition for vendor switch (SOURCE_CHANGED+GAP) or reconnect (GAP only)."""
+        """Vendor switch (SOURCE_CHANGED + GAP) or reconnect (GAP only): rule A truncation, rule B interval."""
         if kind == "SOURCE_CHANGED" and new_source == self.active_source:
             raise ValueError("SOURCE_CHANGED requires a different source_id; use RECONNECT for same source")
         if kind == "RECONNECT" and self.active_source is not None and new_source != self.active_source:
             raise ValueError("RECONNECT requires the same source_id; use SOURCE_CHANGED for vendor change")
 
-        day = exchange_trading_day(ts_us)
-        if self.calendar.is_trading_day(day):
-            self._known_days.add(day)
-
         affected_syms: set[Symbol] | None = set(symbols) if symbols else None
+        lo = ts_us if gap_start_us is None else gap_start_us
 
-        # Step 1 & 2: Truncate open windows containing ts_us (both 5m and enclosing 60m),
-        # lock them against new-source mixing, and reset cumulative diff baselines.
-        if self.calendar.is_trading_day(day):
-            for period in SUPPORTED_PERIODS:
-                for start_us, end_us in bar_windows(day, period):
-                    if start_us < ts_us < end_us:
-                        wkey: WindowKey = (day, period, start_us, end_us)
-                        self._mark_window_interrupted(wkey, affected_syms)
+        # Rule A: truncate every unsealed window numerically enclosing the change.
+        if self._day is not None and trading_day_of_us(ts_us) == self._day:
+            for period, (start, end) in windows_enclosing(self._day, ts_us):
+                wkey: WindowKey = (self._day, period, start, end)
+                if wkey not in self._sealed:
+                    self._mark_window_interrupted(wkey, affected_syms)
 
+        # Rule B: [gap start, first quote of the new source] with an unknown baseline until then.
         for sym, track in self._tracks.items():
             if affected_syms is None or sym in affected_syms:
                 track.cum_baseline = None
                 track.last_src_seq = None
                 track.stale_active = False
+                track.pending["GAP"] = min(lo, track.pending.get("GAP", lo))
+        if affected_syms is None:
+            self._global_gap_lo = lo if self._global_gap_lo is None else min(lo, self._global_gap_lo)
+        else:
+            for sym in affected_syms - set(self._tracks):
+                self._track(sym).pending["GAP"] = lo
+                self._tracks[sym].cum_baseline = None
 
         self.active_source = new_source
         self.active_src_gen = new_src_gen
         self._stats.setdefault(new_source, SourceSealStats()).gap_count += 1
 
-        # Step 3: Emit status events (SOURCE_CHANGED + GAP for vendor change; GAP only for reconnect).
         sym_tuple = tuple(sorted(affected_syms)) if affected_syms is not None else ()
         events: list[DataStatusEvent] = []
         if kind == "SOURCE_CHANGED":
@@ -254,7 +412,7 @@ class BarAggregator:
                 src_gen=new_src_gen,
                 ts_us=ts_us,
                 symbols=sym_tuple,
-                gap_start_us=ts_us if gap_start_us is None else gap_start_us,
+                gap_start_us=lo,
                 gap_end_us=ts_us,
             )
         )
@@ -268,8 +426,8 @@ class BarAggregator:
             merged = set(existing) if existing is not None else set()
             merged.update(symbols)
             self._interrupted_windows[wkey] = merged
-        for (acc_wkey, sym), acc in self._accs.items():
-            if acc_wkey == wkey and (symbols is None or sym in symbols):
+        for sym, acc in self._accs.get(wkey, {}).items():
+            if symbols is None or sym in symbols:
                 acc.interrupted = True
                 acc.complete = False
                 acc.has_gap = True
@@ -283,11 +441,13 @@ class BarAggregator:
     # ------------------------------------------------------------------ Quote ingestion
 
     def on_quote(self, quote: Quote) -> list[DataStatusEvent]:
-        """Ingest one live Quote into authoritative 5m & 60m accumulators; returns any status events."""
+        """Ingest one live Quote into the seven-period accumulators; returns any status events."""
         events: list[DataStatusEvent] = []
         exch_ts_us = quote.exch_ts_ms * 1000
+        day = self._accepts_day(exch_ts_us)
+        if day is None:
+            return events
 
-        # Auto-bind initial source or detect vendor change / same-source reconnect
         if self.active_source is None:
             self.bind_active_source(quote.source, quote.src_gen)
         elif quote.source != self.active_source:
@@ -301,7 +461,6 @@ class BarAggregator:
                 )
             )
         elif quote.src_gen < self.active_src_gen:
-            # Drop stale generation quote
             return events
         elif quote.src_gen > self.active_src_gen:
             events.extend(
@@ -314,13 +473,10 @@ class BarAggregator:
                 )
             )
 
-        track = self._tracks.setdefault(quote.symbol, _SymbolTrack())
-
-        # Drop stale per-symbol generation
+        track = self._track(quote.symbol)
         if track.last_source == quote.source and track.last_src_gen is not None and quote.src_gen < track.last_src_gen:
             return events
 
-        # Native sequence monotonicity & drop detection
         if (
             quote.src_seq is not None
             and track.last_source == quote.source
@@ -344,9 +500,8 @@ class BarAggregator:
                     )
                 )
                 self._stats.setdefault(quote.source, SourceSealStats()).gap_count += 1
-                self._flag_symbol_gap_at(quote.symbol, exch_ts_us)
+                self._mark_touched(quote.symbol, gap_start, exch_ts_us, "GAP")
 
-        # Stale quote filter: never aggregate stale=True into bars
         if quote.stale:
             if not track.stale_active:
                 track.stale_active = True
@@ -377,20 +532,8 @@ class BarAggregator:
                 )
             )
 
-        day = exchange_trading_day(exch_ts_us)
-        if not self.calendar.is_trading_day(day):
-            return events
-        self._known_days.add(day)
-
-        # New trading day cleanly starts cumulative baseline at (0, 0)
-        if track.last_day is not None and day != track.last_day:
-            track.cum_baseline = (0, 0)
-            track.last_exch_ts_ms = None
-
-        # Non-native intra-session time gap check (excluding lunch/overnight)
         if (
             self.max_quote_gap_ms is not None
-            and track.last_day == day
             and track.last_source == quote.source
             and track.last_src_gen == quote.src_gen
             and track.last_exch_ts_ms is not None
@@ -411,34 +554,33 @@ class BarAggregator:
                 )
             )
             self._stats.setdefault(quote.source, SourceSealStats()).gap_count += 1
-            self._flag_symbol_gap_at(quote.symbol, exch_ts_us)
+            self._mark_touched(quote.symbol, track.last_exch_ts_ms * 1000, exch_ts_us, "GAP")
 
-        # Verify quote falls inside a valid trading window (drops pre-open, lunch, post-close)
-        win_5m = window_for_event_us(day, "5m", exch_ts_us)
-        win_60m = window_for_event_us(day, "60m", exch_ts_us)
-        if win_5m is None or win_60m is None:
+        wins = windows_for_event_us(day, exch_ts_us)
+        if not wins:
+            # Outside the sessions: only (re)establishes an unknown baseline, never counted in any bar.
+            if track.cum_baseline is None:
+                self._compute_delta(track, quote)
+                if _baseline_known(track) or quote.volume is None:
+                    self._resolve_pending(quote.symbol, track, exch_ts_us)
+            self._remember(track, quote)
             return events
 
-        # Compute cumulative volume / amount_e4 diff delta against baseline
         delta_vol, delta_amt, trade_activity = self._compute_delta(track, quote)
-        track.last_day = day
-        track.last_source = quote.source
-        track.last_src_gen = quote.src_gen
-        if quote.src_seq is not None:
-            track.last_src_seq = quote.src_seq
-        track.last_exch_ts_ms = quote.exch_ts_ms
+        if track.pending and (_baseline_known(track) or quote.volume is None):
+            self._resolve_pending(quote.symbol, track, exch_ts_us)
+        self._remember(track, quote)
 
-        period_wins: tuple[tuple[TriggerPeriod, tuple[int, int]], ...] = (("5m", win_5m), ("60m", win_60m))
-        for period, (start_us, end_us) in period_wins:
+        late = False
+        for period, (start_us, end_us) in wins:
             wkey: WindowKey = (day, period, start_us, end_us)
             if wkey in self._sealed:
-                self._stats.setdefault(quote.source, SourceSealStats()).late_count += 1
+                late = True
                 continue
-            # Anti-mixing: never feed quotes into an already-interrupted window
             if self._is_window_interrupted(wkey, quote.symbol):
                 continue
-            acc_key = (wkey, quote.symbol)
-            acc = self._accs.get(acc_key)
+            bucket = self._accs.setdefault(wkey, {})
+            acc = bucket.get(quote.symbol)
             if acc is None:
                 acc = _WindowAcc(
                     symbol=quote.symbol,
@@ -449,9 +591,11 @@ class BarAggregator:
                     src_gen=quote.src_gen,
                     derivation="AGGREGATED",
                 )
-                self._accs[acc_key] = acc
+                if self._marks.get(wkey, {}).get(quote.symbol) is not None:
+                    acc.has_gap = True
+                    acc.complete = False
+                bucket[quote.symbol] = acc
             elif acc.source != quote.source or acc.src_gen != quote.src_gen:
-                # Single (source, src_gen) per window — refuse cross-source mixing
                 acc.interrupted = True
                 acc.complete = False
                 continue
@@ -472,14 +616,24 @@ class BarAggregator:
                 acc.close_e4 = px
                 acc.volume += delta_vol
                 acc.amount_e4 += delta_amt
+        if late:
+            self._stats.setdefault(quote.source, SourceSealStats()).late_count += 1
         return events
+
+    @staticmethod
+    def _remember(track: _SymbolTrack, quote: Quote) -> None:
+        track.last_source = quote.source
+        track.last_src_gen = quote.src_gen
+        if quote.src_seq is not None:
+            track.last_src_seq = quote.src_seq
+        track.last_exch_ts_ms = quote.exch_ts_ms
 
     def _compute_delta(self, track: _SymbolTrack, quote: Quote) -> tuple[int, int, bool]:
         if quote.volume is None:
             return 0, 0, quote.last_e4 is not None and quote.last_e4 > 0
         amt = 0 if quote.amount_e4 is None else quote.amount_e4
         if track.cum_baseline is None:
-            # Post-reset anchor quote: establish new baseline without dumping cumulative volume
+            # Baseline-establishing quote: its cumulative volume belongs to no bar.
             track.cum_baseline = (quote.volume, amt)
             return 0, 0, quote.last_e4 is not None and quote.last_e4 > 0
         prev_vol, prev_amt = track.cum_baseline
@@ -494,34 +648,29 @@ class BarAggregator:
     def _in_same_session(self, day: TradingDay, ts1_us: int, ts2_us: int) -> bool:
         return any(s <= ts1_us <= e and s <= ts2_us <= e for s, e in cn_a_sessions(day))
 
-    def _flag_symbol_gap_at(self, symbol: Symbol, ts_us: int) -> None:
-        day = exchange_trading_day(ts_us)
-        if not self.calendar.is_trading_day(day):
-            return
-        for period in SUPPORTED_PERIODS:
-            win = window_for_event_us(day, period, ts_us)
-            if win is None:
-                continue
-            wkey: WindowKey = (day, period, win[0], win[1])
-            acc = self._accs.get((wkey, symbol))
-            if acc is not None:
-                acc.has_gap = True
-                acc.complete = False
-            else:
-                self._mark_window_interrupted(wkey, {symbol})
-
     # ------------------------------------------------------------------ Native Bar ingestion
 
     def on_bar(self, bar: Bar) -> list[DataStatusEvent]:
-        """Ingest a native upstream Bar; checks calendar continuity, src_gen monotonicity, and late drops."""
+        """Ingest a native upstream Bar of one of the seven periods, taken as-is.
+
+        Bars of another day, unknown periods, not finalised (`final is not True`) or off the session windows are
+        rejected before touching any state.
+        """
         events: list[DataStatusEvent] = []
-        if bar.period not in TRIGGER_PERIOD_MINUTES:
+        day = self._accepts_day(bar.bar_start_us)
+        if day is None:
             return events
-        period: TriggerPeriod = "5m" if bar.period == "5m" else "60m"
-        day = exchange_trading_day(bar.bar_start_us)
-        if not self.calendar.is_trading_day(day):
+        period = bar.period
+        if not is_bar_period(period):
+            self.rejected_bars += 1
             return events
-        self._known_days.add(day)
+        if bar.final is not True:
+            self.rejected_bars += 1
+            return events
+        valid_wins = bar_windows(day, period)
+        if (bar.bar_start_us, bar.bar_end_us) not in valid_wins:
+            self.rejected_bars += 1
+            return events
 
         if self.active_source is None:
             self.bind_active_source(bar.source, bar.src_gen)
@@ -550,23 +699,14 @@ class BarAggregator:
                 )
             )
 
-        valid_wins = bar_windows(day, period)
-        if (bar.bar_start_us, bar.bar_end_us) not in valid_wins:
-            return events
-
         wkey: WindowKey = (day, period, bar.bar_start_us, bar.bar_end_us)
         if wkey in self._sealed:
             self._stats.setdefault(bar.source, SourceSealStats()).late_count += 1
             return events
 
-        # Check calendar-aware window continuity for native bar streams
         prev_end = self._last_bar_end.get((bar.symbol, period))
         if prev_end is not None and prev_end < bar.bar_start_us:
-            skipped = [
-                (s, e)
-                for s, e in valid_wins
-                if prev_end <= s and e <= bar.bar_start_us
-            ]
+            skipped = [(s, e) for s, e in valid_wins if prev_end <= s and e <= bar.bar_start_us]
             if skipped:
                 events.append(
                     DataStatusEvent(
@@ -582,20 +722,22 @@ class BarAggregator:
                 )
                 self._stats.setdefault(bar.source, SourceSealStats()).gap_count += 1
                 for sk_s, sk_e in skipped:
-                    self._mark_window_interrupted((day, period, sk_s, sk_e), {bar.symbol})
+                    sk_key: WindowKey = (day, period, sk_s, sk_e)
+                    if sk_key not in self._sealed:
+                        self._mark_window_interrupted(sk_key, {bar.symbol})
         self._last_bar_end[(bar.symbol, period)] = bar.bar_end_us
 
         if self._is_window_interrupted(wkey, bar.symbol):
             return events
 
-        acc_key = (wkey, bar.symbol)
-        existing = self._accs.get(acc_key)
+        bucket = self._accs.setdefault(wkey, {})
+        existing = bucket.get(bar.symbol)
         if existing is not None and (existing.source != bar.source or existing.src_gen != bar.src_gen):
             existing.interrupted = True
             existing.complete = False
             return events
 
-        self._accs[acc_key] = _WindowAcc(
+        bucket[bar.symbol] = _WindowAcc(
             symbol=bar.symbol,
             period=period,
             start_us=bar.bar_start_us,
@@ -611,7 +753,8 @@ class BarAggregator:
             amount_e4=bar.amount_e4,
             had_non_stale_quote=True,
             had_trade_activity=True,
-            complete=bar.complete,
+            complete=bar.complete and self._marks.get(wkey, {}).get(bar.symbol) is None,
+            has_gap=self._marks.get(wkey, {}).get(bar.symbol) is not None,
         )
         return events
 
@@ -651,19 +794,34 @@ class BarAggregator:
         bars: dict[Symbol, Bar] = {}
         no_trade: set[Symbol] = set()
         gapped: set[Symbol] = set()
+        partial: set[Symbol] = set()
         window_gapped = wkey in self._interrupted_windows and self._interrupted_windows[wkey] is None
         interrupted_syms = self._interrupted_windows.get(wkey)
         if interrupted_syms is not None:
             gapped.update(interrupted_syms)
+        for sym, mark in self._marks.pop(wkey, {}).items():
+            (partial if mark == "PARTIAL" else gapped).add(sym)
+        # Open intervals (hi = +inf, first quote still missing) affect every window sealed meanwhile.
+        for sym, track in self._tracks.items():
+            for kind, lo in track.pending.items():
+                if not self._touched_from(lo, end_us):
+                    continue
+                if kind == "PARTIAL":
+                    if end_us > self.takeover_us(sym):
+                        partial.add(sym)
+                else:
+                    gapped.add(sym)
+        for sym, takeover in self._takeover.items():
+            if sym not in self._tracks and takeover > self._open_us and end_us > takeover:
+                partial.add(sym)
 
-        matching_keys = [k for k in self._accs if k[0] == wkey]
-        for acc_key in matching_keys:
-            acc = self._accs.pop(acc_key)
-            sym = acc.symbol
-            if acc.has_gap or acc.interrupted:
+        for sym, acc in self._accs.pop(wkey, {}).items():
+            if sym in partial:
+                continue
+            if acc.has_gap or acc.interrupted or sym in gapped:
                 gapped.add(sym)
+                acc.complete = False
             if acc.has_bar() and acc.source is not None:
-                # Only clean (non-interrupted) bars from the new vendor consume source_changed=True
                 sc = (
                     self._consume_source_changed(sym, period, acc.source)
                     if not acc.interrupted and acc.source == self.active_source
@@ -677,6 +835,7 @@ class BarAggregator:
             if p == period and e == end_us:
                 no_trade.add(sym)
 
+        default_takeover = self._default_takeover_us
         sealed = SealedWindow(
             day=day,
             period=period,
@@ -685,9 +844,13 @@ class BarAggregator:
             released_us=released_us,
             seal_reason=seal_reason,
             bars=bars,
-            no_trade=frozenset(no_trade),
-            gapped=frozenset(gapped),
+            no_trade=frozenset(no_trade - partial),
+            gapped=frozenset(gapped - partial),
             window_gapped=window_gapped,
+            partial_start=frozenset(partial),
+            known=frozenset(self._tracks) | frozenset(self._takeover),
+            default_partial=default_takeover > self._open_us and end_us > default_takeover,
+            default_gap=self._global_gap_lo is not None and self._touched_from(self._global_gap_lo, end_us),
         )
         self._sealed[wkey] = sealed
 
@@ -705,13 +868,18 @@ class BarAggregator:
         sealed: SealedWindow,
         *,
         symbols: Sequence[Symbol],
-        effective_from_us: int,
+        effective_from_us: int | None = None,
     ) -> PeriodSlice:
-        """Project a SealedWindow into a PeriodSlice with exact 1-to-1 Bar or explicit Missing per symbol."""
+        """Project a SealedWindow into a PeriodSlice with exact 1-to-1 Bar or explicit Missing per symbol.
+
+        PARTIAL_START follows the data service's own per-symbol observation, never the subscription time:
+        `effective_from_us` only decides (at the caller) whether the boundary is pushed at all.
+        """
+        del effective_from_us
         bars: list[Bar] = []
         missing: list[Missing] = []
         for sym in sorted(symbols):
-            if sealed.start_us < effective_from_us:
+            if sealed.is_partial(sym):
                 missing.append(Missing(symbol=sym, reason="PARTIAL_START"))
                 continue
             if self.is_suspended(sym):
@@ -724,7 +892,7 @@ class BarAggregator:
             reason: MissingReason
             if sym in sealed.no_trade or (sym, sealed.period, sealed.end_us) in self._explicit_no_trade:
                 reason = "NO_TRADE"
-            elif sealed.window_gapped or sym in sealed.gapped:
+            elif sealed.is_gapped(sym):
                 reason = "GAP"
             else:
                 reason = "NO_DATA"
@@ -738,6 +906,19 @@ class BarAggregator:
             complete=(len(missing) == 0 and all(b.complete for b in bars)),
             seal_reason=sealed.seal_reason,
         )
+
+    def _seal_boundary(self, idx: int, seal_reason: SealReason, released_us: int) -> list[SealedWindow]:
+        day = self._day
+        end_us, periods = self._boundaries[idx]
+        if day is None or end_us <= self.started_us:
+            return []
+        out: list[SealedWindow] = []
+        for period in periods:
+            start_us = self._open_us if period == "1d" else end_us - TRIGGER_PERIOD_MINUTES[period] * 60_000_000
+            out.append(
+                self.seal_window(day, period, start_us, end_us, seal_reason=seal_reason, released_us=released_us)
+            )
+        return out
 
     def check_watermark_seals(
         self,
@@ -753,62 +934,30 @@ class BarAggregator:
             return []
         if source_id != self.active_source or src_gen != self.active_src_gen:
             return []
-        day = exchange_trading_day(watermark_us)
-        if self.calendar.is_trading_day(day):
-            self._known_days.add(day)
-
+        if self._accepts_day(watermark_us) is None:
+            return []
         sealed_list: list[SealedWindow] = []
-        for d in sorted(self._known_days):
-            session_ends = {e for _, e in cn_a_sessions(d)}
-            for period in SUPPORTED_PERIODS:
-                for start_us, end_us in bar_windows(d, period):
-                    wkey: WindowKey = (d, period, start_us, end_us)
-                    if wkey in self._sealed or end_us <= self.started_us:
-                        continue
-                    is_tail = end_us in session_ends
-                    proven = (
-                        (watermark_us > end_us or (watermark_us == end_us and covers_inclusive))
-                        if is_tail
-                        else (watermark_us >= end_us)
-                    )
-                    if proven:
-                        rel = now_us if now_us > end_us else end_us + 1
-                        sealed_list.append(
-                            self.seal_window(
-                                d,
-                                period,
-                                start_us,
-                                end_us,
-                                seal_reason="WATERMARK",
-                                released_us=rel,
-                            )
-                        )
-        sealed_list.sort(key=lambda sw: (sw.end_us, TRIGGER_PERIOD_MINUTES[sw.period]))
+        while self._cursor < len(self._boundaries):
+            end_us, _ = self._boundaries[self._cursor]
+            proven = (
+                (watermark_us > end_us or (watermark_us == end_us and covers_inclusive))
+                if self._is_tail(end_us)
+                else watermark_us >= end_us
+            )
+            if not proven:
+                break
+            rel = now_us if now_us > end_us else end_us + 1
+            sealed_list.extend(self._seal_boundary(self._cursor, "WATERMARK", rel))
+            self._cursor += 1
         return sealed_list
 
     def check_deadline_seals(self, now_us: int) -> list[SealedWindow]:
         """Seal all unsealed windows whose deadline `end_us + allowed_lateness_us <= now_us` has arrived."""
-        cur_day = exchange_trading_day(now_us)
-        if self.calendar.is_trading_day(cur_day):
-            self._known_days.add(cur_day)
-
         sealed_list: list[SealedWindow] = []
-        for d in sorted(self._known_days):
-            for period in SUPPORTED_PERIODS:
-                for start_us, end_us in bar_windows(d, period):
-                    wkey: WindowKey = (d, period, start_us, end_us)
-                    if wkey in self._sealed or end_us <= self.started_us:
-                        continue
-                    if now_us >= end_us + self.allowed_lateness_us:
-                        sealed_list.append(
-                            self.seal_window(
-                                d,
-                                period,
-                                start_us,
-                                end_us,
-                                seal_reason="DEADLINE",
-                                released_us=now_us,
-                            )
-                        )
-        sealed_list.sort(key=lambda sw: (sw.end_us, TRIGGER_PERIOD_MINUTES[sw.period]))
+        while self._cursor < len(self._boundaries):
+            end_us, _ = self._boundaries[self._cursor]
+            if now_us < end_us + self.allowed_lateness_us:
+                break
+            sealed_list.extend(self._seal_boundary(self._cursor, "DEADLINE", now_us))
+            self._cursor += 1
         return sealed_list

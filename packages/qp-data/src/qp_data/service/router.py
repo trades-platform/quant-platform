@@ -1,4 +1,8 @@
-"""SourceRouter: SIGNAL/REFERENCE separation, startup refusal of external REFERENCE, and routing (doc/05 §2)."""
+"""SourceRouter: SIGNAL/REFERENCE separation, startup refusal of external REFERENCE, routing and the day barrier.
+
+Every entry first confirms the current trading day D (`ensure_day`); inputs of another day are dropped and counted
+before any health / `src_gen` state is written.
+"""
 
 from __future__ import annotations
 
@@ -21,6 +25,8 @@ from qp_contracts.model.market import (
 )
 from qp_contracts.ports.data_source import MarketDataSource, Subscription
 from qp_contracts.ports.datafeed import Clock
+from qp_contracts.rules import check_adjust_mode, trading_day_of_us
+from qp_data.client.protocol import read_anchor_day
 from qp_data.service.aggregator import BarAggregator, SealedWindow
 from qp_data.service.heavy_gate import HeavyGateConfig, HeavyGateGuard
 from qp_data.sources.base import DataSourceError, ReferenceRoleForbiddenError
@@ -85,6 +91,9 @@ class SourceRouter:
         self._quote_sub: Subscription | None = None
         self._subscribed_symbols: tuple[Symbol, ...] = ()
         self._status_listeners: list[StatusListener] = []
+        self._day: TradingDay | None = self._aggregator.day
+        self.dropped_off_day: int = 0
+        self.day_rolls: int = 0
 
     @property
     def calendar(self) -> TradingCalendar:
@@ -101,6 +110,33 @@ class SourceRouter:
     @property
     def active_signal_source_id(self) -> SourceId | None:
         return self._active_signal_id
+
+    @property
+    def day(self) -> TradingDay | None:
+        """Current trading day D (read anchor); None when the calendar does not cover today."""
+        return self._day
+
+    def ensure_day(self, now_us: int | None = None) -> TradingDay | None:
+        """Idempotent day barrier run first by every entry; rolls synchronously when D changed (no I/O)."""
+        now = self._clock.now_us() if now_us is None else now_us
+        day = read_anchor_day(self._calendar, now)
+        if day != self._day:
+            self.roll_to(day, now_us=now)
+        return day
+
+    def roll_to(self, day: TradingDay | None, *, now_us: int) -> None:
+        """Switch to trading day `day`: reset the aggregator, then re-observe the quote subscription from now."""
+        self._aggregator.reset_day(day, now_us=now_us)
+        self._aggregator.observe(self._subscribed_symbols, now_us)
+        self._day = day
+        self.day_rolls += 1
+
+    def _same_day(self, ts_us: int) -> bool:
+        self.ensure_day()
+        if self._day is None or trading_day_of_us(ts_us) != self._day:
+            self.dropped_off_day += 1
+            return False
+        return True
 
     def add_status_listener(self, listener: StatusListener) -> None:
         self._status_listeners.append(listener)
@@ -171,7 +207,9 @@ class SourceRouter:
             self._quote_sub.close()
             self._quote_sub = None
         unique = tuple(dict.fromkeys(symbols))
+        self.ensure_day()
         self._subscribed_symbols = unique
+        self._aggregator.observe(unique, self._clock.now_us())
         reg.subscribed_symbols = len(unique)
         if unique:
             self._quote_sub = await reg.source.subscribe_quotes(unique, self._on_source_quote)
@@ -180,6 +218,8 @@ class SourceRouter:
         await self.ingest_quote(quote)
 
     async def ingest_quote(self, quote: Quote) -> list[DataStatusEvent]:
+        if not self._same_day(quote.exch_ts_ms * 1000):
+            return []
         reg = self._sources.get(quote.source)
         now = self._clock.now_us()
         if reg is not None:
@@ -197,6 +237,8 @@ class SourceRouter:
         return events
 
     async def ingest_bar(self, bar: Bar) -> list[DataStatusEvent]:
+        if not self._same_day(bar.bar_start_us):
+            return []
         reg = self._sources.get(bar.source)
         if reg is not None:
             reg.last_recv_us = self._clock.now_us()
@@ -220,6 +262,7 @@ class SourceRouter:
             raise DataSourceError("E_ROLE", f"source {new_source_id!r} is not a SIGNAL source")
         if new_source_id == self._active_signal_id:
             raise ValueError("switch_signal_source requires a different source_id; use reconnect_signal_source")
+        self.ensure_day()
         now = self._clock.now_us() if ts_us is None else ts_us
         reg.src_gen += 1
         reg.status = "GAP"
@@ -249,6 +292,7 @@ class SourceRouter:
         if sid is None:
             raise DataSourceError("E_NO_SOURCE", "no active SIGNAL source to reconnect")
         reg = self.get_registration(sid)
+        self.ensure_day()
         now = self._clock.now_us() if ts_us is None else ts_us
         next_gen = (reg.src_gen + 1) if new_src_gen is None else new_src_gen
         if next_gen <= reg.src_gen:
@@ -287,7 +331,14 @@ class SourceRouter:
         if sid is None:
             raise DataSourceError("E_NO_SOURCE", "no SIGNAL source available for history")
         reg = self._sources[sid]
+        code = check_adjust_mode(reg.source.caps(), req.period, req.adjust_mode)
+        if code is not None:
+            raise DataSourceError(code, f"source {sid!r} does not serve {req.period} history as {req.adjust_mode}")
         batch = await reg.source.history(req)
+        if isinstance(batch, BarBatch) and batch.adjust_mode != req.adjust_mode:
+            raise DataSourceError(
+                "E_BAD_DATA", f"source {sid!r} answered adjust_mode {batch.adjust_mode} for {req.adjust_mode}"
+            )
         if require_single_source:
             assert_single_source(batch)
         return batch
@@ -300,22 +351,24 @@ class SourceRouter:
         end_day: TradingDay,
         use_fallback: bool = False,
     ) -> tuple[DividendFactor, ...]:
+        """Read-only passthrough (reference queries, anchor-integrity checks); never cached or applied locally."""
         sid = self._select_source_id(use_fallback=use_fallback)
         if sid is None:
             raise DataSourceError("E_NO_SOURCE", "no source available for dividend_factors")
-        factors = await self._sources[sid].source.dividend_factors(
+        return await self._sources[sid].source.dividend_factors(
             symbols=symbols,
             start_day=start_day,
             end_day=end_day,
         )
-        self._cache.put_dividend_factors(factors)
-        return factors
 
     def publish_sealed(self, sealed: SealedWindow, *, publish_seq: int) -> None:
-        """Persist sealed authoritative bars and gap markers into the pull cache under publish_seq."""
+        """Persist sealed bars and gap markers (incl. PARTIAL_START windows, which have no bar) under publish_seq."""
         self._cache.put_bars(tuple(sealed.bars.values()), publish_seq=publish_seq)
-        for sym in sealed.gapped:
-            self._cache.record_gap(sym, sealed.period, sealed.start_us, sealed.end_us)
+        missing = set(sealed.gapped) | set(sealed.partial_start)
+        if sealed.window_gapped:
+            missing |= set(sealed.known)
+        for sym in sorted(missing):
+            self._cache.record_gap(sym, sealed.period, sealed.start_us, sealed.end_us, publish_seq=publish_seq)
 
     def source_metrics(self) -> tuple[SourceHealthMetrics, ...]:
         out: list[SourceHealthMetrics] = []

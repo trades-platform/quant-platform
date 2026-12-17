@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from qp_contracts.ids import Symbol, TradingDay
 from qp_contracts.model.caps import DataCaps
@@ -62,16 +63,13 @@ class HeavyGateGuard:
         self._sem = asyncio.Semaphore(self._cfg.heavy_concurrency)
 
     def caps(self) -> DataCaps:
+        """The inner caps with every field carried through (history periods, rollups, stability, adjust modes);
+        only `heavy_gate` and the symbol cap are overridden."""
         inner_caps = self._inner.caps()
-        return DataCaps(
-            source_id=inner_caps.source_id,
-            roles=inner_caps.roles,
-            heavy_gate=True,
-            max_symbols_per_call=min(inner_caps.max_symbols_per_call, self._cfg.max_symbols_per_call),
-            has_native_seq=inner_caps.has_native_seq,
-            supports_tick_history=inner_caps.supports_tick_history,
-            supports_download=inner_caps.supports_download,
-        )
+        fields: dict[str, Any] = {name: getattr(inner_caps, name) for name in DataCaps.__struct_fields__}
+        fields["heavy_gate"] = True
+        fields["max_symbols_per_call"] = min(inner_caps.max_symbols_per_call, self._cfg.max_symbols_per_call)
+        return DataCaps(**fields)
 
     def _check_symbol_limit(self, symbols: Sequence[Symbol]) -> None:
         cap = min(self._inner.caps().max_symbols_per_call, self._cfg.max_symbols_per_call)

@@ -35,7 +35,6 @@ from qp_data.store import (
     ColumnarStoreUnavailableError,
     MemoryBarCache,
     ParquetDuckDbStoreStub,
-    adjust_price_e4,
     build_bar_batch,
 )
 
@@ -202,6 +201,7 @@ def test_tickflow_parses_bars_ticks_quotes_and_dividends_without_floats() -> Non
                         "close": "10.1500",
                         "volume": 500,
                         "amount_e4": 50_750_000,
+                        "final": True,
                     }
                 ]
             },
@@ -249,9 +249,7 @@ def test_tickflow_parses_bars_ticks_quotes_and_dividends_without_floats() -> Non
         tick_transport = FakeTransport(
             {
                 "v1/history": {
-                    "ticks": [
-                        {"exch_ts_ms": start_us // 1000, "last": "10.10", "volume": 100, "amount_e4": 10_100_000}
-                    ]
+                    "ticks": [{"exch_ts_ms": start_us // 1000, "last": "10.10", "volume": 100, "amount_e4": 10_100_000}]
                 }
             }
         )
@@ -360,7 +358,7 @@ def test_source_router_switch_vs_reconnect_and_require_single_source() -> None:
     asyncio.run(scenario())
 
 
-def test_memory_bar_cache_adjustment_and_m2_store_stub() -> None:
+def test_memory_bar_cache_seq_frozen_reads_and_m2_store_stub() -> None:
     cache = MemoryBarCache(max_bars_per_series=10)
     b1 = _sample_bar("vendor_a", "09:30:00", "09:35:00", close_e4=100_000)
     b2 = _sample_bar("vendor_b", "09:35:00", "09:40:00", close_e4=101_000)
@@ -372,9 +370,6 @@ def test_memory_bar_cache_adjustment_and_m2_store_stub() -> None:
 
     with pytest.raises(MixedSourceError):
         cache.bars(symbol=SYM, period="5m", count=10, max_seq=2, require_single_source=True)
-
-    assert adjust_price_e4(100_000, 105_000_000) == 105_000
-    assert adjust_price_e4(100_001, 50_000_000) == 50_001
 
     stub = ParquetDuckDbStoreStub("unused-m2-store")
     with pytest.raises(ColumnarStoreUnavailableError):

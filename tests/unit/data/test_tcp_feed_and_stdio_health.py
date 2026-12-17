@@ -183,21 +183,18 @@ def test_loopback_tcp_window_feed_snapshot_isolation_and_status_precedence() -> 
             await server.seal_due_deadline(clock.t)
             await asyncio.wait_for(got_close_1.wait(), timeout=2.0)
 
-            assert client.delivered_upto == 1
-            snap1 = client.snapshot(visible_seq=1)
+            # 1m boundaries 09:31..09:34 are unsubscribed sequences; 09:35 (1m + 5m) is seq 5.
+            assert client.delivered_upto == 5
+            snap1 = client.snapshot(visible_seq=5)
             b1 = await snap1.bars(symbol=SYM, period="5m", count=5, require_single_source=True)
             assert b1.sources == ("vendor_a",) and b1.columns["close_e4"] == (100_000,)
 
             with pytest.raises(SnapshotAheadError):
-                client.snapshot(visible_seq=2)
+                client.snapshot(visible_seq=6)
             with pytest.raises(SnapshotAheadError):
-                await client.fetch_bars(
-                    feed_instance="inst-1", visible_seq=99, symbol=SYM, period="5m", count=1
-                )
+                await client.fetch_bars(feed_instance="inst-1", visible_seq=99, symbol=SYM, period="5m", count=1)
             with pytest.raises(InstanceMismatchError):
-                await client.fetch_bars(
-                    feed_instance="wrong-inst", visible_seq=1, symbol=SYM, period="5m", count=1
-                )
+                await client.fetch_bars(feed_instance="wrong-inst", visible_seq=5, symbol=SYM, period="5m", count=1)
 
             clock.t = at_us(DAY, "09:36:00")
             await router.switch_signal_source("vendor_b", ts_us=clock.t)
@@ -208,8 +205,7 @@ def test_loopback_tcp_window_feed_snapshot_isolation_and_status_precedence() -> 
             await asyncio.wait_for(got_close_2.wait(), timeout=2.0)
 
             kinds_after_c1 = [
-                (tag, obj.event.kind if isinstance(obj, FeedStatus) else obj.end_us)
-                for tag, obj in timeline[1:]
+                (tag, obj.event.kind if isinstance(obj, FeedStatus) else obj.end_us) for tag, obj in timeline[1:]
             ]
             assert kinds_after_c1[0] == ("status", "SOURCE_CHANGED")
             assert kinds_after_c1[1] == ("status", "GAP")
@@ -299,9 +295,7 @@ def test_feed_changed_handles_port_reuse_drops_stale_instance_and_emits_source_c
 def test_stdio_health_frames_and_paginated_subscribers() -> None:
     clock = FakeClock(at_us(DAY, "09:29:00"))
     router = SourceRouter(calendar=CAL, clock=clock)
-    router.register_source(
-        _StubSignalSource("tickflow"), is_external=True, supports_watermark=True, make_active=True
-    )
+    router.register_source(_StubSignalSource("tickflow"), is_external=True, supports_watermark=True, make_active=True)
     router.aggregator.on_quote(_q("09:31:00", 100_000, 100, source="tickflow", src_gen=1))
     clock.t = at_us(DAY, "09:35:05")
     router.aggregator.check_watermark_seals("tickflow", 1, at_us(DAY, "09:35:00"), now_us=clock.now_us())
@@ -340,7 +334,7 @@ def test_stdio_health_frames_and_paginated_subscribers() -> None:
     assert hf.sampled_us == clock.t
     assert len(hf.sources) == 1
     assert hf.sources[0].supports_watermark is True
-    assert hf.sources[0].sealed_watermark == 1
+    assert hf.sources[0].sealed_watermark == 6
     assert hf.sources[0].late_count == 1
     rv = hf.to_runtime_data_view()
     assert rv.obs.sampled_us == clock.t and rv.run_id == "2:1"
@@ -454,16 +448,16 @@ def test_in_callback_snapshot_pull_does_not_deadlock_and_preserves_serial_order(
             assert reentered is False
             assert pulled_closes == [(100_000,), (100_000,), (100_000, 102_000)]
             assert order == [
-                "close:1:start",
-                "close:1:end",
+                "close:5:start",
+                "close:5:end",
                 "status:SOURCE_CHANGED:start",
                 "status:SOURCE_CHANGED:end",
                 "status:GAP:start",
                 "status:GAP:end",
-                "close:2:start",
-                "close:2:end",
-                "close:3:start",
-                "close:3:end",
+                "close:10:start",
+                "close:10:end",
+                "close:15:start",
+                "close:15:end",
             ]
             await sub.close()
         finally:
@@ -533,7 +527,8 @@ def test_history_fallback_enforces_snapshot_fence_without_lookahead() -> None:
             assert isinstance(h0, BarBatch)
             assert h0.columns["bar_end_us"] == (at_us(DAY, "14:40:00"),)
 
-            # Seal 14:40-14:45 at publish_seq=1; 14:45-14:50 remains unsealed.
+            # Seal the 14:45 boundary at publish_seq=1; 14:45-14:50 remains unsealed. qp-data started at 14:44, so
+            # 14:40-14:45 is PARTIAL_START (no bar, a gap at seq 1) instead of a bar holding the whole day's volume.
             await server.ingest_quote(_q("14:44:10", 101_500, 300, source="vendor_a", src_gen=1))
             await server.seal_due_deadline(at_us(DAY, "14:45:03"))
             await server.send_heartbeats()
@@ -544,12 +539,15 @@ def test_history_fallback_enforces_snapshot_fence_without_lookahead() -> None:
             assert isinstance(h0_again, BarBatch)
             assert h0_again.columns["bar_end_us"] == (at_us(DAY, "14:40:00"),)
 
-            # Fresh snap1 (visible_seq=1) merges pre-start 14:35-14:40 + sealed 14:40-14:45, still excluding 14:45-14:50
+            assert (at_us(DAY, "14:40:00"), at_us(DAY, "14:45:00")) not in h0_again.gaps
+
+            # Fresh snap1 (visible_seq=1): pre-start 14:35-14:40 plus the gap; upstream's unfinalised rows never leak.
             snap1 = client.snapshot(visible_seq=1)
             h1 = await snap1.history(full_day_req)
             assert isinstance(h1, BarBatch)
-            assert h1.columns["bar_end_us"] == (at_us(DAY, "14:40:00"), at_us(DAY, "14:45:00"))
-            assert h1.columns["close_e4"] == (100_000, 101_500)
+            assert h1.columns["bar_end_us"] == (at_us(DAY, "14:40:00"),)
+            assert h1.columns["close_e4"] == (100_000,) and h1.columns["final"] == (1,)
+            assert (at_us(DAY, "14:40:00"), at_us(DAY, "14:45:00")) in h1.gaps
         finally:
             await client.close()
             await server.stop()

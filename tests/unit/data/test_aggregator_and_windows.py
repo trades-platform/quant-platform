@@ -1,4 +1,4 @@
-"""Unit tests for authoritative 5m/60m BarAggregator, anti-mixing, WATERMARK/DEADLINE, and Missing reasons."""
+"""Unit tests for the seven-period BarAggregator, anti-mixing, WATERMARK/DEADLINE, and Missing reasons."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ SYM_A: Symbol = "600000.SH"
 SYM_B: Symbol = "000001.SZ"
 SYM_C: Symbol = "300750.SZ"
 SYM_D: Symbol = "688001.SH"
+SYM_E: Symbol = "601318.SH"
 CAL = TradingCalendar(market="CN_A", days=(DAY, "20261217"))
 
 
@@ -154,12 +155,15 @@ def test_watermark_seal_regular_vs_tail_inclusive_and_late_drop() -> None:
     w_sealed = agg.check_watermark_seals(
         "tickflow", 1, at_us(DAY, "09:35:00"), covers_inclusive=False, now_us=at_us(DAY, "09:35:00") + 10_000
     )
-    assert len(w_sealed) == 1 and w_sealed[0].seal_reason == "WATERMARK"
-    assert w_sealed[0].released_us > w_sealed[0].end_us
+    # 1m 09:30..09:35 and 5m 09:30-09:35 are proven by the regular-boundary watermark.
+    assert {(sw.period, sw.end_us) for sw in w_sealed} == {("5m", at_us(DAY, "09:35:00"))} | {
+        ("1m", at_us(DAY, hms)) for hms in ("09:31:00", "09:32:00", "09:33:00", "09:34:00", "09:35:00")
+    }
+    assert all(sw.seal_reason == "WATERMARK" and sw.released_us > sw.end_us for sw in w_sealed)
 
     agg.on_quote(_q(SYM_A, "09:34:00", 200_000, 500))
     assert agg.stats_for("tickflow").late_count == 1
-    assert agg.stats_for("tickflow").sealed_watermark == 1
+    assert agg.stats_for("tickflow").sealed_watermark == 6
 
     agg.on_quote(_q(SYM_A, "11:28:00", 101_000, 600))
     excl = agg.check_watermark_seals(
@@ -171,8 +175,7 @@ def test_watermark_seal_regular_vs_tail_inclusive_and_late_drop() -> None:
         "tickflow", 1, at_us(DAY, "11:30:00"), covers_inclusive=True, now_us=at_us(DAY, "11:30:00") + 2_000
     )
     assert {(sw.period, sw.end_us, sw.seal_reason) for sw in incl} == {
-        ("5m", at_us(DAY, "11:30:00"), "WATERMARK"),
-        ("60m", at_us(DAY, "11:30:00"), "WATERMARK"),
+        (p, at_us(DAY, "11:30:00"), "WATERMARK") for p in ("1m", "5m", "15m", "30m", "60m", "120m")
     }
 
 
@@ -180,6 +183,9 @@ def test_all_five_missing_reasons_and_seq_drop_gap() -> None:
     agg = BarAggregator(calendar=CAL, started_us=at_us(DAY, "09:29:00"), allowed_lateness_us=3_000_000)
     agg.bind_active_source("tickflow", 1)
     agg.set_suspended(SYM_B, True)
+    # SYM_E enters the quote subscription mid-session: its first window is PARTIAL_START for every subscriber.
+    agg.observe([SYM_E], at_us(DAY, "09:31:00"))
+    agg.on_quote(_q(SYM_E, "09:33:00", 300_000, 5_000))
 
     agg.on_quote(_q(SYM_A, "09:31:00", 100_000, 100, src_seq=1))
     agg.on_quote(_q(SYM_C, "09:31:00", 200_000, 50, src_seq=1))
@@ -191,13 +197,10 @@ def test_all_five_missing_reasons_and_seq_drop_gap() -> None:
     sealed = agg.check_deadline_seals(at_us(DAY, "09:40:00") + 3_000_000)
     by_start = {sw.start_us: sw for sw in sealed if sw.period == "5m"}
 
-    sl_partial = agg.build_slice(
-        by_start[at_us(DAY, "09:30:00")],
-        symbols=[SYM_A],
-        effective_from_us=at_us(DAY, "09:31:00"),
-    )
-    assert [(m.symbol, m.reason) for m in sl_partial.missing] == [(SYM_A, "PARTIAL_START")]
+    sl_partial = agg.build_slice(by_start[at_us(DAY, "09:30:00")], symbols=[SYM_E])
+    assert [(m.symbol, m.reason) for m in sl_partial.missing] == [(SYM_E, "PARTIAL_START")]
     assert sl_partial.complete is False
+    assert agg.build_slice(by_start[at_us(DAY, "09:35:00")], symbols=[SYM_E]).missing[0].reason == "NO_DATA"
 
     sl1 = agg.build_slice(
         by_start[at_us(DAY, "09:30:00")],
@@ -223,7 +226,12 @@ def test_all_five_missing_reasons_and_seq_drop_gap() -> None:
     agg2 = BarAggregator(calendar=CAL, started_us=at_us(DAY, "09:29:00"), allowed_lateness_us=3_000_000)
     agg2.bind_active_source("tickflow", 1)
     agg2.interrupt(kind="RECONNECT", new_source="tickflow", new_src_gen=2, ts_us=at_us(DAY, "09:32:00"))
-    sw_gap = agg2.check_deadline_seals(at_us(DAY, "09:35:00") + 3_000_000)[0]
+    sealed2 = agg2.check_deadline_seals(at_us(DAY, "09:35:00") + 3_000_000)
+    sw_gap = next(sw for sw in sealed2 if sw.period == "5m")
+    # 1m windows before the reconnect are untouched; from 09:32 on (rule B, still open) they are GAP too.
+    by_1m = {sw.end_us: sw for sw in sealed2 if sw.period == "1m"}
+    assert agg2.build_slice(by_1m[at_us(DAY, "09:32:00")], symbols=[SYM_A]).missing[0].reason == "NO_DATA"
+    assert agg2.build_slice(by_1m[at_us(DAY, "09:33:00")], symbols=[SYM_A]).missing[0].reason == "GAP"
     sl_gap = agg2.build_slice(sw_gap, symbols=[SYM_A], effective_from_us=at_us(DAY, "09:29:00"))
     assert [(m.symbol, m.reason) for m in sl_gap.missing] == [(SYM_A, "GAP")]
 

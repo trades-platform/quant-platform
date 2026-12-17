@@ -1,4 +1,7 @@
-"""M1 on-demand raw unadjusted bar cache, dividend factors, and M2 columnar store boundary (doc/05 §2.3)."""
+"""M1 seq-frozen unadjusted bar cache and M2 columnar store boundary (doc/05 §2.3).
+
+qp-data never caches, converts or applies dividend factors: adjusted prices come only from the upstream source.
+"""
 
 from __future__ import annotations
 
@@ -7,16 +10,14 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from qp_contracts.enums import Derivation
-from qp_contracts.ids import Symbol, TradingDay
+from qp_contracts.ids import Symbol
 from qp_contracts.model.market import (
     Bar,
     BarBatch,
-    DividendFactor,
     HistoryRequest,
     SourceSegment,
     TickBatch,
 )
-from qp_contracts.money import E8
 from qp_data.client.errors import MixedSourceError
 
 
@@ -45,6 +46,7 @@ def build_bar_batch(
         "close_e4": tuple(b.close_e4 for b in bars),
         "volume": tuple(b.volume for b in bars),
         "amount_e4": tuple(b.amount_e4 for b in bars),
+        "final": tuple(int(b.final) for b in bars),
         "complete": tuple(int(b.complete) for b in bars),
         "source_changed": tuple(int(b.source_changed) for b in bars),
     }
@@ -91,9 +93,7 @@ def build_tick_batch(
     start = 0
     for idx in range(1, len(src_tuple) + 1):
         if idx == len(src_tuple) or src_tuple[idx] != src_tuple[start]:
-            segments.append(
-                SourceSegment(start_idx=start, end_idx=idx, source=src_tuple[start], derivation=derivation)
-            )
+            segments.append(SourceSegment(start_idx=start, end_idx=idx, source=src_tuple[start], derivation=derivation))
             start = idx
     batch = TickBatch(
         symbol=symbol,
@@ -107,21 +107,14 @@ def build_tick_batch(
     return batch
 
 
-def adjust_price_e4(price_e4: int, factor_e8: int) -> int:
-    """Exact integer dynamic adjustment using fixed-point factor_e8 (ROUND_HALF_UP, zero float)."""
-    if price_e4 < 0 or factor_e8 <= 0:
-        raise ValueError(f"invalid inputs: price_e4={price_e4}, factor_e8={factor_e8}")
-    return (price_e4 * factor_e8 + E8 // 2) // E8
-
-
 class BarStore(Protocol):
-    """Storage interface for raw unadjusted bars and independent dividend-factor tables."""
+    """Storage interface for seq-frozen raw unadjusted bars and their gaps."""
 
     def put_bar(self, bar: Bar, *, publish_seq: int = 0) -> None: ...
 
     def put_bars(self, bars: Sequence[Bar], *, publish_seq: int = 0) -> None: ...
 
-    def record_gap(self, symbol: Symbol, period: str, start_us: int, end_us: int) -> None: ...
+    def record_gap(self, symbol: Symbol, period: str, start_us: int, end_us: int, *, publish_seq: int = 0) -> None: ...
 
     def bars(
         self,
@@ -141,16 +134,6 @@ class BarStore(Protocol):
         require_single_source: bool = False,
     ) -> BarBatch: ...
 
-    def put_dividend_factors(self, factors: Sequence[DividendFactor]) -> None: ...
-
-    def dividend_factors(
-        self,
-        *,
-        symbols: Sequence[Symbol],
-        start_day: TradingDay,
-        end_day: TradingDay,
-    ) -> tuple[DividendFactor, ...]: ...
-
 
 @dataclass(frozen=True, slots=True)
 class _StoredBar:
@@ -159,15 +142,18 @@ class _StoredBar:
 
 
 class MemoryBarCache:
-    """M1 bounded in-memory raw unadjusted bar & dividend-factor cache supporting seq-frozen reads."""
+    """M1 bounded in-memory raw unadjusted bar cache supporting seq-frozen reads.
+
+    Gaps carry the `publish_seq` of the seal that recorded them, so a snapshot sees a missing window exactly when it
+    sees the bars sealed at the same boundary.
+    """
 
     def __init__(self, *, max_bars_per_series: int = 10_000) -> None:
         if max_bars_per_series < 1:
             raise ValueError("max_bars_per_series must be >= 1")
         self._max_bars = max_bars_per_series
         self._series: dict[tuple[str, str], dict[int, _StoredBar]] = {}
-        self._gaps: dict[tuple[str, str], list[tuple[int, int]]] = {}
-        self._dividends: dict[tuple[str, str], DividendFactor] = {}
+        self._gaps: dict[tuple[str, str], dict[tuple[int, int], int]] = {}
 
     def put_bar(self, bar: Bar, *, publish_seq: int = 0) -> None:
         if publish_seq < 0:
@@ -184,22 +170,21 @@ class MemoryBarCache:
         for bar in bars:
             self.put_bar(bar, publish_seq=publish_seq)
 
-    def record_gap(self, symbol: Symbol, period: str, start_us: int, end_us: int) -> None:
-        gaps = self._gaps.setdefault((symbol, period), [])
-        pair = (start_us, end_us)
-        if pair not in gaps:
-            gaps.append(pair)
-            gaps.sort()
+    def record_gap(self, symbol: Symbol, period: str, start_us: int, end_us: int, *, publish_seq: int = 0) -> None:
+        if publish_seq < 0:
+            raise ValueError(f"publish_seq must be >= 0, got {publish_seq}")
+        gaps = self._gaps.setdefault((symbol, period), {})
+        gaps.setdefault((start_us, end_us), publish_seq)
+
+    def _visible_gaps(self, symbol: Symbol, period: str, max_seq: int | None) -> list[tuple[int, int]]:
+        gaps = self._gaps.get((symbol, period), {})
+        return sorted(pair for pair, seq in gaps.items() if max_seq is None or seq <= max_seq)
 
     def _visible_rows(self, symbol: Symbol, period: str, max_seq: int | None) -> list[Bar]:
         bucket = self._series.get((symbol, period))
         if not bucket:
             return []
-        return [
-            entry.bar
-            for _, entry in sorted(bucket.items())
-            if max_seq is None or entry.publish_seq <= max_seq
-        ]
+        return [entry.bar for _, entry in sorted(bucket.items()) if max_seq is None or entry.publish_seq <= max_seq]
 
     def bars(
         self,
@@ -213,7 +198,7 @@ class MemoryBarCache:
         if count < 1:
             raise ValueError("count must be >= 1")
         rows = self._visible_rows(symbol, period, max_seq)[-count:]
-        all_gaps = self._gaps.get((symbol, period), ())
+        all_gaps = self._visible_gaps(symbol, period, max_seq)
         if rows:
             lo, hi = rows[0].bar_start_us, rows[-1].bar_end_us
             gaps = tuple((gs, ge) for gs, ge in all_gaps if gs < hi and lo < ge)
@@ -237,12 +222,8 @@ class MemoryBarCache:
         if len(req.symbols) != 1:
             raise ValueError("history() serves exactly one symbol per request")
         sym = req.symbols[0]
-        rows = [
-            b
-            for b in self._visible_rows(sym, req.period, max_seq)
-            if req.start_us <= b.bar_start_us < req.end_us
-        ]
-        all_gaps = self._gaps.get((sym, req.period), ())
+        rows = [b for b in self._visible_rows(sym, req.period, max_seq) if req.start_us <= b.bar_start_us < req.end_us]
+        all_gaps = self._visible_gaps(sym, req.period, max_seq)
         gaps = tuple((gs, ge) for gs, ge in all_gaps if gs < req.end_us and req.start_us < ge)
         return build_bar_batch(
             sym,
@@ -252,32 +233,13 @@ class MemoryBarCache:
             require_single_source=require_single_source,
         )
 
-    def put_dividend_factors(self, factors: Sequence[DividendFactor]) -> None:
-        for factor in factors:
-            self._dividends[(factor.symbol, factor.ex_date)] = factor
-
-    def dividend_factors(
-        self,
-        *,
-        symbols: Sequence[Symbol],
-        start_day: TradingDay,
-        end_day: TradingDay,
-    ) -> tuple[DividendFactor, ...]:
-        wanted = set(symbols)
-        out = [
-            f
-            for (sym, ex_date), f in sorted(self._dividends.items())
-            if sym in wanted and start_day <= ex_date <= end_day
-        ]
-        return tuple(out)
-
 
 class ColumnarStoreUnavailableError(RuntimeError):
     """Raised when M2 Parquet/DuckDB columnar store is requested in M1 stdlib-only mode."""
 
 
 class ParquetDuckDbStoreStub:
-    """M2 placeholder for raw unadjusted Parquet + DuckDB dynamic adjustment store (no heavy imports in M1)."""
+    """M2 placeholder for the raw unadjusted Parquet + DuckDB history store (no heavy imports in M1)."""
 
     def __init__(self, root_dir: str) -> None:
         self.root_dir = root_dir
