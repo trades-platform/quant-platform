@@ -603,12 +603,12 @@ def test_gsdk2_place_and_c1_c2_c3_cancel_during_replaying_and_cross_gen_rejectio
         assert blocked_place.retryable is False
         assert client.call_on_log == []
 
-        # C1/C3 cancel during REPLAYING by gateway_order_uid succeeds on gen1
+        # C1/C3 cancel during REPLAYING always targets native client_order_id (even with numeric broker sysid)
         req_cancel_uid = CancelRequest(
             cancel_key="c:20261217:1:000001",
             account_id="acc_s1",
             cid="20261217:1:000001",
-            gateway_order_uid="101",
+            gateway_order_uid="0012345",
         )
         cancel_res = await port.cancel(req_cancel_uid, session=auth_tok)
         assert isinstance(cancel_res, CancelAck)
@@ -616,7 +616,7 @@ def test_gsdk2_place_and_c1_c2_c3_cancel_during_replaying_and_cross_gen_rejectio
         assert client.call_on_log[-1][0] is gen1
         sent_cancel_params = client.call_on_log[-1][2]
         assert isinstance(sent_cancel_params, w.CancelOrderParams)
-        assert sent_cancel_params.order_uid == 101 and sent_cancel_params.client_order_id is None
+        assert sent_cancel_params.order_uid is None and sent_cancel_params.client_order_id == "20261217:1:000001"
 
         # Transition to LIVE: place & C2 cancel (by cid) succeed on gen1
         client.simulate_live(cursors={"acc_s1": 20})

@@ -288,39 +288,20 @@ def test_outbound_request_params_mapping() -> None:
     assert p.price_e4 == 100_000
     assert p.tags == {"strat": "alpha"}
 
-    c_uid = m.to_cancel_order_params(
-        CancelRequest(
-            cancel_key="c:20261217:1:000001",
-            account_id="acc_stock_1",
-            cid="20261217:1:000001",
-            gateway_order_uid="9001",
+    # Always cancel natively by client_order_id; exchange sysids (including numeric / zero-padded ones
+    # such as "1082457" or "0012345") in gateway_order_uid are never treated as gateway internal order_uid.
+    for idx, gw_uid in enumerate((None, "9001", "1082457", "0012345", "BRK-102"), start=1):
+        c_params = m.to_cancel_order_params(
+            CancelRequest(
+                cancel_key=f"c:20261217:1:{idx:06d}",
+                account_id="acc_stock_1",
+                cid="20261217:1:000001",
+                gateway_order_uid=gw_uid,
+            )
         )
-    )
-    assert c_uid.order_uid == 9001
-    assert c_uid.client_order_id is None
-    assert c_uid.client_cancel_id == "c:20261217:1:000001"
-
-    c_cid = m.to_cancel_order_params(
-        CancelRequest(
-            cancel_key="c:20261217:1:000002",
-            account_id="acc_stock_1",
-            cid="20261217:1:000001",
-        )
-    )
-    assert c_cid.order_uid is None
-    assert c_cid.client_order_id == "20261217:1:000001"
-
-    # Non-numeric broker_order_id in gateway_order_uid (as persisted by AccountActor) falls back to cid
-    c_brk = m.to_cancel_order_params(
-        CancelRequest(
-            cancel_key="c:20261217:1:000003",
-            account_id="acc_stock_1",
-            cid="20261217:1:000001",
-            gateway_order_uid="BRK-102",
-        )
-    )
-    assert c_brk.order_uid is None
-    assert c_brk.client_order_id == "20261217:1:000001"
+        assert c_params.order_uid is None
+        assert c_params.client_order_id == "20261217:1:000001"
+        assert c_params.client_cancel_id == f"c:20261217:1:{idx:06d}"
 
 
 def test_order_trade_ack_and_status_fact_mapping_and_ownership() -> None:

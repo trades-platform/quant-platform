@@ -197,8 +197,10 @@ class _FakeGatewayServer:
 
         self.auto_fill: bool = True
         self.next_place_error: tuple[str, str] | None = None
+        self.next_broker_order_id: str | None = None
         self.place_rpc_count: int = 0
         self.cancel_rpc_count: int = 0
+        self.cancel_order_calls: list[w.CancelOrderParams] = []
         self.market_data_calls: list[w.GetMarketDataParams] = []
         self.query_orders_calls: list[w.QueryOrdersParams] = []
         self.query_trades_calls: list[w.QueryTradesParams] = []
@@ -547,6 +549,7 @@ class _FakeGatewayServer:
         if method == "cancel_order":
             self.cancel_rpc_count += 1
             cparams: w.CancelOrderParams = self._decode_params(conn, raw_p, w.CancelOrderParams)
+            self.cancel_order_calls.append(cparams)
             self._handle_cancel_order(conn, rid, cparams)
             return
 
@@ -727,6 +730,8 @@ class _FakeGatewayServer:
 
         self._order_uid += 1
         uid = self._order_uid
+        broker_oid = self.next_broker_order_id if self.next_broker_order_id is not None else f"{1_082_356 + uid}"
+        self.next_broker_order_id = None
         now_us = _wall_us()
         qty = params.qty or 0
         px = params.price_e4 or 100_000
@@ -753,7 +758,7 @@ class _FakeGatewayServer:
             filled_qty=0,
             filled_amount_e4=0,
             broker_tag=f"TAG{uid:08d}",
-            broker_order_id=f"BRK-{uid}",
+            broker_order_id=broker_oid,
             created_us=now_us,
             updated_us=now_us,
         )
@@ -781,7 +786,7 @@ class _FakeGatewayServer:
                 amount_e4=amt,
                 commission_e4=5 * E4,
                 broker_trade_id=f"BT-{self._trade_uid}",
-                broker_order_id=f"BRK-{uid}",
+                broker_order_id=broker_oid,
                 source="BROKER",
                 recv_us=_wall_us(),
             )
@@ -1062,8 +1067,10 @@ def test_qpx_exec_place_fill_cancel_unknown_and_gsdk2(tmp_path: Path) -> None:
             wm_after_fill = streams.get_watermark(j.conn, j.domain, ACC)
             assert wm_after_fill is not None and wm_after_fill.verified_seq >= 3
 
-            # --- (b) Place resting order + Cancel via supersede -> P1 CancelScheduler -> cancel_order RPC
+            # --- (b) Place resting order with zero-padded numeric exchange sysid ("0012345" != gateway uid 102)
+            #         + Cancel via supersede -> P1 CancelScheduler -> cancel_order RPC by native client_order_id
             gw.auto_fill = False
+            gw.next_broker_order_id = "0012345"
             res2 = await actor.submit_target_batch(
                 AccountTargetBatch(
                     strategy_id="s1",
@@ -1081,6 +1088,8 @@ def test_qpx_exec_place_fill_cancel_unknown_and_gsdk2(tmp_path: Path) -> None:
             )
             assert res2.status == "FAST_PATH_SENT" and len(res2.local_order_ids) == 1
             oid_resting = res2.local_order_ids[0]
+            resting_row = orders.get_outbound(j.conn, oid_resting)
+            assert resting_row is not None and resting_row.gateway_order_uid == "0012345"
             # Supersede target triggers P1 cleanup enqueue
             sup = await actor.submit_target_batch(
                 AccountTargetBatch(
@@ -1101,6 +1110,8 @@ def test_qpx_exec_place_fill_cancel_unknown_and_gsdk2(tmp_path: Path) -> None:
             cancel_res = await actor.process_next_cancel()
             assert cancel_res is not None and cancel_res.startswith("ACK:")
             assert gw.cancel_rpc_count == 1
+            assert gw.cancel_order_calls[-1].order_uid is None
+            assert gw.cancel_order_calls[-1].client_order_id == res2.cids[0]
             await _wait_until(
                 lambda: (row := orders.get_outbound(j.conn, oid_resting)) is not None and row.is_closed == 1,
                 "canceled order closed in journal",
