@@ -54,6 +54,8 @@ from qp_web.views import canonical_key  # noqa: E402
 
 SYM = "600519.SH"
 CAP = 500_000 * E4
+# qp-web answers a view whose first read-through is still in flight with `503 E_VIEW_PENDING` (Retry-After: 1).
+VIEW_PENDING_WAIT_S = 20.0
 
 STRATEGY = r"""
 import json
@@ -260,8 +262,19 @@ class Web:
         return body
 
     async def view(self, name: str, params: Any = None, **headers: str) -> Any:
+        """GET a view; only qp-web's transient `503 E_VIEW_PENDING` (first read still in flight) is retried."""
         key = name if params is None else canonical_key(name, params)
-        return (await self.get(f"/api/views/{key}", **headers))["data"]
+        path = f"/api/views/{key}"
+        hdrs = {k.replace("_", "-"): v for k, v in headers.items()}
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + VIEW_PENDING_WAIT_S
+        while True:
+            status, body = await self.call("GET", path, headers=hdrs)
+            pending = status == 503 and isinstance(body, dict) and body.get("code") == "E_VIEW_PENDING"
+            if not pending or loop.time() > deadline:
+                assert status == 200, (path, status, body)
+                return body["data"]
+            await asyncio.sleep(0.2)
 
     async def ctx(self) -> dict[str, str]:
         c = (await self.get("/api/meta"))["exec"]["connected"]
@@ -517,7 +530,7 @@ def test_strategy_fill_live_view_pause_preview_resume_and_drained_shutdown(tmp_p
             assert status == 200, body
             pause_id, pause_ver = body["result"]["pause_id"], body["result"]["pause_ver"]
             prev_key = f"resume_preview?pause_id={pause_id}&pause_ver={pause_ver}"
-            preview = (await web.get(f"/api/views/{prev_key}", **{"QP-Read": "fresh"}))["data"]
+            preview = await web.view(prev_key, **{"QP-Read": "fresh"})
             assert preview["complete"] and preview["last_gate"], preview
             assert [(p["strategy_id"], p["account_id"]) for p in preview["paths"]] == [("s1", "a1")]
             assert preview["pause"]["pause_id"] == pause_id
