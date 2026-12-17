@@ -1,17 +1,20 @@
 import type { ColumnDef } from '@tanstack/react-table';
-import { Landmark, ListFilter } from 'lucide-react';
-import { useMemo } from 'react';
+import { CirclePause, Landmark, ListFilter } from 'lucide-react';
+import { createContext, useContext, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 
 import { DataTable } from '@/components/domain/DataTable';
 import { Num } from '@/components/domain/Num';
 import { GateBadge } from '@/components/domain/ObsBadge';
+import { PauseDialog } from '@/components/domain/OpsWrites';
 import { PageMasthead } from '@/components/domain/PageMasthead';
 import { StatusDot, StatusPill } from '@/components/domain/StatusPill';
 import { SubSection } from '@/components/domain/SubSection';
 import { frameIsStale, useViewFrame, ViewFrame } from '@/components/domain/ViewFrame';
+import { WriteButton } from '@/components/domain/WriteButton';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { useView } from '@/hooks/useRealtime';
+import { useWriteGate } from '@/hooks/useWriteGate';
 import { accountHref } from '@/lib/domain';
 import { cmpDec, decSortingFn, sumDec, type DecStr } from '@/lib/num';
 import type {
@@ -41,6 +44,16 @@ export interface AccountSummaryRow {
 
 function ReadinessCell({ v }: { v: string }) {
   return v === 'READY' ? <StatusDot tone="ok" text="READY" /> : <StatusPill kind={v === 'OFFLINE' ? 'DANGER' : 'WARN'} text={v} />;
+}
+
+/** Opens the page-level account pause dialog (outside the table so a refresh cannot unmount it mid-flight). */
+const PauseAccountContext = createContext<((accountId: string) => void) | null>(null);
+
+function PauseAccountCell({ accountId }: { accountId: string }) {
+  const open = useContext(PauseAccountContext);
+  const gate = useWriteGate({ action: 'pause', scopeKey: `ACCOUNT:${accountId}` });
+  if (!open) return null;
+  return <WriteButton label="暂停…" icon={CirclePause} gate={gate} onClick={() => open(accountId)} testId={`pause-${accountId}`} />;
 }
 
 const e4Cell = (key: 'capital_cap_e4' | 'settled_sum_e4' | 'reserved_sum_e4' | 'pending_fill_sum_e4'): ColumnDef<AccountSummaryRow, unknown> => ({
@@ -109,6 +122,12 @@ export const ACCOUNT_COLUMNS: ColumnDef<AccountSummaryRow, unknown>[] = [
     enableSorting: false,
     cell: (c) => (c.row.original.reasons.length > 0 ? <span className="qp-code-text">{c.row.original.reasons.join(', ')}</span> : '—'),
   },
+  {
+    id: 'write',
+    header: '止损',
+    enableSorting: false,
+    cell: (c) => <PauseAccountCell accountId={c.row.original.account_id} />,
+  },
 ];
 
 const list = (xs: readonly string[]) => (xs.length > 0 ? <span className="qp-code-text">{xs.join(' · ')}</span> : '—');
@@ -170,6 +189,7 @@ export function AccountsPage() {
   const rq = useView<RiskAndQueuesData>('risk_and_queues');
   const ledger = useView<LedgerDetailData>('ledger_detail');
   const ri = useView<RuntimeInfoData>('runtime_info');
+  const [pauseTarget, setPauseTarget] = useState<string | null>(null);
 
   const rows = useMemo(
     () => buildAccountRows(gates.data, cfg.data, rq.data, ledger.data),
@@ -184,7 +204,7 @@ export function AccountsPage() {
       <PageMasthead
         eyebrow="账户与门控"
         title="账户与交易门"
-        sub="交易门、就绪度与屏障按账户汇总；现金列为该账户各子账本行的合计，不代表柜台物理资产。"
+        sub="交易门、就绪度与屏障按账户汇总；现金列为该账户各子账本行的合计，不代表柜台物理资产。可按账户暂停（窄范围止损），解除与屏障命令见账户详情。"
       />
       <div className="qp-stack">
         <ViewFrame
@@ -200,7 +220,9 @@ export function AccountsPage() {
           }
           emptyText="平台未配置任何账户"
         >
-          <DataTable data={rows} columns={ACCOUNT_COLUMNS} getRowId={(r) => r.account_id} label="账户" stale={frameIsStale(frame.state)} />
+          <PauseAccountContext.Provider value={setPauseTarget}>
+            <DataTable data={rows} columns={ACCOUNT_COLUMNS} getRowId={(r) => r.account_id} label="账户" stale={frameIsStale(frame.state)} />
+          </PauseAccountContext.Provider>
           {ledger.status === 'error' ? (
             <p className="qp-note-line">
               <StatusPill kind="UNOBSERVED" text={`子账本合计不可用 · ${ledger.errorCode ?? 'ERROR'}`} />
@@ -223,6 +245,7 @@ export function AccountsPage() {
           )}
         </SubSection>
       </div>
+      {pauseTarget !== null ? <PauseDialog scopeKey={`ACCOUNT:${pauseTarget}`} onClose={() => setPauseTarget(null)} /> : null}
     </section>
   );
 }
