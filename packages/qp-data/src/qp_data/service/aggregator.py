@@ -366,13 +366,17 @@ class BarAggregator:
                 if wkey not in self._sealed:
                     self._mark_window_interrupted(wkey, affected_syms)
 
-        # Rule B: [gap start, first quote of the new source] with an unknown baseline until then.
+        # Rule B: [old source's last trusted quote of the symbol, first quote of the new source], with an unknown
+        # baseline until then; trades between that last quote and the change may have been lost.
         for sym, track in self._tracks.items():
             if affected_syms is None or sym in affected_syms:
+                sym_lo = lo
+                if gap_start_us is None and track.last_exch_ts_ms is not None:
+                    sym_lo = min(ts_us, track.last_exch_ts_ms * 1000)
                 track.cum_baseline = None
                 track.last_src_seq = None
                 track.stale_active = False
-                track.pending["GAP"] = min(lo, track.pending.get("GAP", lo))
+                track.pending["GAP"] = min(sym_lo, track.pending.get("GAP", sym_lo))
         if affected_syms is None:
             self._global_gap_lo = lo if self._global_gap_lo is None else min(lo, self._global_gap_lo)
         else:
@@ -457,7 +461,6 @@ class BarAggregator:
                     new_source=quote.source,
                     new_src_gen=quote.src_gen,
                     ts_us=exch_ts_us,
-                    gap_start_us=exch_ts_us,
                 )
             )
         elif quote.src_gen < self.active_src_gen:
@@ -469,7 +472,6 @@ class BarAggregator:
                     new_source=quote.source,
                     new_src_gen=quote.src_gen,
                     ts_us=exch_ts_us,
-                    gap_start_us=exch_ts_us,
                 )
             )
 
@@ -633,13 +635,13 @@ class BarAggregator:
             return 0, 0, quote.last_e4 is not None and quote.last_e4 > 0
         amt = 0 if quote.amount_e4 is None else quote.amount_e4
         if track.cum_baseline is None:
-            # Baseline-establishing quote: its cumulative volume belongs to no bar.
+            # Baseline-establishing quote: its cumulative volume, amount and price belong to no bar.
             track.cum_baseline = (quote.volume, amt)
-            return 0, 0, quote.last_e4 is not None and quote.last_e4 > 0
+            return 0, 0, False
         prev_vol, prev_amt = track.cum_baseline
         if quote.volume < prev_vol:
             track.cum_baseline = (quote.volume, amt)
-            return 0, 0, quote.last_e4 is not None and quote.last_e4 > 0
+            return 0, 0, False
         delta_vol = quote.volume - prev_vol
         delta_amt = max(0, amt - prev_amt)
         track.cum_baseline = (quote.volume, amt)
@@ -828,7 +830,9 @@ class BarAggregator:
                     else False
                 )
                 bars[sym] = acc.to_bar(source_changed=sc)
-            elif acc.explicit_no_trade or (acc.had_non_stale_quote and not acc.had_trade_activity):
+            elif sym not in gapped and (
+                acc.explicit_no_trade or (acc.had_non_stale_quote and not acc.had_trade_activity)
+            ):
                 no_trade.add(sym)
 
         for sym, p, e in list(self._explicit_no_trade):
@@ -910,7 +914,7 @@ class BarAggregator:
     def _seal_boundary(self, idx: int, seal_reason: SealReason, released_us: int) -> list[SealedWindow]:
         day = self._day
         end_us, periods = self._boundaries[idx]
-        if day is None or end_us <= self.started_us:
+        if day is None or end_us <= self._default_takeover_us:
             return []
         out: list[SealedWindow] = []
         for period in periods:

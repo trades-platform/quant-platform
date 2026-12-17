@@ -224,6 +224,7 @@ def test_symbol_added_mid_day_and_no_first_quote_yet() -> None:
 def test_rule_a_and_b_on_source_change_inside_windows() -> None:
     agg = BarAggregator(calendar=CAL, started_us=t("09:00:00"))
     agg.on_quote(quote("10:16:00", 100_000, 100))
+    agg.on_quote(quote("10:17:00", 100_500, 150))  # old source trusted up to exactly 10:17:00
     agg.on_quote(quote("10:17:00", 101_000, 200, source="vendor_b", offset_us=1000))
     agg.on_quote(quote("10:17:30", 102_000, 300, source="vendor_b"))
     sealed = agg.check_deadline_seals(t("15:00:00") + 3_000_000)
@@ -240,8 +241,9 @@ def test_rule_a_and_b_on_source_change_inside_windows() -> None:
         ("1d", t("09:30:00")),
     }
     by = sealed_by(sealed)
-    # Rule A truncation: the 1m window keeps only the old source's segment (none here) and takes no new input.
-    assert SYM not in by[("1m", t("10:17:00"))].bars
+    # Rule A truncation: the 1m window keeps only the old source's segment and takes no new input.
+    old_seg = by[("1m", t("10:17:00"))].bars[SYM]
+    assert old_seg.source == "vendor_a" and old_seg.close_e4 == 100_500 and not old_seg.complete
     assert by[("1m", t("10:18:00"))].bars == {} and by[("5m", t("10:20:00"))].bars == {}
 
 
@@ -268,6 +270,51 @@ def test_rule_b_lunch_reconnect_and_close_tail() -> None:
     # Close tails: lo == 15:00:00 reaches every tail window.
     for period, start in (("1m", "14:59:00"), ("5m", "14:55:00"), ("60m", "14:00:00"), ("120m", "13:00:00")):
         assert bad(period, start), period
+
+
+def test_rule_b_starts_at_each_symbols_last_trusted_quote() -> None:
+    # Router-style reconnect without an explicit gap start, before the previous windows' deadlines.
+    agg = BarAggregator(calendar=CAL, started_us=t("09:00:00"))
+    agg.on_quote(quote("10:14:50", 100_000, 100))
+    agg.interrupt(kind="RECONNECT", new_source="vendor_a", new_src_gen=2, ts_us=t("10:15:01"))
+    agg.on_quote(quote("10:15:30", 101_000, 300, src_gen=2))
+    by = sealed_by(agg.check_deadline_seals(t("10:15:00") + 3_000_000))
+    assert not by[("1m", t("10:14:00"))].bars[SYM].complete
+    assert not by[("5m", t("10:10:00"))].bars[SYM].complete
+    assert by[("1m", t("10:13:00"))].bars == {}
+
+    # Implicit reconnect (newer src_gen on a quote) right after the close tail: every tail bar is incomplete.
+    tail = BarAggregator(calendar=CAL, started_us=t("09:00:00"))
+    tail.on_quote(quote("11:29:00", 100_000, 100))
+    tail.on_quote(quote("11:30:00", 100_500, 200))
+    tail.on_quote(quote("11:30:01", 100_500, 260, src_gen=2))
+    tails = [sw for sw in tail.check_deadline_seals(t("11:30:00") + 3_000_000) if sw.end_us == t("11:30:00")]
+    assert {sw.period: sw.bars[SYM].complete for sw in tails} == dict.fromkeys(
+        ("1m", "5m", "15m", "30m", "60m", "120m"), False
+    )
+
+
+def test_baseline_quote_after_reconnect_makes_no_bar_and_no_ohlc() -> None:
+    agg = BarAggregator(calendar=CAL, started_us=t("09:00:00"))
+    agg.on_quote(quote("11:00:00", 100_000, 100))
+    agg.interrupt(kind="RECONNECT", new_source="vendor_a", new_src_gen=2, ts_us=t("12:10:00"))
+    agg.on_quote(quote("13:00:02", 102_000, 50_000, src_gen=2))  # only re-establishes the baseline
+    agg.on_quote(quote("13:01:30", 101_000, 50_010, src_gen=2))
+    by = sealed_by(agg.check_deadline_seals(t("13:05:00") + 3_000_000))
+    first = by[("1m", t("13:00:00"))]
+    sl = agg.build_slice(first, symbols=[SYM])
+    assert sl.bars == () and [(m.symbol, m.reason) for m in sl.missing] == [(SYM, "GAP")]
+    five = by[("5m", t("13:00:00"))].bars[SYM]
+    assert (five.open_e4, five.high_e4, five.low_e4, five.close_e4, five.volume) == (101_000,) * 4 + (10,)
+    assert not five.complete
+
+
+def test_mid_day_reset_seals_only_windows_after_the_takeover() -> None:
+    agg = BarAggregator(calendar=CAL, started_us=t("09:00:00"))
+    agg.reset_day(NEXT, now_us=t("10:02:00", NEXT))
+    sealed = agg.check_deadline_seals(t("10:05:00", NEXT) + 3_000_000)
+    assert sealed and min(sw.end_us for sw in sealed) == t("10:03:00", NEXT)
+    assert all(sw.end_us > t("10:02:00", NEXT) for sw in sealed)
 
 
 def test_rule_b_seq_drop_marks_every_touched_window() -> None:
