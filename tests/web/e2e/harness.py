@@ -1,151 +1,476 @@
-"""Real qp-web + FakeExec (qp-ctl/1 TCP) preview & E2E harness for all 16 §5.2 scenarios.
+"""Real qp-web + FakeExec (qp-ctl/1 TCP) preview harness for visual inspection and Playwright E2E.
 
-CLI usage:
+Usage:
     uv run python -m tests.web.e2e.harness --port 8790 --scenario healthy
-    uv run python -m tests.web.e2e.harness --port 8790 --scenario hold-stale --freeze-clock
+    uv run python -m tests.web.e2e.harness --port 8790 --scenario hold-stale
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
-import json
-import os
-import socket
-import sys
-import tempfile
-import threading
 import time
-import urllib.request
-from pathlib import Path
 from typing import Any
 
 import uvicorn
-from tests.unit.web.webkit import DB_ID, FakeExec
-from tests.web.e2e.fixtures import (
-    FROZEN_NOW_US,
-    OFFLINE_SCENARIOS,
-    SCENARIOS,
-    HarnessState,
-    ReceiptOutcomeMode,
-    build_fake_exec,
+from tests.unit.web.webkit import BOOT_ID, DB_ID, FakeExec
+
+from qp_contracts.ctl.actions import AccountGatesResult
+from qp_contracts.ctl.canonical import with_resume_preview_digest
+from qp_contracts.enums import (
+    AccountType,
+    BlockedReason,
+    ExecLifecycleState,
+    ExecState,
+    HostState,
+    PauseKind,
+    Readiness,
+    TargetState,
 )
-
-from qp_web.meta import Expected, WebIdentity, dec
-from qp_web.offline import process_create_us, write_json_atomic
-from qp_web.runtime import SUB_GLOBAL_MAX, ClientSubs, Entry, Timing, WebConfig, WebRuntime
+from qp_contracts.model.common import ExecDomain
+from qp_contracts.model.ctl_views import (
+    AccountGateView,
+    ActorRuntimeView,
+    AnomalyRowView,
+    AuditEntryView,
+    AuditTailPage,
+    BarrierRowView,
+    BarriersView,
+    BaselinesView,
+    ChildProcRuntimeView,
+    CurrentTargetRef,
+    DataSourceHealthView,
+    LongOperationsView,
+    LongOperationView,
+    ObsStatus,
+    PauseRowView,
+    PreviewAccount,
+    PreviewLeg,
+    PreviewPath,
+    PreviewPause,
+    QueueDepthView,
+    ResumePreviewView,
+    RiskQueuesView,
+    RuntimeAlertView,
+    RuntimeConfigView,
+    RuntimeCtlView,
+    RuntimeDataView,
+    RuntimeGatewayView,
+    RuntimeInfoView,
+    RuntimeJournalView,
+    RuntimeLifecycleView,
+    RuntimeLoopView,
+    RuntimeReconView,
+    RuntimeRefView,
+    StrategyProcessView,
+    StrategySessionsView,
+    StrategySessionView,
+)
+from qp_contracts.model.facts import ReadinessFact, SessionFact
+from qp_web.meta import Expected
+from qp_web.runtime import Timing, WebConfig
 from qp_web.server import create_app
-from qp_web.sse import SseClient
-from qp_web.views import parse_full_key
 
-__all__ = ["FROZEN_NOW_US", "SCENARIOS", "HarnessServer", "HarnessState", "build_fake_exec", "pick_free_port"]
-
-
-def pick_free_port() -> int:
-    """Allocate an ephemeral loopback TCP port (never collides with :8790/:8791)."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        port: int = s.getsockname()[1]
-        return port
+DOMAIN_MAIN = ExecDomain(broker_id="sim", gateway_id="gw_sh_01", identity="qpx-cn-a")
+DOMAIN_BACKUP = ExecDomain(broker_id="sim", gateway_id="gw_sz_02", identity="qpx-cn-b")
 
 
-def _prepare_qp_home(qp_home: Path, state: HarnessState) -> None:
-    run_dir = qp_home / "run"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    jobs_dir = qp_home / "jobs"
-    jobs_dir.mkdir(parents=True, exist_ok=True)
+def _now_us() -> int:
+    return time.time_ns() // 1000
 
-    sc = state.scenario
-    if sc == "offline-not-running" and state.start_blocked:
-        (run_dir / "exec.status.json").write_text("{corrupt", encoding="utf-8")
-        return
-    if sc == "offline-lost":
-        pid = os.getpid()
-        create_us = process_create_us(pid) or state.now_us()
-        write_json_atomic(
-            run_dir / "exec.status.json",
-            {
-                "env": "sim",
-                "execution_group": "FIXTURE",
-                "db_id": DB_ID,
-                "boot_seq": state.boot_seq,
-                "pid": pid,
-                "proc_create_us": create_us,
-                "ctl_addr": "127.0.0.1:1",
-                "lifecycle_state": "RUNNING",
-                "status_ver": 4,
-                "sampled_us": state.now_us() - 5_000_000,
-            },
+
+def build_fake_exec(scenario: str) -> FakeExec:
+    now = _now_us()
+    is_hold = scenario == "hold-stale"
+    obs_ok = ObsStatus(state="OK", sampled_us=now)
+    obs_stale = ObsStatus(state="STALE" if is_hold else "OK", sampled_us=now - 12_000_000)
+
+    def handle_runtime_info(_req: Any) -> RuntimeInfoView:
+        t = now
+        return RuntimeInfoView(
+            env="sim",
+            execution_group="FIXTURE",
+            db_id=DB_ID,
+            boot_seq=105,
+            exec_boot_id=BOOT_ID,
+            exec_state=ExecState.READY,
+            exec_domains=(DOMAIN_MAIN, DOMAIN_BACKUP),
+            config=RuntimeConfigView(sha256="a1" * 32, loaded_us=t - 3_600_000_000),
+            lifecycle=RuntimeLifecycleView(
+                state=ExecLifecycleState.RUNNING, shutdown_attempt=0, phase=None, open_orders_left=0
+            ),
+            loop=RuntimeLoopView(obs=obs_ok, lag_ms=2 if not is_hold else 14, lag_p99_ms=6 if not is_hold else 42),
+            journal=RuntimeJournalView(
+                obs=obs_ok,
+                synchronous="NORMAL",
+                wal_bytes=1_048_576,
+                commits_60s=428,
+                commit_p99_us=380,
+                write_errors=0,
+            ),
+            sessions=(
+                SessionFact(domain=DOMAIN_MAIN, session_gen="105:1", state="LIVE"),
+                SessionFact(
+                    domain=DOMAIN_BACKUP,
+                    session_gen="105:2",
+                    state="AUTHENTICATED" if is_hold else "LIVE",
+                ),
+            ),
+            readiness=(
+                ReadinessFact(domain=DOMAIN_MAIN, account_id="acc_alpha", readiness=Readiness.READY, state_ver=12),
+                ReadinessFact(domain=DOMAIN_MAIN, account_id="acc_beta", readiness=Readiness.READY, state_ver=9),
+                ReadinessFact(domain=DOMAIN_BACKUP, account_id="acc_gamma", readiness=Readiness.READY, state_ver=4),
+            ),
+            caps=(),
+            ref=RuntimeRefView(obs=obs_ok, subscribed_cnt=312, subscribe_cap=1000, ref_gen=8, stale_cnt=0),
+            recon=RuntimeReconView(obs=obs_ok, last_verify_us=t - 25_000_000, open_anomalies=1 if is_hold else 0),
+            alert=RuntimeAlertView(obs=obs_ok, queue_depth=0, last_heartbeat_us=t - 10_000_000),
+            ctl=RuntimeCtlView(obs=obs_ok, conn_count=2, reads_60s=194, read_p99_us=420),
+            gateway=RuntimeGatewayView(obs=ObsStatus(state="UNOBSERVED"), known_paused=None),
+            data=RuntimeDataView(
+                obs=obs_stale,
+                proc_state="LIVE",
+                run_id="105:10",
+                feed_addr="tcp://127.0.0.1:19100",
+                sources=(
+                    DataSourceHealthView(
+                        source_id="tickflow_cn",
+                        role="SIGNAL",
+                        status="STALE" if is_hold else "OK",
+                        src_gen=3,
+                        last_recv_us=t - (18_000_000 if is_hold else 400_000),
+                        lag_ms=4800 if is_hold else 18,
+                    ),
+                    DataSourceHealthView(
+                        source_id="qpd_ref",
+                        role="REFERENCE",
+                        status="OK",
+                        src_gen=2,
+                        last_recv_us=t - 250_000,
+                        lag_ms=9,
+                    ),
+                ),
+            ),
+            actors=(
+                ActorRuntimeView(
+                    account_id="acc_alpha",
+                    gate_open=not is_hold,
+                    readiness=Readiness.READY,
+                    mailbox_depth=1,
+                    active_intents=6,
+                    unknown_cnt=1 if is_hold else 0,
+                    unknown_oldest_us=(t - 48_000_000) if is_hold else None,
+                    cancel_p0_p3=(0, 1, 0, 0),
+                    last_commit_us=t - 800_000,
+                ),
+                ActorRuntimeView(
+                    account_id="acc_beta",
+                    gate_open=True,
+                    readiness=Readiness.READY,
+                    mailbox_depth=0,
+                    active_intents=3,
+                    unknown_cnt=0,
+                    unknown_oldest_us=None,
+                    cancel_p0_p3=(0, 0, 0, 0),
+                    last_commit_us=t - 1_200_000,
+                ),
+                ActorRuntimeView(
+                    account_id="acc_gamma",
+                    gate_open=True,
+                    readiness=Readiness.READY,
+                    mailbox_depth=0,
+                    active_intents=0,
+                    unknown_cnt=0,
+                    unknown_oldest_us=None,
+                    cancel_p0_p3=(0, 0, 0, 0),
+                    last_commit_us=t - 4_500_000,
+                ),
+            ),
+            children=(
+                ChildProcRuntimeView(
+                    kind="strategy", name="alpha_meanrev", pid=14820, proc_state="LIVE", started_us=t - 900_000_000
+                ),
+                ChildProcRuntimeView(
+                    kind="strategy", name="csi500_rot", pid=14825, proc_state="LIVE", started_us=t - 900_000_000
+                ),
+                ChildProcRuntimeView(
+                    kind="strategy", name="etf_spread", pid=14831, proc_state="LIVE", started_us=t - 850_000_000
+                ),
+                ChildProcRuntimeView(
+                    kind="strategy", name="bond_carry", pid=None, proc_state="ABSENT", started_us=None
+                ),
+            ),
         )
-        return
-    if sc == "stopped-clean":
-        write_json_atomic(
-            run_dir / "exec.status.json",
-            {
-                "env": "sim",
-                "execution_group": "FIXTURE",
-                "db_id": DB_ID,
-                "boot_seq": state.boot_seq,
-                "pid": 999_999_999,
-                "proc_create_us": 1,
-                "ctl_addr": "127.0.0.1:1",
-                "lifecycle_state": "STOPPED_CLEAN",
-                "status_ver": 5,
-                "sampled_us": state.now_us() - 60_000_000,
-            },
+
+    def handle_sessions(_req: Any) -> StrategySessionsView:
+        t = now
+        return StrategySessionsView(
+            items=(
+                StrategySessionView(
+                    strategy_id="alpha_meanrev",
+                    active_generation=4,
+                    process=StrategyProcessView(pid=14820, run_id="105:101", proc_state="LIVE"),
+                    last_hb_us=t - 600_000,
+                    host_state=HostState.READY,
+                    current_targets=(
+                        CurrentTargetRef(
+                            book="main",
+                            generation=4,
+                            target_id=1092,
+                            state=TargetState.WORKING,
+                            state_ver=5,
+                            blocked=(BlockedReason.ACCOUNT_GATE_CLOSED,) if is_hold else (),
+                        ),
+                    ),
+                ),
+                StrategySessionView(
+                    strategy_id="csi500_rot",
+                    active_generation=2,
+                    process=StrategyProcessView(pid=14825, run_id="105:102", proc_state="LIVE"),
+                    last_hb_us=t - 700_000,
+                    host_state=HostState.READY,
+                ),
+                StrategySessionView(
+                    strategy_id="etf_spread",
+                    active_generation=7,
+                    process=StrategyProcessView(pid=14831, run_id="105:103", proc_state="LIVE"),
+                    last_hb_us=t - 900_000,
+                    host_state=HostState.READY,
+                ),
+                StrategySessionView(
+                    strategy_id="bond_carry",
+                    active_generation=1,
+                    process=StrategyProcessView(pid=None, run_id=None, proc_state="ABSENT"),
+                    last_hb_us=None,
+                    host_state=None,
+                ),
+            )
         )
 
+    def handle_gates(_req: Any) -> AccountGatesResult:
+        return AccountGatesResult(
+            items=(
+                AccountGateView(
+                    account_id="acc_alpha",
+                    account_type=AccountType.STOCK,
+                    gate_open=not is_hold,
+                    readiness=Readiness.READY,
+                    open_barriers=1 if is_hold else 0,
+                    unknown_cnt=1 if is_hold else 0,
+                    reasons=("MANUAL_HOLD", "UNKNOWN") if is_hold else (),
+                ),
+                AccountGateView(
+                    account_id="acc_beta",
+                    account_type=AccountType.STOCK,
+                    gate_open=True,
+                    readiness=Readiness.READY,
+                    open_barriers=0,
+                    unknown_cnt=0,
+                ),
+                AccountGateView(
+                    account_id="acc_gamma",
+                    account_type=AccountType.CREDIT,
+                    gate_open=True,
+                    readiness=Readiness.READY,
+                    open_barriers=0,
+                    unknown_cnt=0,
+                ),
+            )
+        )
 
-def _apply_freeze_clock(rt: WebRuntime) -> None:
-    """Pin qp-web's outbound server_us / web_now_us / exec_fresh_us / age_ms for reproducible screenshots."""
-    frozen = FROZEN_NOW_US
-    rt.link.exec_fresh_us = frozen - 800_000
+    def handle_barriers(_req: Any) -> BarriersView:
+        t = now
+        if not is_hold:
+            return BarriersView(barriers=(), watermarks=(), replay_marks=())
+        return BarriersView(
+            barriers=(
+                BarrierRowView(
+                    barrier_id=42,
+                    account_id="acc_alpha",
+                    scope_level="SYMBOL",
+                    symbol="600519.SH",
+                    reason="UNEXPECTED_EXT_ORDER",
+                    state="MANUAL_HOLD",
+                    state_ver=3,
+                    created_us=t - 180_000_000,
+                    updated_us=t - 120_000_000,
+                    domain=DOMAIN_MAIN,
+                    segment=1,
+                ),
+            ),
+            watermarks=(),
+            replay_marks=(),
+        )
 
-    def frozen_ping() -> dict[str, Any]:
-        return {"web_now_us": dec(frozen), "exec_fresh_us": dec(frozen - 800_000) if rt.link.connected else None}
+    def handle_baselines(_req: Any) -> BaselinesView:
+        t = now
+        if not is_hold:
+            return BaselinesView(manual_baselines=(), open_anomalies=())
+        return BaselinesView(
+            manual_baselines=(),
+            open_anomalies=(
+                AnomalyRowView(
+                    anomaly_id=17,
+                    account_id="acc_alpha",
+                    kind="POSITION_DRIFT",
+                    symbol="600519.SH",
+                    resolved=False,
+                    detected_us=t - 240_000_000,
+                ),
+            ),
+        )
 
-    orig_meta = rt.meta
+    def handle_risk_queues(_req: Any) -> RiskQueuesView:
+        t = now
+        return RiskQueuesView(
+            pauses=(
+                PauseRowView(
+                    pause_id="p-manual-01",
+                    scope_type="ACCOUNT",
+                    scope_key="ACCOUNT:acc_beta",
+                    kind=PauseKind.MANUAL,
+                    pause_ver=2,
+                    state="ACTIVE",
+                    reason="risk-check",
+                    created_us=t - 320_000_000,
+                ),
+            ),
+            queues=(
+                QueueDepthView(account_id="acc_alpha", p0=0, p1=1, p2=0, p3=0, tokens_e4=180_000),
+                QueueDepthView(account_id="acc_beta", p0=0, p1=0, p2=0, p3=0, tokens_e4=200_000),
+            ),
+        )
 
-    def frozen_meta() -> dict[str, Any]:
-        doc = orig_meta()
-        doc["web"]["server_us"] = dec(frozen)
-        if doc["exec"]["exec_fresh_us"] is not None:
-            doc["exec"]["exec_fresh_us"] = dec(frozen - 800_000)
-        return doc
+    def handle_operations(_req: Any) -> LongOperationsView:
+        t = now
+        return LongOperationsView(
+            items=(
+                LongOperationView(
+                    operation_id="op-switch-105",
+                    request_key="web.00000000-0000-4000-8000-000000000105",
+                    action="strat_switch",
+                    strategy_id="etf_spread",
+                    scope_key="STRATEGY:etf_spread",
+                    boot_seq=105,
+                    phase="VERIFY",
+                    state="RUNNING",
+                    reason=None,
+                    created_us=t - 15_000_000,
+                    updated_us=t - 2_000_000,
+                ),
+            )
+        )
 
-    orig_cache_meta = rt.cache.meta
+    def handle_audit(_req: Any) -> AuditTailPage:
+        t = now
+        return AuditTailPage(
+            items=(
+                AuditEntryView(
+                    audit_id=9007199254740993,
+                    request_key="web.a8f2c100-7d3a-4b11-9012-000000000001",
+                    action="pause",
+                    scope_key="ACCOUNT:acc_beta",
+                    os_user="trader",
+                    peer_pid=14800,
+                    result_code="OK",
+                    ts_us=t - 320_000_000,
+                ),
+                AuditEntryView(
+                    audit_id=9007199254740992,
+                    request_key="web.a8f2c100-7d3a-4b11-9012-000000000002",
+                    action="strat_start",
+                    scope_key="STRATEGY:alpha_meanrev",
+                    os_user="trader",
+                    peer_pid=14800,
+                    result_code="ACCEPTED",
+                    ts_us=t - 900_000_000,
+                ),
+                AuditEntryView(
+                    audit_id=9007199254740991,
+                    request_key="cli.99f00112-4c1b-4a88-9012-000000000003",
+                    action="strat_switch",
+                    scope_key="STRATEGY:etf_spread",
+                    os_user="ops",
+                    peer_pid=14712,
+                    result_code="ACCEPTED",
+                    ts_us=t - 1_450_000_000,
+                ),
+                AuditEntryView(
+                    audit_id=9007199254740990,
+                    request_key="web.a8f2c100-7d3a-4b11-9012-000000000004",
+                    action="withdraw",
+                    scope_key="BOOK:csi500_rot:main",
+                    os_user="trader",
+                    peer_pid=14800,
+                    result_code="E_CONFLICT",
+                    ts_us=t - 2_100_000_000,
+                ),
+            )
+        )
 
-    def frozen_cache_meta(entry: Entry) -> dict[str, Any]:
-        m = orig_cache_meta(entry)
-        if m["as_of_us"] is not None:
-            m["as_of_us"] = dec(frozen - 800_000)
-            m["age_ms"] = "800"
-        return m
+    def handle_resume_preview(_req: Any) -> ResumePreviewView:
+        t = now
+        return with_resume_preview_digest(
+            ResumePreviewView(
+                pause=PreviewPause(
+                    pause_id="p-manual-01",
+                    kind=PauseKind.MANUAL,
+                    scope_key="ACCOUNT:acc_beta",
+                    pause_ver=2,
+                ),
+                lifecycle_state=ExecLifecycleState.RUNNING,
+                exec_state=ExecState.READY,
+                as_of_us=t,
+                complete=True,
+                accounts=(PreviewAccount(account_id="acc_beta", readiness=Readiness.READY, unknown_cnt=0),),
+                paths=(
+                    PreviewPath(
+                        strategy_id="alpha_meanrev",
+                        book="main",
+                        account_id="acc_beta",
+                        legs=(
+                            PreviewLeg(symbol="000001.SZ"),
+                            PreviewLeg(symbol="600519.SH", barrier_id=42, barrier_state_ver=3),
+                        ),
+                        legs_total=2,
+                        partial=("SOME_LEGS_SYMBOL_HELD",),
+                        may_trade=True,
+                        open_for_new=True,
+                    ),
+                    PreviewPath(
+                        strategy_id="csi500_rot",
+                        book="hedge",
+                        account_id="acc_beta",
+                        legs=(PreviewLeg(symbol="510500.SH"),),
+                        legs_total=1,
+                        may_trade=False,
+                        blockers=("NO_ACTIVE_TARGET",),
+                        open_for_new=True,
+                    ),
+                ),
+                last_gate=True,
+                evidence_digest="0" * 64,
+            )
+        )
 
-    rt.ping_payload = frozen_ping  # type: ignore[method-assign]
-    rt.hub._ping = frozen_ping
-    rt.meta = frozen_meta  # type: ignore[method-assign]
-    rt.cache.meta = frozen_cache_meta  # type: ignore[method-assign,assignment]
+    fx = FakeExec(boot_seq=105)
+    fx.handlers = {
+        "runtime_info": handle_runtime_info,
+        "strategy_sessions": handle_sessions,
+        "account_gates": handle_gates,
+        "barriers": handle_barriers,
+        "baselines": handle_baselines,
+        "risk_and_queues": handle_risk_queues,
+        "operations": handle_operations,
+        "audit_tail": handle_audit,
+        "resume_preview": handle_resume_preview,
+    }
+    return fx
 
 
-def _configure_runtime_scenario(rt: WebRuntime, state: HarnessState) -> None:
-    sc = state.scenario
-    if state.freeze_clock:
-        _apply_freeze_clock(rt)
-
-    if sc == "capacity":
-        for i in range(rt.hub.max_clients):
-            cid = f"occupied-{i}"
-            rt.hub.clients[cid] = SseClient(client_id=cid, queue_max=rt.hub.queue_max)
-
-    if sc == "subs-clipped":
-        # Occupy SUB_GLOBAL_MAX - 3 global keys so a browser subscribing > 3 keys hits real E_SUB_LIMIT.
-        dummy_keys = frozenset(f"__occupied_{i}" for i in range(SUB_GLOBAL_MAX - 3))
-        rt.subs["e2e-other-client"] = ClientSubs(rev=1, keys=dummy_keys)
-
-
-def _wire_sim_identity(fx: FakeExec) -> None:
+async def run_server(port: int, scenario: str) -> None:
+    fx = build_fake_exec(scenario)
+    # Override identity to SIM / FIXTURE
     orig_ident = fx.identity
 
     def sim_ident() -> Any:
@@ -161,90 +486,22 @@ def _wire_sim_identity(fx: FakeExec) -> None:
         )
 
     fx.identity = sim_ident  # type: ignore[method-assign]
-
-
-def _expected_ready_states(scenario: str) -> set[str]:
-    if scenario == "offline-not-running":
-        return {"not_running"}
-    if scenario == "offline-lost":
-        return {"lost"}
-    if scenario == "stopped-clean":
-        return {"stopped_clean"}
-    if scenario in {"stale", "hold-stale"}:
-        return {"not_running", "unresponsive"}
-    return {"live"}
-
-
-def _wait_health(port: int, scenario: str, timeout_s: float = 15.0) -> None:
-    deadline = time.monotonic() + timeout_s
-    url = f"http://127.0.0.1:{port}/api/meta"
-    wanted = _expected_ready_states(scenario)
-    last_state: str | None = None
-    while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(url, timeout=1) as resp:  # noqa: S310
-                if resp.status == 200:
-                    doc = json.loads(resp.read())
-                    last_state = doc.get("exec", {}).get("state")
-                    if last_state in wanted:
-                        return
-        except OSError:
-            pass
-        time.sleep(0.08)
-    raise RuntimeError(f"harness({scenario}) on port {port} did not reach {wanted} (last={last_state})")
-
-
-async def _serve_async(
-    port: int,
-    state: HarnessState,
-    qp_home: Path,
-    *,
-    on_started: Any | None = None,
-) -> None:
-    _prepare_qp_home(qp_home, state)
-    fx: FakeExec | None = None
-    ctl_port: int
-
-    if state.scenario in OFFLINE_SCENARIOS:
-        ctl_port = pick_free_port()  # nothing listens on this port -> offline
-    else:
-        fx = build_fake_exec(state)
-        _wire_sim_identity(fx)
-        await fx.start()
-        assert fx.port is not None
-        ctl_port = fx.port
+    await fx.start()
 
     expected = Expected(env="sim", execution_group="FIXTURE", db_id=DB_ID)
-    fast_drop = state.scenario in {"stale", "hold-stale"}
-    timing = (
-        Timing(ping_interval_s=0.4, unresponsive_after_s=1.0, per_key_min_interval_s=0.05)
-        if fast_drop
-        else Timing(per_key_min_interval_s=0.05)
-    )
-    deploy_cmd = (sys.executable, "-m", "tests.web.e2e._fake_deploy") if state.scenario == "wizard" else None
-    if deploy_cmd is not None:
-        os.environ["QP_E2E_JOBS_DIR"] = str(qp_home / "jobs")
-
-    cfg = WebConfig(
-        port=port,
-        expected=expected,
-        qp_home=qp_home,
-        ctl_port=ctl_port,
-        timing=timing,
-        deploy_command=deploy_cmd,
-    )
+    timing = Timing(ping_interval_s=0.5, unresponsive_after_s=1.2) if scenario == "hold-stale" else Timing()
+    cfg = WebConfig(port=port, expected=expected, ctl_port=fx.port, timing=timing)
     app = create_app(port=port, expected=expected, config=cfg)
-    rt: WebRuntime = app.state.runtime
-    _configure_runtime_scenario(rt, state)
 
-    if fast_drop and fx is not None:
-        fx_ref = fx
-
+    if scenario == "hold-stale":
         async def flip_stale() -> None:
+            rt = app.state.runtime
             for _ in range(50):
                 if rt.link.is_live():
                     break
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.1)
+            from qp_web.views import parse_full_key
+
             for key in (
                 "runtime_info",
                 "strategy_sessions",
@@ -256,7 +513,8 @@ async def _serve_async(
                 "audit_tail",
             ):
                 await rt.cache.read_through(parse_full_key(key))
-            await fx_ref.stop()
+                await asyncio.sleep(0.2)
+            await fx.stop()
 
         asyncio.create_task(flip_stale())
 
@@ -272,164 +530,18 @@ async def _serve_async(
             access_log=False,
         )
     )
-    if on_started is not None:
-        on_started(asyncio.get_running_loop(), server, rt, fx)
     try:
         await server.serve()
     finally:
-        if fx is not None:
-            for _conn, writer in list(fx._conns):
-                writer.close()
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
-            await fx.stop()
-
-
-class HarnessServer:
-    """In-process background thread running real qp-web + FakeExec on an ephemeral port."""
-
-    def __init__(
-        self,
-        scenario: str = "healthy",
-        *,
-        freeze_clock: bool = False,
-        start_blocked: bool = False,
-        port: int | None = None,
-    ) -> None:
-        if scenario not in SCENARIOS:
-            raise ValueError(f"unknown scenario {scenario!r}; expected one of {SCENARIOS}")
-        self.state = HarnessState(
-            scenario=scenario,
-            freeze_clock=freeze_clock,
-            start_blocked=start_blocked,
-        )
-        self.port = port if port is not None else pick_free_port()
-        self.base_url = f"http://127.0.0.1:{self.port}"
-        self._tmpdir = tempfile.TemporaryDirectory(prefix=f"qp-e2e-{scenario}-")
-        self.qp_home = Path(self._tmpdir.name)
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._server: uvicorn.Server | None = None
-        self.runtime: WebRuntime | None = None
-        self.fake_exec: FakeExec | None = None
-        self._thread: threading.Thread | None = None
-        self._ready = threading.Event()
-        self._err: BaseException | None = None
-
-    def start(self) -> HarnessServer:
-        def _on_started(
-            loop: asyncio.AbstractEventLoop,
-            server: uvicorn.Server,
-            rt: WebRuntime,
-            fx: FakeExec | None,
-        ) -> None:
-            self._loop = loop
-            self._server = server
-            self.runtime = rt
-            self.fake_exec = fx
-            self._ready.set()
-
-        def _run() -> None:
-            try:
-                asyncio.run(_serve_async(self.port, self.state, self.qp_home, on_started=_on_started))
-            except BaseException as exc:  # noqa: BLE001
-                self._err = exc
-                self._ready.set()
-
-        self._thread = threading.Thread(target=_run, daemon=True, name=f"qp-e2e-{self.state.scenario}")
-        self._thread.start()
-        self._ready.wait(timeout=10.0)
-        if self._err is not None:
-            raise RuntimeError(f"harness failed to start: {self._err}") from self._err
-        _wait_health(self.port, self.state.scenario)
-        return self
-
-    def stop(self) -> None:
-        if self._server is not None:
-            self._server.should_exit = True
-        if self._thread is not None:
-            self._thread.join(timeout=8.0)
-        self._tmpdir.cleanup()
-
-    def __enter__(self) -> HarnessServer:
-        return self.start()
-
-    def __exit__(self, *_exc: object) -> None:
-        self.stop()
-
-    def _call_on_loop(self, coro: Any) -> Any:
-        assert self._loop is not None
-        fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return fut.result(timeout=5.0)
-
-    def push_upd(self, key: str = "runtime_info") -> int:
-        """Advance state.upd_seq, force a fresh cache commit for `key`, and push real SSE `upd`."""
-        assert self.runtime is not None
-        rt = self.runtime
-        self.state.upd_seq += 1
-
-        async def _do() -> int:
-            parsed = parse_full_key(key)
-            entry = rt.cache.entry(parsed)
-            entry.dirty = True
-            entry.last_ok = 0.0
-            await rt.cache._read(entry)
-            return entry.ver or 0
-
-        ver: int = self._call_on_loop(_do())
-        return ver
-
-    def trigger_hot_upgrade(self, new_build_id: str | None = None) -> str:
-        """Simulate a hot-upgraded qp-web by broadcasting `hello` with a new `build_id`."""
-        assert self.runtime is not None
-        rt = self.runtime
-        bid = new_build_id or ("f" * 64)
-
-        async def _do() -> None:
-            rt.ident = WebIdentity(
-                build_id=bid,
-                web_instance=rt.ident.web_instance,
-                started_us=rt.ident.started_us,
-                web_ver=rt.ident.web_ver,
-            )
-            rt.hub.rehello()
-
-        self._call_on_loop(_do())
-        return bid
-
-    def set_resume_digest_mismatch(self, enabled: bool) -> None:
-        self.state.resume_digest_mismatch = enabled
-
-    def set_receipt_mode(self, mode: ReceiptOutcomeMode) -> None:
-        self.state.receipt_mode = mode
-
-    def silence_sse(self) -> None:
-        """Silence server-side SSE pings & fresh events (keeps socket open so client watchdog trips)."""
-        assert self.runtime is not None
-        rt = self.runtime
-
-        def _noop_fresh(_ts: int) -> None:
-            return None
-
-        async def _do() -> None:
-            rt.hub.ping_interval_s = 3600.0
-            rt.on_fresh = _noop_fresh  # type: ignore[method-assign,assignment]
-
-        self._call_on_loop(_do())
-
-
-async def run_server(port: int, scenario: str, *, freeze_clock: bool = False) -> None:
-    state = HarnessState(scenario=scenario, freeze_clock=freeze_clock)
-    with tempfile.TemporaryDirectory(prefix=f"qp-e2e-{scenario}-") as tmp:
-        await _serve_async(port, state, Path(tmp))
+        await fx.stop()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run qp-web preview/E2E harness with real FakeExec.")
+    parser = argparse.ArgumentParser(description="Run qp-web preview harness with real FakeExec.")
     parser.add_argument("--port", type=int, default=8790)
-    parser.add_argument("--scenario", choices=SCENARIOS, default="healthy")
-    parser.add_argument("--freeze-clock", action="store_true", help="Freeze web_now_us/exec_fresh_us for determinism.")
+    parser.add_argument("--scenario", choices=["healthy", "hold-stale"], default="healthy")
     args = parser.parse_args()
-    asyncio.run(run_server(args.port, args.scenario, freeze_clock=args.freeze_clock))
+    asyncio.run(run_server(args.port, args.scenario))
 
 
 if __name__ == "__main__":

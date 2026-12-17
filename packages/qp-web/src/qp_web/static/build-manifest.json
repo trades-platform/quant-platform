@@ -3,19 +3,19 @@
   "node": "22",
   "vite": "8.4.4",
   "lockfile_sha256": "4e7fb02fbc9181dfd678a390d955c9caf72a66759e5fac1d3fdd71acef03139f",
-  "source_sha256": "3267933b6096ab401c55b3026ed046fcd5834238f46db085b4bcdd0392ced94b",
+  "source_sha256": "30f892c7e670b27d7462012ec5491c1145b23b9fadb58132ba88198476328270",
   "files": {
     "THIRD-PARTY-LICENSES.md": {
       "bytes": 17915,
       "sha256": "c76ee078338460b655ba8cc9c2f3ffa40759cf161adbd18ebaef8c117fb078fa"
     },
-    "assets/index-Bgaz2WSa.js": {
-      "bytes": 413961,
-      "sha256": "a556dddc4cfba48c1d3760bfc4a3677229b0b2f6186b45576c18f96a6838f524"
+    "assets/index-BX_mTZIA.js": {
+      "bytes": 438197,
+      "sha256": "9ebc7ff89173d340ed0ce37db566dd176c5b0d5b762e665b54b42207c8c93ae1"
     },
-    "assets/index-lnh1TzLF.css": {
-      "bytes": 45312,
-      "sha256": "e47c6e1eaaebf024013b425d02665a629708bd39acc69f1cb9eb8bdc04fb9500"
+    "assets/index-CSTSXzti.css": {
+      "bytes": 45975,
+      "sha256": "c9800f277260a2d0a94b5f6214de3e656c9fd204344c3606ce7fb22b9247048f"
     },
     "favicon.svg": {
       "bytes": 200,
@@ -23,7 +23,7 @@
     },
     "index.html": {
       "bytes": 813,
-      "sha256": "4d201391f080113d5e9e4347d0edebce756499691280ad4346dcf879ff7111f2"
+      "sha256": "9ba7bbc23d9cccb2331fccc7d65af08360963b5633adc564908a4391a5c41bb7"
     },
     "theme-init.js": {
       "bytes": 656,
