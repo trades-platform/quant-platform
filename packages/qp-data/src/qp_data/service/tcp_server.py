@@ -14,9 +14,9 @@ from qp_contracts.model.ctl_views import DataSubscribersPage, DataSubscriberView
 from qp_contracts.model.market import BarBatch, DataStatusEvent, HistoryRequest, Quote, SourceSegment, TickBatch
 from qp_contracts.model.trigger import (
     FeedStatus,
-    PeriodSlice,
     TriggerId,
     TriggerPeriod,
+    TriggerPlanLimits,
     WindowClose,
     WindowSubscribeAck,
 )
@@ -26,6 +26,7 @@ from qp_contracts.rules import (
     TRIGGER_PERIOD_MINUTES,
     bar_windows,
     cn_a_sessions,
+    is_bar_period,
 )
 from qp_contracts.wire.errors import WireError
 from qp_contracts.wire.frame import MAX_FRAME_BYTES
@@ -79,6 +80,13 @@ class _ClientConn:
             self.delivered_upto += 1
         return self.delivered_upto
 
+    def upto_if_sent(self, seq: int) -> int:
+        """The contiguous watermark this connection would reach once `seq` is sent (no state change)."""
+        upto = self.delivered_upto
+        while upto + 1 == seq or upto + 1 in self.sent_seqs:
+            upto += 1
+        return upto
+
     async def send_frame(self, raw: bytes, *, now_us: int) -> bool:
         if self.closed:
             return False
@@ -110,6 +118,7 @@ class DataFeedServer:
         run_id: RunId = "1:1",
         max_frame_bytes: int = MAX_FRAME_BYTES,
         max_client_queue: int = 512,
+        max_window_cells: int = TriggerPlanLimits().max_window_cells,
     ) -> None:
         self._router = router
         self._clock = clock
@@ -117,6 +126,8 @@ class DataFeedServer:
         self._run_id = run_id
         self._max_frame_bytes = max_frame_bytes
         self._max_client_queue = max_client_queue
+        self._max_window_cells = max_window_cells
+        self.isolated_cnt: int = 0
 
         self._server: asyncio.Server | None = None
         self._addr: str | None = None
@@ -198,6 +209,7 @@ class DataFeedServer:
     async def seal_due_deadline(self, now_us: int | None = None) -> list[SealedWindow]:
         """Seal all windows whose deadline `end_us + allowed_lateness_us <= now_us` has passed and push batches."""
         now = self._clock.now_us() if now_us is None else now_us
+        self._router.ensure_day(now)
         sealed = self._router.aggregator.check_deadline_seals(now)
         await self._publish_sealed_windows(sealed)
         return sealed
@@ -213,6 +225,7 @@ class DataFeedServer:
     ) -> list[SealedWindow]:
         """Seal all windows proven complete by upstream watermark and push batches."""
         now = self._clock.now_us() if now_us is None else now_us
+        self._router.ensure_day(now)
         sealed = self._router.aggregator.check_watermark_seals(
             source_id,
             src_gen,
@@ -225,6 +238,7 @@ class DataFeedServer:
 
     async def send_heartbeats(self) -> None:
         now = self._clock.now_us()
+        self._router.ensure_day(now)
         for client in list(self._clients):
             if client.closed:
                 continue
@@ -275,38 +289,48 @@ class DataFeedServer:
                     # Boundary not subscribed by this client still advances its contiguous watermark.
                     client.mark_sent(seq)
                     continue
-                upto = client.mark_sent(seq)
-                for sub in due_subs:
-                    slices: list[PeriodSlice] = []
-                    for period in sub.periods:
-                        sw_opt = by_period.get(period)
-                        if sw_opt is not None:
-                            slices.append(
-                                self._router.aggregator.build_slice(
-                                    sw_opt,
-                                    symbols=sub.symbols,
-                                    effective_from_us=sub.effective_from_us,
-                                )
+                upto = client.upto_if_sent(seq)
+                frames: list[bytes] = []
+                try:
+                    for sub in due_subs:
+                        slices = tuple(
+                            self._router.aggregator.build_slice(sw, symbols=sub.symbols)
+                            for sw in (by_period.get(period) for period in sub.periods)
+                            if sw is not None
+                        )
+                        wc = WindowClose(
+                            subscription_id=sub.subscription_id,
+                            feed_instance=self._feed_instance,
+                            feed_seq=seq,
+                            delivered_upto=upto,
+                            group_id=sub.group_id,
+                            trading_day=day,
+                            end_us=end_us,
+                            released_us=released_us,
+                            slices=slices,
+                            complete=all(s.complete for s in slices),
+                        )
+                        frames.append(
+                            encode_data_frame(
+                                "window_close",
+                                window_close_to_dict(wc),
+                                ts_us=now,
+                                max_frame_bytes=self._max_frame_bytes,
                             )
-                    wc = WindowClose(
-                        subscription_id=sub.subscription_id,
-                        feed_instance=self._feed_instance,
-                        feed_seq=seq,
-                        delivered_upto=upto,
-                        group_id=sub.group_id,
-                        trading_day=day,
-                        end_us=end_us,
-                        released_us=released_us,
-                        slices=tuple(slices),
-                        complete=all(s.complete for s in slices),
-                    )
-                    frame = encode_data_frame(
-                        "window_close",
-                        window_close_to_dict(wc),
-                        ts_us=now,
-                        max_frame_bytes=self._max_frame_bytes,
-                    )
+                        )
+                except WireError:
+                    # Frame over the limit: isolate only this connection (it reconnects and rebuilds); the
+                    # sequence is never recorded as delivered to it and the other subscribers still get theirs.
+                    self._isolate(client)
+                    continue
+                client.mark_sent(seq)
+                for frame in frames:
                     await client.send_frame(frame, now_us=now)
+
+    def _isolate(self, client: _ClientConn) -> None:
+        self.isolated_cnt += 1
+        client.closed = True
+        client.writer.close()
 
     async def _on_status_event(self, ev: DataStatusEvent) -> None:
         now = self._clock.now_us()
@@ -422,6 +446,7 @@ class DataFeedServer:
         req_id = int(p.get("req_id", 0))
         resp_type = msg_type[:-4] + "_resp" if msg_type.endswith("_req") else "err_resp"
         try:
+            self._router.ensure_day()
             if msg_type == "bars_req":
                 batch = self._handle_bars_req(client, p)
                 await self._send_resp(
@@ -512,8 +537,17 @@ class DataFeedServer:
             raise _ServerReqError("E_SNAPSHOT_AHEAD", f"visible_seq {vis} > delivered_upto {client.delivered_upto}")
         return vis
 
+    def _check_read(self, period: str, adjust_mode: object) -> None:
+        mode = "NONE" if adjust_mode is None else adjust_mode
+        if mode != "NONE":
+            # Adjusted reads need the history layer; until it lands only unadjusted prices are served.
+            raise _ServerReqError("E_ADJUST_UNSUPPORTED", f"adjust_mode {mode!r} is not served by this qp-data")
+        if is_bar_period(period) and self._router.day is None:
+            raise _ServerReqError("E_CALENDAR", "the trading calendar does not cover today: no read anchor day")
+
     def _handle_bars_req(self, client: _ClientConn, p: dict[str, Any]) -> BarBatch:
         vis = self._check_snapshot(client, p)
+        self._check_read(str(p["period"]), p.get("adjust_mode"))
         return self._router.cache.bars(
             symbol=str(p["symbol"]),
             period=str(p["period"]),
@@ -537,7 +571,9 @@ class DataFeedServer:
 
     async def _handle_history_req(self, client: _ClientConn, p: dict[str, Any]) -> BarBatch | TickBatch:
         vis = self._check_snapshot(client, p)
-        req = history_req_from_dict(p["request"])
+        raw_req = p["request"]
+        self._check_read(str(raw_req["period"]), raw_req.get("adjust_mode") if isinstance(raw_req, dict) else None)
+        req = history_req_from_dict(raw_req)
         req_single = bool(p.get("require_single_source", False))
         lateness_us = self._router.aggregator.allowed_lateness_us
         cutoff_us = self._snapshot_cutoff_us(vis, period=req.period)
@@ -615,12 +651,14 @@ class DataFeedServer:
             raise _ServerReqError("E_BAD_REQUEST", "periods must be non-empty and unique")
         periods: list[TriggerPeriod] = []
         for per in raw_periods:
-            if per == "5m":
-                periods.append("5m")
-            elif per == "60m":
-                periods.append("60m")
-            else:
+            if not isinstance(per, str) or not is_bar_period(per):
                 raise _ServerReqError("E_UNSUPPORTED", f"unsupported trigger period {per!r}")
+            periods.append(per)
+        cells = len(raw_syms) * len(periods)
+        if cells > self._max_window_cells:
+            raise _ServerReqError(
+                "E_CAPACITY", f"{cells} symbol-period cells exceed max_window_cells={self._max_window_cells}"
+            )
         sorted_periods = tuple(sorted(periods, key=lambda x: TRIGGER_PERIOD_MINUTES[x]))
         sorted_syms = tuple(sorted(str(s) for s in raw_syms))
         self._next_sub_n += 1
@@ -643,7 +681,6 @@ class DataFeedServer:
             effective_from_us=now,
             ack=ack,
         )
-        self._router.aggregator.track_day(exchange_trading_day(now))
         return ack
 
 
@@ -691,9 +728,7 @@ def _fence_bar_batch(
     keep = [
         i
         for i in range(n)
-        if start_us <= starts[i] < end_us
-        and ends[i] + lateness_us <= cutoff_us
-        and (finals is None or finals[i] != 0)
+        if start_us <= starts[i] < end_us and ends[i] + lateness_us <= cutoff_us and (finals is None or finals[i] != 0)
     ]
     cols = {k: tuple(v[i] for i in keep) for k, v in batch.columns.items()}
     srcs = tuple(batch.sources[i] for i in keep)
@@ -722,9 +757,9 @@ def _fence_bar_batch(
 
 def _merge_bar_batches(pre_start: BarBatch, cached: BarBatch) -> BarBatch:
     """Merge pre-start upstream history with authoritative seq-frozen cached bars (cache wins on ties)."""
-    if not pre_start.sources:
+    if not pre_start.sources and not pre_start.gaps:
         return cached
-    if not cached.sources:
+    if not cached.sources and not cached.gaps:
         return pre_start
     col_keys = tuple(dict.fromkeys((*cached.columns.keys(), *pre_start.columns.keys())))
     rows_by_start: dict[int, tuple[dict[str, int], str, Derivation]] = {}

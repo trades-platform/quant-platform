@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from qp_contracts.enums import AdjustMode
 from qp_contracts.ids import Symbol, TradingDay
 from qp_contracts.model.market import BarBatch, DataStatusEvent, HistoryRequest, TickBatch, TradingCalendar
 from qp_contracts.model.trigger import (
@@ -38,6 +39,7 @@ from qp_data.client.protocol import (
     feed_status_from_dict,
     history_req_to_dict,
     parse_loopback_addr,
+    read_anchor_day,
     tick_batch_from_dict,
     window_ack_from_dict,
     window_close_from_dict,
@@ -102,6 +104,7 @@ class SnapshotDataFeed:
         period: str,
         count: int,
         require_single_source: bool = False,
+        adjust_mode: AdjustMode = "NONE",
     ) -> BarBatch:
         if count < 1:
             raise ValueError("count must be >= 1")
@@ -112,6 +115,7 @@ class SnapshotDataFeed:
             period=period,
             count=count,
             require_single_source=require_single_source,
+            adjust_mode=adjust_mode,
         )
 
     async def history(self, req: HistoryRequest) -> BarBatch | TickBatch:
@@ -167,6 +171,7 @@ class TcpDataClient:
         self._subs_by_id: dict[str, _RegisteredSub] = {}
         self._subs: list[_RegisteredSub] = []
         self._closed: bool = False
+        self._calendar: TradingCalendar | None = None
 
     @property
     def feed_addr(self) -> str | None:
@@ -332,7 +337,8 @@ class TcpDataClient:
 
     async def calendar(self) -> TradingCalendar:
         resp = await self._request("calendar_req", {})
-        return calendar_from_dict(resp["calendar"])
+        self._calendar = calendar_from_dict(resp["calendar"])
+        return self._calendar
 
     async def sessions(self, day: TradingDay) -> tuple[tuple[int, int], ...]:
         resp = await self._request("sessions_req", {"day": day})
@@ -350,6 +356,7 @@ class TcpDataClient:
         period: str,
         count: int,
         require_single_source: bool = False,
+        adjust_mode: AdjustMode = "NONE",
     ) -> BarBatch:
         if self._feed_instance is not None and feed_instance != self._feed_instance:
             raise InstanceMismatchError(f"stale feed_instance {feed_instance!r} != active {self._feed_instance!r}")
@@ -362,9 +369,29 @@ class TcpDataClient:
                 "period": period,
                 "count": count,
                 "require_single_source": require_single_source,
+                "adjust_mode": adjust_mode,
             },
         )
-        return bar_batch_from_dict(resp["batch"])
+        batch = bar_batch_from_dict(resp["batch"])
+        await self._check_echo(batch, adjust_mode)
+        return batch
+
+    async def _check_echo(self, batch: BarBatch, adjust_mode: AdjustMode) -> None:
+        """The batch must echo the requested mode, and a front-adjusted one the anchor day D computed from this
+        client's own calendar; otherwise it is a protocol error and nothing reaches the strategy (an older server
+        that ignores `adjust_mode` answers unadjusted prices labelled NONE)."""
+        if batch.adjust_mode != adjust_mode:
+            raise DataClientError(
+                "E_PROTOCOL", f"requested adjust_mode {adjust_mode} but the feed answered {batch.adjust_mode}"
+            )
+        if batch.anchor_day is None:
+            return
+        calendar = self._calendar if self._calendar is not None else await self.calendar()
+        expected = read_anchor_day(calendar, self._now_us())
+        if batch.anchor_day != expected:
+            raise DataClientError(
+                "E_PROTOCOL", f"anchor_day {batch.anchor_day} differs from the client's read anchor {expected}"
+            )
 
     async def fetch_history(
         self,
@@ -386,8 +413,12 @@ class TcpDataClient:
             },
         )
         if resp.get("bar_batch") is not None:
-            return bar_batch_from_dict(resp["bar_batch"])
+            batch = bar_batch_from_dict(resp["bar_batch"])
+            await self._check_echo(batch, req.adjust_mode)
+            return batch
         if resp.get("tick_batch") is not None:
+            if req.adjust_mode != "NONE":
+                raise DataClientError("E_PROTOCOL", f"ticks cannot answer adjust_mode {req.adjust_mode}")
             return tick_batch_from_dict(resp["tick_batch"])
         raise DataClientError("E_BAD_FRAME", "history response missing batch payload")
 

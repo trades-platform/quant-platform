@@ -11,9 +11,9 @@ from __future__ import annotations
 import json
 import struct
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, get_args
 
-from qp_contracts.enums import Derivation
+from qp_contracts.enums import AdjustMode, Derivation
 from qp_contracts.ids import INT64_MAX, INT64_MIN, Symbol, TradingDay
 from qp_contracts.model.base import validate
 from qp_contracts.model.market import (
@@ -36,13 +36,33 @@ from qp_contracts.model.trigger import (
     WindowClose,
     WindowSubscribeAck,
 )
+from qp_contracts.rules import is_bar_period, trading_day_of_us
 from qp_contracts.wire.errors import WireCode, WireError
 from qp_contracts.wire.frame import MAX_FRAME_BYTES
 
 DATA_PROTO_VERSION: int = 1
-DATA_PROTO_MINOR: int = 0
+# Minor 1: `adjust_mode` on bars_req / history_req and `adjust_mode` / `anchor_day` on BarBatch, seven bar periods.
+DATA_PROTO_MINOR: int = 1
 MAX_JSON_DEPTH: int = 32
+ADJUST_MODES: frozenset[str] = frozenset(get_args(AdjustMode))
 _HEADER_STRUCT = struct.Struct(">I")
+
+
+def read_anchor_day(calendar: TradingCalendar, now_us: int) -> TradingDay | None:
+    """The data service's current trading day D (the read anchor), not `SessionCalendar.trading_day()`.
+
+    - The exchange-local (UTC+8) date is a trading day: D is that date (from 00:00).
+    - Otherwise D is the latest trading day before it (weekends read Friday, on Friday's basis).
+    - The calendar does not cover the date (before its first or after its last day): None, there is no anchor.
+    """
+    if not calendar.days:
+        return None
+    date = trading_day_of_us(now_us)
+    if date < calendar.days[0] or date > calendar.days[-1]:
+        return None
+    if calendar.is_trading_day(date):
+        return date
+    return calendar.prev_day(date)
 
 
 def _reject_float(raw: str) -> Any:
@@ -373,7 +393,18 @@ def bar_batch_to_dict(batch: BarBatch) -> dict[str, Any]:
         "derivations": list(batch.derivations),
         "segments": [segment_to_dict(s) for s in batch.segments],
         "gaps": _gaps_to_list(batch.gaps),
+        "adjust_mode": batch.adjust_mode,
+        "anchor_day": batch.anchor_day,
     }
+
+
+def _adjust_mode(d: dict[str, Any]) -> AdjustMode:
+    """Absent (older peers) means NONE; anything outside the five modes is a malformed frame."""
+    raw = _opt_str(d, "adjust_mode")
+    mode = "NONE" if raw is None else raw
+    if mode not in ADJUST_MODES:
+        raise WireError(WireCode.E_BAD_FRAME, f"invalid adjust_mode: {mode!r}")
+    return cast(AdjustMode, mode)
 
 
 def bar_batch_from_dict(d: dict[str, Any]) -> BarBatch:
@@ -385,15 +416,20 @@ def bar_batch_from_dict(d: dict[str, Any]) -> BarBatch:
             raise WireError(WireCode.E_BAD_FRAME, f"invalid derivation: {drv!r}")
     segs = tuple(segment_from_dict(_ensure_dict(s, "segments[]")) for s in _req_list(d, "segments"))
     gaps = _gaps_from_list(_req_list(d, "gaps"))
-    batch = BarBatch(
-        symbol=_req_str(d, "symbol"),
-        period=_req_str(d, "period"),
-        columns=cols,
-        sources=_req_str_tuple(d, "sources"),
-        derivations=cast(tuple[Derivation, ...], raw_derivs),
-        segments=segs,
-        gaps=gaps,
-    )
+    try:
+        batch = BarBatch(
+            symbol=_req_str(d, "symbol"),
+            period=_req_str(d, "period"),
+            columns=cols,
+            sources=_req_str_tuple(d, "sources"),
+            derivations=cast(tuple[Derivation, ...], raw_derivs),
+            segments=segs,
+            gaps=gaps,
+            adjust_mode=_adjust_mode(d),
+            anchor_day=_opt_str(d, "anchor_day"),
+        )
+    except ValueError as exc:
+        raise WireError(WireCode.E_BAD_FRAME, f"invalid BarBatch: {exc}") from exc
     return cast(BarBatch, _validate_dto(batch))
 
 
@@ -428,6 +464,7 @@ def history_req_to_dict(req: HistoryRequest) -> dict[str, Any]:
         "period": req.period,
         "start_us": req.start_us,
         "end_us": req.end_us,
+        "adjust_mode": req.adjust_mode,
     }
 
 
@@ -437,6 +474,7 @@ def history_req_from_dict(d: dict[str, Any]) -> HistoryRequest:
         period=_req_str(d, "period"),
         start_us=_req_int(d, "start_us"),
         end_us=_req_int(d, "end_us"),
+        adjust_mode=_adjust_mode(d),
     )
     return cast(HistoryRequest, _validate_dto(req))
 
@@ -523,7 +561,7 @@ def period_slice_to_dict(sl: PeriodSlice) -> dict[str, Any]:
 
 def period_slice_from_dict(d: dict[str, Any]) -> PeriodSlice:
     period = _req_str(d, "period")
-    if period not in ("5m", "60m"):
+    if not is_bar_period(period):
         raise WireError(WireCode.E_BAD_FRAME, f"invalid period: {period!r}")
     seal_reason = _req_str(d, "seal_reason")
     if seal_reason not in ("WATERMARK", "DEADLINE"):
@@ -536,7 +574,7 @@ def period_slice_from_dict(d: dict[str, Any]) -> PeriodSlice:
             raise WireError(WireCode.E_BAD_FRAME, f"invalid missing reason: {reason!r}")
         missing.append(Missing(symbol=_req_str(md, "symbol"), reason=cast(MissingReason, reason)))
     sl = PeriodSlice(
-        period=cast(TriggerPeriod, period),
+        period=period,
         start_us=_req_int(d, "start_us"),
         end_us=_req_int(d, "end_us"),
         bars=tuple(bar_from_dict(_ensure_dict(b, "bars[]")) for b in _req_list(d, "bars")),
@@ -603,7 +641,7 @@ def feed_status_from_dict(d: dict[str, Any]) -> FeedStatus:
 
 def _parse_periods(raw: tuple[str, ...]) -> tuple[TriggerPeriod, ...]:
     for p in raw:
-        if p not in ("5m", "60m"):
+        if not is_bar_period(p):
             raise WireError(WireCode.E_BAD_FRAME, f"invalid TriggerPeriod: {p!r}")
     return cast(tuple[TriggerPeriod, ...], raw)
 
@@ -629,6 +667,7 @@ def parse_loopback_addr(addr: str) -> tuple[str, int]:
 
 
 __all__ = [
+    "ADJUST_MODES",
     "DATA_PROTO_MINOR",
     "DATA_PROTO_VERSION",
     "MAX_FRAME_BYTES",
@@ -654,6 +693,7 @@ __all__ = [
     "history_req_from_dict",
     "history_req_to_dict",
     "parse_loopback_addr",
+    "read_anchor_day",
     "period_slice_from_dict",
     "period_slice_to_dict",
     "segment_from_dict",
