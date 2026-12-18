@@ -47,6 +47,8 @@ export {
   dataMaintResultPath,
   getDataInspectSummary,
   getDataMaintResult,
+  SUMMARY_SOURCES_MAX,
+  type DataCapsView,
   type DataInspectEnvelope,
   type DataInspectReply,
   type DataInspectSourceDetail,
@@ -56,6 +58,8 @@ export {
   type DataMaintOp,
   type DataMaintOutcome,
   type DataMaintResult,
+  type DataScheduleStats,
+  type HistoryStoreStats,
 } from './dataInspect';
 export {
   fetchWebSettings,

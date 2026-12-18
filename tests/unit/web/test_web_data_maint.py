@@ -1,5 +1,6 @@
-"""`POST /api/actions/data-maint` (rate-limited, capability-gated) and the read-only qp-data inspection reads it needs:
-`GET /api/data/inspect/summary` (which source is bound) and `GET /api/data/inspect/maint/{op_id}` (per-day result)."""
+"""`POST /api/actions/data-maint` (rate-limited, capability-gated) and the read-only qp-data inspection reads:
+`GET /api/data/inspect/summary` (the inspection summary panels and the bound source) and
+`GET /api/data/inspect/maint/{op_id}` (per-day maintenance result)."""
 
 from __future__ import annotations
 
@@ -18,11 +19,18 @@ from tests.unit.web.test_web_data_bars import make_app as make_data_app  # noqa:
 from tests.unit.web.webkit import FakeExec, Reply, asgi, running, until  # noqa: E402
 
 from qp_contracts.ctl.actions import AcceptedOpResult, DataMaintParams  # noqa: E402
+from qp_contracts.ids import TradingDay  # noqa: E402
+from qp_contracts.model.ctl_views import DataSourceHealthView  # noqa: E402
 from qp_contracts.model.data_inspect import (  # noqa: E402
+    MAINT_RECENT_MAX,
+    SUMMARY_SOURCES_MAX,
+    DataCapsView,
     DataInspectSummary,
+    DataMaintBriefView,
     DataMaintDayView,
     DataMaintResultView,
     DataScheduleView,
+    DataSourceDetailView,
     HistoryStoreStatsView,
     LiveStoreStatsView,
     LoaderStatsView,
@@ -304,5 +312,100 @@ def test_inspect_bucket_allows_a_burst_of_eight_then_503() -> None:
             assert statuses == [200] * 8
             assert (r.status, r.json()["code"], r.header("retry-after")) == (503, "E_VIEW_PENDING", "1")
             assert len(feed.hellos) == 8
+
+    asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------------------------------------- contract
+
+
+def test_inspector_request_types_are_read_only_and_all_served_by_qp_data() -> None:
+    from qp_data.service.inspect import INSPECT_REQUESTS
+    from qp_web import datafeed
+
+    assert datafeed.REQUEST_TYPES == frozenset({"bars_req", "history_req", "inspect_summary_req", "maint_result_req"})
+    assert datafeed.REQUEST_TYPES - {"bars_req", "history_req"} <= INSPECT_REQUESTS
+    # Never a subscription or anything that changes qp-data state.
+    assert not datafeed.REQUEST_TYPES & {"sub_windows_req", "unsub_windows_req", "maint_req", "maint_cancel_req"}
+
+
+def test_inspection_frames_are_byte_equivalent_to_the_qp_data_protocol() -> None:
+    from qp_data.client.protocol import encode_data_frame
+    from qp_web import datafeed
+
+    for t, p in (
+        ("inspect_summary_req", {"req_id": 1, "feed_instance": "i", "visible_seq": None}),
+        ("maint_result_req", {"op_id": OP_ID, "req_id": 1, "feed_instance": "i", "visible_seq": None}),
+    ):
+        assert datafeed.encode_frame(t, p, ts_us=7) == encode_data_frame(t, p, ts_us=7)
+
+
+def _no_ints(obj: Any, path: str = "$") -> None:
+    if isinstance(obj, bool) or obj is None or isinstance(obj, str):
+        return
+    assert not isinstance(obj, int), f"{path} is a JSON number, not a decimal string"
+    if isinstance(obj, list):
+        for i, v in enumerate(obj):
+            _no_ints(v, f"{path}[{i}]")
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            _no_ints(v, f"{path}.{k}")
+
+
+def test_every_summary_integer_reaches_the_browser_as_a_decimal_string() -> None:
+    async def scenario() -> None:
+        async with real_feed() as (_, addr, _clock):
+            app, _ = make_data_app(addr)
+            r = await inspect(app, "summary")
+            assert r.status == 200, r.body
+            _no_ints(r.json())
+
+    asyncio.run(scenario())
+
+
+def _full_summary(feed_instance: str) -> dict[str, Any]:
+    """The largest summary qp-data can send: 16 sources and 16 maintenance briefs, every number near int64."""
+    big = 2**62
+    caps = DataCapsView(
+        roles=("SIGNAL",), heavy_gate=True, max_symbols_per_call=500, native_bar_periods=("1m", "5m", "1d"),
+        rollup_pairs=(("1m", "5m"), ("1m", "15m"), ("1m", "30m"), ("1m", "60m"), ("1m", "120m")),
+        supported_adjust_modes=("FRONT_RATIO", "NONE"),
+    )  # fmt: skip
+    sources = tuple(
+        DataSourceDetailView(
+            source_id=f"source_{i:02d}", role="SIGNAL", is_external=True, bound_signal=i == 0, fallback=i == 1,
+            supports_watermark=True,
+            health=DataSourceHealthView(
+                source_id=f"source_{i:02d}", role="SIGNAL", status="OK", src_gen=big, last_recv_us=big, lag_ms=big,
+                reconnects=big, subscribed_symbols=big, last_error="E_" + "X" * 60,
+            ),
+            sealed_watermark=big, sealed_deadline=big, late_count=big, caps=caps,
+        )
+        for i in range(SUMMARY_SOURCES_MAX)
+    )  # fmt: skip
+    day: TradingDay = "20261216"
+    briefs = tuple(
+        DataMaintBriefView(
+            op_id=f"dm-{i:024x}", op="VERIFY", source_id="source_00", symbol="600000.SH", period="1d",
+            adjust_mode="FRONT_RATIO", start_day=day, end_day=day, state="SUCCEEDED", summary="S" * 64,
+            started_us=big, finished_us=big,
+        )
+        for i in range(MAINT_RECENT_MAX)
+    )  # fmt: skip
+    base = msgspec.convert(_summary(feed_instance), DataInspectSummary)
+    return _builtins(msgspec.structs.replace(base, sources=sources, maint_recent=briefs))
+
+
+def test_a_full_size_summary_is_served_well_under_512_kib() -> None:
+    async def scenario() -> None:
+        async with FakeFeed(_ok("summary", _full_summary("inst-fake"), "inspect_summary_resp")) as feed:
+            app, _ = make_data_app(feed.addr)
+            r = await inspect(app, "summary")
+            assert r.status == 200, r.body
+            assert len(r.body) < 512 * 1024
+            body = r.json()["body"]
+            assert len(body["sources"]) == SUMMARY_SOURCES_MAX and len(body["maint_recent"]) == MAINT_RECENT_MAX
+            assert body["sources"][0]["sealed_watermark"] == str(2**62)
+            _no_ints(r.json())
 
     asyncio.run(scenario())

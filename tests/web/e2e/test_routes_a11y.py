@@ -24,6 +24,7 @@ ROUTES: tuple[tuple[str, str], ...] = (
     ("/modules/data/sources/tickflow_cn", "tickflow_cn"),
     ("/control", "运维控制"),
 )
+SUMMARY_PANELS: dict[str, str] = {"/modules/data": "data-clock", "/modules/data/sources/tickflow_cn": "source-caps"}
 
 
 def test_scenario1_eight_route_tour_and_axe(
@@ -38,9 +39,17 @@ def test_scenario1_eight_route_tour_and_axe(
     wait_qp_ready(page, expected_transport="stream")
 
     for path, expected_heading in ROUTES:
+        # This harness serves no DataFeed: the qp-data inspection summary on /modules/data* answers 503
+        # E_DATA_UNAVAILABLE by design (the page shows why); only there is that HTTP console message expected.
+        summary_panel = SUMMARY_PANELS.get(path)
+        if summary_panel is not None:
+            probes.allow_http_console_status(503)
         if path != "/":
             page.goto(f"{srv.base_url}{path}", wait_until="domcontentloaded")
             wait_qp_ready(page, settled=False)
+        if summary_panel is not None:
+            page.wait_for_selector(f'[data-testid="{summary_panel}"][data-state="error"]', timeout=5_000)
+            assert "E_DATA_UNAVAILABLE" in page.get_by_test_id(summary_panel).inner_text()
         h1_text = page.locator("h1").first.inner_text()
         if path == "/strategies/@new":
             main_text = page.locator("main").inner_text()
@@ -49,6 +58,7 @@ def test_scenario1_eight_route_tour_and_axe(
         else:
             assert expected_heading in h1_text, f"{path}: expected {expected_heading!r} in h1 {h1_text!r}"
         run_axe_strict(page)
+        probes.allowed_http_console_statuses.discard(503)
 
     # Return to / and exercise native <dialog> overlay (TierAResumeDialog) + Esc close + focus return
     page.goto(f"{srv.base_url}/", wait_until="domcontentloaded")

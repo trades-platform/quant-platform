@@ -113,6 +113,14 @@ def test_manual_verify_on_the_bound_source_dual_theme(
         page.goto(f"{srv.base_url}/modules/data", wait_until="domcontentloaded")
         wait_qp_ready(page, expected_transport="stream")
         page.wait_for_selector(f'[data-testid="maint-detail-{op_id}"]', timeout=5_000)
+        # The inspection summary of the real DataFeed fills the instance, capability, cache and schedule panels.
+        for panel in ("data-clock", "data-source-caps", "cache-overview", "schedule"):
+            page.wait_for_selector(f'[data-testid="{panel}"][data-state="ready"]', timeout=5_000)
+        assert "20261216" in page.get_by_test_id("data-clock").inner_text()
+        assert "绑定 SIGNAL" in page.get_by_test_id("data-source-caps").inner_text()
+        cache = page.get_by_test_id("cache-overview")
+        cache.scroll_into_view_if_needed()
+        cache.screenshot(path=str(tmp_path / f"data-cache-overview-{theme}.png"))
         log = page.get_by_test_id("maint-log")
         log.scroll_into_view_if_needed()
         log.screenshot(path=str(tmp_path / f"data-maint-log-{theme}.png"))
