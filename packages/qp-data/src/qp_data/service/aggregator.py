@@ -280,6 +280,15 @@ class BarAggregator:
     def stats_for(self, source_id: SourceId) -> SourceSealStats:
         return self._stats.setdefault(source_id, SourceSealStats())
 
+    def peek_stats(self, source_id: SourceId) -> SourceSealStats:
+        """Seal counters of a source without registering it (read-only)."""
+        return self._stats.get(source_id) or SourceSealStats()
+
+    @property
+    def observed_symbols(self) -> int:
+        """Symbols the live layer observes today."""
+        return len(set(self._takeover) | set(self._tracks))
+
     def set_suspended(self, symbol: Symbol, suspended: bool) -> None:
         if suspended:
             self._suspended.add(symbol)

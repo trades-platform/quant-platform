@@ -27,7 +27,7 @@ from qp_contracts.rules import (
     cn_a_sessions,
     is_bar_period,
 )
-from qp_contracts.wire.errors import WireError
+from qp_contracts.wire.errors import WireCode, WireError
 from qp_contracts.wire.frame import MAX_FRAME_BYTES
 from qp_data.client.calendar import exchange_trading_day
 from qp_data.client.errors import MixedSourceError
@@ -45,6 +45,8 @@ from qp_data.client.protocol import (
     window_close_to_dict,
 )
 from qp_data.service.aggregator import SealedWindow
+from qp_data.service.inspect import INSPECT_MAX_FRAME_BYTES, INSPECT_REQUESTS, InspectContext, InspectError
+from qp_data.service.inspect import handle as handle_inspect
 from qp_data.service.read_path import Generation
 from qp_data.service.router import SourceRouter
 from qp_data.service.stdio_health import paginate_subscribers
@@ -539,6 +541,8 @@ class DataFeedServer:
                 sub_id = str(p["subscription_id"])
                 client.subs.pop(sub_id, None)
                 await self._send_resp(client, resp_type, {"req_id": req_id, "status": "OK"})
+            elif msg_type in INSPECT_REQUESTS:
+                await self._send_inspect(client, msg_type, resp_type, req_id, p)
             else:
                 await self._send_resp(
                     client,
@@ -557,6 +561,12 @@ class DataFeedServer:
                 resp_type,
                 {"req_id": req_id, "status": "ERR", "code": exc.code, "detail": str(exc)},
             )
+        except InspectError as exc:
+            await self._send_resp(
+                client,
+                resp_type,
+                {"req_id": req_id, "status": "ERR", "code": exc.code, "detail": exc.detail},
+            )
         except _ServerReqError as exc:
             await self._send_resp(
                 client,
@@ -569,6 +579,46 @@ class DataFeedServer:
                 resp_type,
                 {"req_id": req_id, "status": "ERR", "code": "E_BAD_REQUEST", "detail": str(exc)},
             )
+
+    async def _send_inspect(
+        self, client: _ClientConn, msg_type: str, resp_type: str, req_id: int, p: dict[str, Any]
+    ) -> None:
+        """Read-only cache inspection: answered from the in-memory stores, never larger than 512 KiB.
+
+        Every answer is stamped with the server clock reading (`as_of_us`) and the read-path generation
+        `{day, rolls}`, so a paged inspection can tell when the trading day changed between two pages.
+        """
+        now = self._clock.now_us()
+        day, rolls = self._router.generation
+        ctx = InspectContext(
+            router=self._router,
+            feed_instance=self._feed_instance,
+            run_id=self._run_id,
+            current_seq=self._seq,
+            t_cut_us=self._t_of(None),
+            isolated_conns=self.isolated_cnt,
+            now_us=now,
+        )
+        key, body = handle_inspect(ctx, msg_type, p)
+        payload = {
+            "req_id": req_id,
+            "status": "OK",
+            "as_of_us": now,
+            "generation": {"day": day, "rolls": rolls},
+            key: body,
+        }
+        try:
+            frame = encode_data_frame(
+                resp_type,
+                payload,
+                ts_us=now,
+                max_frame_bytes=min(self._max_frame_bytes, INSPECT_MAX_FRAME_BYTES),
+            )
+        except WireError as exc:
+            if exc.code is not WireCode.E_FRAME_TOO_LARGE:
+                raise
+            raise InspectError("E_CAPACITY", f"inspection answer exceeds {INSPECT_MAX_FRAME_BYTES} bytes") from exc
+        await client.send_frame(frame, now_us=now)
 
     def _check_snapshot(self, client: _ClientConn, p: dict[str, Any], *, period: str | None = None) -> int | None:
         inst = str(p["feed_instance"])

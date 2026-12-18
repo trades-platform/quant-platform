@@ -8,6 +8,7 @@ from qp_data.store.memory import (
     LiveDayStore,
     MemoryBarCache,
     ParquetDuckDbStoreStub,
+    SeriesStats,
     StoreError,
     assert_single_source,
     block_digest,
@@ -26,6 +27,7 @@ __all__ = [
     "DayBlock",
     "HistoryStore",
     "LiveDayStore",
+    "SeriesStats",
     "StoreError",
     "block_digest",
 ]
