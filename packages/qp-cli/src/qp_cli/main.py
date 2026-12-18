@@ -171,6 +171,17 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load_config(args.config)
     except ConfigError as exc:
         note(f"config error: {exc}")
+        starting = args.cmd == "up" or (args.cmd == "exec" and args.exec_cmd == "run")
+        if starting:
+            # The web console's "start platform" shows run/boot_refusal.json; qp.toml itself must load to find run/.
+            try:
+                from qp_cli.bootrefusal import write_boot_refusal
+
+                write_boot_refusal(load_config_layers(args.config).base_cfg, "E_CONFIG_INVALID", str(exc))
+            except ConfigError:
+                pass
+        if args.cmd == "exec" and args.exec_cmd == "run":
+            return exitcodes.BOOT_REFUSED
         # qp-exec supervises qp-data and shows `rc=<code>` as its last exit reason: make a refused config visible.
         return exitcodes.BOOT_REFUSED if args.cmd == "data" else exitcodes.USAGE
     for warning in cfg.warnings:

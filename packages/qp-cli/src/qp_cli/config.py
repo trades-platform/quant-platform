@@ -353,9 +353,9 @@ class PlatformConfig:
         return self.home / MANAGED_FILE_NAME
 
 
-def canonical_json(obj: Any) -> bytes:
+def canonical_json(obj: Any, *, default: Any = None) -> bytes:
     """Canonical JSON of a config subtree: sorted keys, compact separators, integers verbatim."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=default).encode("utf-8")
 
 
 def _jsonable(value: Any) -> Any:
@@ -475,18 +475,26 @@ def _sha256(raw: bytes) -> str:
 
 def with_fingerprints(cfg: PlatformConfig, managed_raw: bytes | None) -> PlatformConfig:
     tree = config_tree(cfg)
-    exec_overrides = {k: v for k, v in cfg.managed_values.items() if _is_exec_scope_key(k)}
     return dataclasses.replace(
         cfg,
         managed_sha256=ZERO_SHA256 if managed_raw is None else _sha256(managed_raw),
-        managed_exec_sha256=_sha256(canonical_json(exec_overrides)) if exec_overrides else ZERO_SHA256,
+        managed_exec_sha256=managed_exec_fingerprint(cfg.managed_values),
         exec_config_sha256=_sha256(canonical_json(exec_scope_tree(tree))),
         data_config_sha256=_sha256(canonical_json(tree["data"])),
     )
 
 
-def _is_exec_scope_key(key: str) -> bool:
+def is_exec_scope_key(key: str) -> bool:
     return key == "data.enabled" or key.split(".", 1)[0] in ("platform", "exec", "sim")
+
+
+def managed_exec_fingerprint(entries: Mapping[str, Any]) -> str:
+    """sha256 of the exec-scope entries of qp.managed.toml (active, inactive or invalid); all zeros when none.
+
+    The accept gate compares it with the accepted value to spot hand edits of the machine-written file.
+    """
+    subset = {k: v for k, v in entries.items() if is_exec_scope_key(k)}
+    return _sha256(canonical_json(subset, default=str)) if subset else ZERO_SHA256
 
 
 # ---------------------------------------------------------------------------------------------- qp.managed.toml
@@ -497,20 +505,35 @@ def _is_exec_scope_key(key: str) -> bool:
 
 _SYMBOL_RE = re.compile(SYMBOL_PATTERN)
 MANAGED_SYMBOLS_MAX = 500
+INT64_MAX = 2**63 - 1
+_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+_DAY_RE = re.compile(r"^[0-9]{8}$")
+_HMS_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$")
+ManagedKind = Literal["symbols", "int", "bool", "names", "days", "hms", "day", "enum"]
+ACCOUNT_OVERRIDES = "exec.account_overrides"
+INSTRUMENT_OVERRIDES = "sim.instrument_overrides"
 
 
 @dataclass(frozen=True, slots=True)
 class ManagedKeyDef:
+    """A web-manageable key. Keyed overrides use `*` for the account_id / symbol they apply to."""
+
     key: str
-    kind: Literal["symbols", "int"]
+    kind: ManagedKind
     lo: int = 0
     hi: int = 0
     # (config key, required value): the override only applies while it holds, otherwise it is kept but inactive.
     when: tuple[str, str] | None = None
     scope: str = "data"
     tier: str = "2-D"
+    choices: tuple[str, ...] = ()
 
 
+def _x(key: str, kind: ManagedKind, lo: int = 0, hi: int = 0, **kw: Any) -> ManagedKeyDef:
+    return ManagedKeyDef(key, kind, lo, hi, scope="exec", tier="2-X", **kw)
+
+
+_SIM = ("platform.env", "sim")
 MANAGED_KEYS: dict[str, ManagedKeyDef] = {
     d.key: d
     for d in (
@@ -518,13 +541,76 @@ MANAGED_KEYS: dict[str, ManagedKeyDef] = {
         ManagedKeyDef("data.allowed_lateness_ms", "int", 0, 10_000),
         ManagedKeyDef("data.qmt.max_symbols_per_call", "int", 1, 500, when=("data.source", "qmt")),
         ManagedKeyDef("data.tickflow.final_lag_ms", "int", 0, 3_600_000, when=("data.source", "tickflow")),
+        _x("exec.enabled_algos", "names", 1, 16),
+        _x(f"{ACCOUNT_OVERRIDES}.*.capital_cap_e4", "int", 1, INT64_MAX),
+        _x("data.enabled", "bool"),
+        _x("platform.trading_day", "day", when=_SIM),
+        _x("sim.calendar", "days", 1, 3660, when=_SIM),
+        _x("sim.start", "hms", when=_SIM),
+        _x("sim.max_participation_bp", "int", 1, 10_000, when=_SIM),
+        _x("sim.cancel_propagation_ms", "int", 0, 600_000, when=_SIM),
+        _x(f"{INSTRUMENT_OVERRIDES}.*.inst_class", "enum", when=_SIM, choices=("MAIN", "STAR", "GEM", "ETF", "CB")),
+        _x(f"{INSTRUMENT_OVERRIDES}.*.tick_e4", "int", 1, INT64_MAX, when=_SIM),
+        _x(f"{INSTRUMENT_OVERRIDES}.*.up_limit_e4", "int", 0, INT64_MAX, when=_SIM),
+        _x(f"{INSTRUMENT_OVERRIDES}.*.down_limit_e4", "int", 0, INT64_MAX, when=_SIM),
+        _x(f"{INSTRUMENT_OVERRIDES}.*.lot", "int", 1, 1_000_000, when=_SIM),
+        _x(f"{INSTRUMENT_OVERRIDES}.*.suspended", "bool", when=_SIM),
+        _x(f"{INSTRUMENT_OVERRIDES}.*.t0", "bool", when=_SIM),
+        _x(f"{INSTRUMENT_OVERRIDES}.*.ref_px_e4", "int", 1, INT64_MAX, when=_SIM),
     )
+}
+# Keyed overrides: overlay table -> (qp.toml array, its index key).
+_KEYED: dict[str, tuple[str, str]] = {
+    ACCOUNT_OVERRIDES: ("exec.accounts", "account_id"),
+    INSTRUMENT_OVERRIDES: ("sim.instruments", "symbol"),
 }
 # Prefixes whose overrides are inactive (kept, never an error) while their condition does not hold.
 _INACTIVE_PREFIXES: tuple[tuple[str, str, str], ...] = (
     ("data.qmt.", "data.source", "qmt"),
     ("sim.", "platform.env", "sim"),
 )
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedKeyRef:
+    """A concrete overlay key resolved against the catalogue."""
+
+    key: str
+    definition: ManagedKeyDef
+    table: str | None = None  # keyed overrides: ACCOUNT_OVERRIDES / INSTRUMENT_OVERRIDES
+    index: str | None = None  # the account_id / symbol
+    field: str | None = None
+
+    @property
+    def effective_key(self) -> str:
+        """Path of the overridden value in the flattened effective config (arrays expanded by their index key)."""
+        if self.table is None:
+            return self.key
+        array, _ = _KEYED[self.table]
+        return f"{array}.{self.index}.{self.field}"
+
+
+def managed_key_ref(key: str) -> ManagedKeyRef | None:
+    """The catalogue entry of an overlay key (None: not web-manageable)."""
+    d = MANAGED_KEYS.get(key)
+    if d is not None and "*" not in key:
+        return ManagedKeyRef(key, d)
+    try:
+        parts = split_key(key)
+    except ConfigError:
+        return None
+    if len(parts) == 4:
+        table = f"{parts[0]}.{parts[1]}"
+        if table in _KEYED:
+            d = MANAGED_KEYS.get(f"{table}.*.{parts[3]}")
+            if d is not None and parts[2]:
+                return ManagedKeyRef(key, d, table, parts[2], parts[3])
+    return None
+
+
+def keyed_key(table: str, index: str, field: str) -> str:
+    """Overlay key of one keyed override, e.g. `exec.account_overrides.a1.capital_cap_e4`."""
+    return f"{table}.{_toml_key(index)}.{field}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -545,18 +631,37 @@ def _revert_hint(key: str) -> str:
 
 def check_managed_value(key: str, value: Any) -> Any:
     """Validate one override value of a whitelisted key (TOML types); ConfigError on a bad value."""
-    d = MANAGED_KEYS[key]
-    if d.kind == "symbols":
+    ref = managed_key_ref(key)
+    if ref is None:
+        raise ConfigError(f"{key} is not a web-managed key")
+    d = ref.definition
+    if d.kind in ("symbols", "names", "days"):
         if not isinstance(value, list) or not all(isinstance(s, str) for s in value):
-            raise ConfigError(f"{key} must be a list of symbols")
-        bad = [s for s in value if not _SYMBOL_RE.fullmatch(s)]
+            raise ConfigError(f"{key} must be a list of strings")
+        pattern, what = {"symbols": (_SYMBOL_RE, "symbol (6 digits + .SH/.SZ)"), "names": (_NAME_RE, "name"),
+                         "days": (_DAY_RE, "YYYYMMDD day")}[d.kind]
+        bad = [s for s in value if not pattern.fullmatch(s)]
         if bad:
-            raise ConfigError(f"{key}: invalid symbol {bad[0]!r} (6 digits + .SH/.SZ)")
+            raise ConfigError(f"{key}: invalid {what} {bad[0]!r}")
         if len(set(value)) != len(value):
-            raise ConfigError(f"{key} must not repeat a symbol")
-        if len(value) > d.hi:
-            raise ConfigError(f"{key} allows at most {d.hi} symbols")
+            raise ConfigError(f"{key} must not repeat an item")
+        if not d.lo <= len(value) <= d.hi:
+            raise ConfigError(f"{key} needs {d.lo}..{d.hi} items")
         return list(value)
+    if d.kind == "bool":
+        if not isinstance(value, bool):
+            raise ConfigError(f"{key} must be a boolean")
+        return value
+    if d.kind in ("hms", "day", "enum"):
+        ok = isinstance(value, str) and (
+            (d.kind == "hms" and _HMS_RE.fullmatch(value) is not None)
+            or (d.kind == "day" and _DAY_RE.fullmatch(value) is not None)
+            or (d.kind == "enum" and value in d.choices)
+        )
+        if not ok:
+            want = {"hms": "HH:MM:SS", "day": "YYYYMMDD", "enum": " | ".join(d.choices)}[d.kind]
+            raise ConfigError(f"{key} must be {want}")
+        return value
     if isinstance(value, bool) or not isinstance(value, int):
         raise ConfigError(f"{key} must be an integer")
     if not d.lo <= value <= d.hi:
@@ -604,14 +709,26 @@ def split_key(key: str) -> list[str]:
 
 def _condition(key: str, env: str, source: str) -> tuple[str, str] | None:
     """The unmet condition that makes an override of `key` inactive, if any."""
-    d = MANAGED_KEYS.get(key)
-    conds = [d.when] if d is not None and d.when is not None else []
+    ref = managed_key_ref(key)
+    conds = [ref.definition.when] if ref is not None and ref.definition.when is not None else []
     conds += [(ck, want) for prefix, ck, want in _INACTIVE_PREFIXES if key.startswith(prefix)]
     for ck, want in conds:
         got = env if ck == "platform.env" else source
         if got != want:
             return ck, want
     return None
+
+
+def _array_indexes(doc: Mapping[str, Any]) -> dict[str, set[str]]:
+    """account_ids / symbols present in qp.toml, per keyed-override table."""
+    out: dict[str, set[str]] = {}
+    for table, (array, index_key) in _KEYED.items():
+        node: Any = doc
+        for part in array.split("."):
+            node = node.get(part) if isinstance(node, Mapping) else None
+        items = node if isinstance(node, list) else []
+        out[table] = {str(i.get(index_key)) for i in items if isinstance(i, Mapping) and i.get(index_key) is not None}
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -622,7 +739,11 @@ class ManagedAnalysis:
     issues: tuple[ManagedIssue, ...]
 
 
-def analyse_managed(doc: Mapping[str, Any], *, env: str, source: str) -> ManagedAnalysis:
+def analyse_managed(
+    doc: Mapping[str, Any], *, env: str, source: str, indexes: Mapping[str, set[str]] | None = None
+) -> ManagedAnalysis:
+    """Split overlay entries into applied overrides, inactive ones (unmet condition, or an account/instrument
+    override whose target is not in qp.toml: an orphan) and issues."""
     entries = flatten_managed(doc)
     overrides: dict[str, Any] = {}
     inactive: list[str] = []
@@ -653,7 +774,11 @@ def analyse_managed(doc: Mapping[str, Any], *, env: str, source: str) -> Managed
         if _condition(key, env, source) is not None:
             inactive.append(key)
             continue
-        if key not in MANAGED_KEYS:
+        ref = managed_key_ref(key)
+        if ref is not None and ref.table is not None and ref.index not in (indexes or {}).get(ref.table, set()):
+            inactive.append(key)
+            continue
+        if ref is None:
             issues.append(
                 ManagedIssue(
                     key,
@@ -671,9 +796,22 @@ def analyse_managed(doc: Mapping[str, Any], *, env: str, source: str) -> Managed
 
 
 def merge_overrides(doc: Mapping[str, Any], overrides: Mapping[str, Any]) -> dict[str, Any]:
-    """Deep copy of the qp.toml document with each dotted override set (whole-value replacement, lists included)."""
+    """Deep copy of the qp.toml document with each override set (whole-value replacement, lists included).
+
+    Keyed overrides land on the qp.toml array element with that account_id / symbol, wherever it sits in the array.
+    """
     out: dict[str, Any] = _deep_copy(doc)
     for key, value in overrides.items():
+        ref = managed_key_ref(key)
+        if ref is not None and ref.table is not None:
+            array, index_key = _KEYED[ref.table]
+            node: Any = out
+            for part in array.split("."):
+                node = node.get(part) if isinstance(node, dict) else None
+            for item in node if isinstance(node, list) else []:
+                if isinstance(item, dict) and str(item.get(index_key)) == ref.index:
+                    item[ref.field or ""] = value
+            continue
         node = out
         *parents, leaf = split_key(key)
         for p in parents:
@@ -1069,7 +1207,7 @@ def overlay(
             "applied version",
         )
         return None, {}, (issue,), None
-    found = analyse_managed(mdoc, env=base_cfg.env, source=base_cfg.data.source)
+    found = analyse_managed(mdoc, env=base_cfg.env, source=base_cfg.data.source, indexes=_array_indexes(base_doc))
     if found.issues:
         return mdoc, found.entries, found.issues, None
     try:
@@ -1085,6 +1223,7 @@ def overlay(
         keys = ", ".join(found.overrides) or "(none)"
         issue = ManagedIssue(None, "E_MANAGED_MERGE", f"qp.toml + {MANAGED_FILE_NAME} (overrides {keys}): {exc}")
         return mdoc, found.entries, (issue,), None
+    merged = dataclasses.replace(merged, managed_exec_sha256=managed_exec_fingerprint(found.entries))
     return mdoc, found.entries, (), merged
 
 
@@ -1099,6 +1238,7 @@ def load_config_layers(path: Path) -> LayeredConfig:
         return LayeredConfig(probe, raw, doc, None, None, {}, (issue,), None)
     base = probe if managed_raw is None else with_fingerprints(probe, managed_raw)
     mdoc, entries, issues, merged = overlay(path, raw, doc, base, managed_raw)
+    base = dataclasses.replace(base, managed_exec_sha256=managed_exec_fingerprint(entries))
     return LayeredConfig(base, raw, doc, managed_raw, mdoc, entries, issues, merged)
 
 

@@ -16,6 +16,7 @@ import pytest
 from qp_cli import exitcodes
 from qp_cli.commands import account as acc
 from qp_cli.commands import exec as exec_commands
+from qp_cli.commands.config_write import read_config_audits
 from qp_cli.commands.up import accept_config_precheck, web_argv
 from qp_cli.config import ConfigError, PlatformConfig, load_config
 from qp_cli.main import main
@@ -276,7 +277,10 @@ def test_exec_run_refuses_an_unaccepted_onboarding_until_accept_config(
     assert accept_config_precheck(cfg2, accept=True) is None
     out = json.loads(capsys.readouterr().out)
     assert out["config"] == "ACCEPTED" and acc.pending_acceptance(cfg2) == []
-    assert _audits(cfg)[-1]["action"] == "ACCEPT_CONFIG"
+    # the unified gate records the acceptance in the config audit and the watermark snapshot (onboard log untouched)
+    assert _audits(cfg)[-1]["action"] == "ONBOARD_ACCOUNT"
+    assert read_config_audits(cfg.run_dir)[-1]["action"] == "ACCEPT_CONFIG"
+    assert (cfg.run_dir / "config_accept.json").exists()
     assert accept_config_precheck(cfg2, accept=False) is None  # nothing pending any more
 
 
@@ -306,8 +310,10 @@ def test_rollback_cas_positive_and_negative(cfg: PlatformConfig) -> None:
     out = acc.rollback(cfg, prev)
     assert out["new_config_sha256"] == prev == _sha(cfg.path) and out["account_id"] == "a2"
     assert _audits(cfg)[-1]["action"] == "ROLLBACK_ONBOARD"
-    # The restored config is itself a change to accept; a second rollback has no matching onboarding.
-    assert [r["action"] for r in acc.pending_acceptance(load_config(cfg.path))] == ["ROLLBACK_ONBOARD"]
+    # The restored config is itself a change to accept (on top of the never-accepted onboarding: the seq watermark
+    # covers both); a second rollback has no matching onboarding.
+    pending = acc.pending_acceptance(load_config(cfg.path))
+    assert [r["action"] for r in pending] == ["ONBOARD_ACCOUNT", "ROLLBACK_ONBOARD"]
     with pytest.raises(acc.OnboardError) as again:
         acc.rollback(cfg, prev)
     assert again.value.code == "E_ROLLBACK_CAS"

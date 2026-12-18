@@ -648,7 +648,8 @@ def _status(tmp: Path, **over: Any) -> None:
 def test_offline_stopped_clean_and_platform_start(tmp_path: Path) -> None:
     async def body() -> None:
         _status(tmp_path)
-        cmd = (sys.executable, "-c", "import time; time.sleep(3)")
+        script = "import os, time; print(os.environ['QP_LAUNCH_KEY'], flush=True); time.sleep(3)"
+        cmd = (sys.executable, "-c", script)
         app = make_app(None, qp_home=tmp_path, launch_command=cmd)
         rt = app.state.runtime
         async with running(app):
@@ -663,8 +664,12 @@ def test_offline_stopped_clean_and_platform_start(tmp_path: Path) -> None:
             assert (stale.status, stale.json()["code"]) == (409, "E_STALE_BOOT")
             ok = await asgi(app, "POST", "/api/platform/start", body={"launch_key": "web.l2", "observed_boot_seq": "8"})
             assert ok.status == 202
-            rec = json.loads((tmp_path / "run" / "launch.json").read_text())
-            assert rec["launch_key"] == "web.l2" and isinstance(rec["pid"], int)
+            # run/launch.json belongs to `qp up` ({"attempts": [...]}); qp-web never writes it. The launch key reaches
+            # the launched command as QP_LAUNCH_KEY and its output lands in logs/qp-web-launch.log.
+            assert not (tmp_path / "run" / "launch.json").exists()
+            assert rt.launcher.spawned["launch_key"] == "web.l2" and isinstance(rt.launcher.spawned["pid"], int)
+            log = tmp_path / "logs" / "qp-web-launch.log"
+            await until(lambda: log.exists() and "web.l2" in log.read_text())
             again = await asgi(
                 app, "POST", "/api/platform/start", body={"launch_key": "web.l3", "observed_boot_seq": "8"}
             )

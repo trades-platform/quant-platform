@@ -5,6 +5,7 @@
 import { Check, DatabaseZap, Trash2, Undo2, Upload } from 'lucide-react';
 import { useId, useRef, useState } from 'react';
 
+import { BootRefusalNotice, useBootRefusal } from '@/components/domain/BootRefusalNotice';
 import { CliCommandCard } from '@/components/domain/CliCommandCard';
 import { DataBootRefusedBanner, DataRestartForConfig } from '@/components/domain/ConfigDataRestart';
 import { StatusPill } from '@/components/domain/StatusPill';
@@ -26,6 +27,7 @@ import {
 import { wireJson } from '@/lib/json';
 import { newRequestKey } from '@/lib/writes';
 
+import { AcceptPanel, ExecConfigEditor } from './ExecConfigPanel';
 import {
   DATA_KEYS,
   dataChange,
@@ -42,6 +44,7 @@ const HINT_TEXT: Readonly<Record<string, string>> = {
   data_restart: '已写入 qp.managed.toml，尚未生效：请执行下方「重启 qp-data 使其生效」。',
   exec_offline: '已写入 qp.managed.toml：qp-exec 未运行，下次启动平台时 qp-data 以新配置启动。',
   data_disabled: '已写入 qp.managed.toml：data.enabled = false，qp-data 未启用，无需重启。',
+  exec_accept_restart: '已写入 qp.managed.toml：须先「接受」（见下方执行配置），qp-exec 下次启动时生效。',
 };
 
 const OP_DONE: Readonly<Record<ConfigWriteOp, string>> = {
@@ -194,7 +197,7 @@ function Pending({ st, w }: { st: ConfigState; w: Writer }) {
           variant="primary"
           disabled={stale || w.busy !== null || w.block !== null}
           aria-busy={w.busy === 'apply'}
-          onClick={() => void w.run('apply', { expected: expected(st), scope: 'data' })}
+          onClick={() => void w.run('apply', { expected: expected(st), scope: p.scope })}
           data-testid="config-apply"
         >
           <UiIcon icon={Upload} size={16} />
@@ -396,12 +399,13 @@ function Editor({ st, w }: { st: ConfigState; w: Writer }) {
   );
 }
 
-function Rollback({ st, w }: { st: ConfigState; w: Writer }) {
-  const rb = st.rollback;
+function Rollback({ st, w, scope = 'data' }: { st: ConfigState; w: Writer; scope?: 'data' | 'exec' }) {
+  const rb = scope === 'data' ? st.rollback : st.rollback_exec;
   const [confirm, setConfirm] = useState(false);
   if (!rb) return null;
+  const tid = scope === 'data' ? 'config-rollback' : 'config-rollback-exec';
   return (
-    <div className="flex flex-wrap items-center gap-3" data-testid="config-rollback">
+    <div className="flex flex-wrap items-center gap-3" data-testid={tid}>
       <span className="qp-note-line">
         可回滚：{rb.action === 'APPLY' ? '上次应用' : `上次恢复基线 ${rb.key ?? ''}`}（{rb.audit_id}）
         {rb.changes && rb.changes.length > 0 ? ` · 涉及 ${rb.changes.map((c) => c.key).join('、')}` : ''}
@@ -414,9 +418,9 @@ function Rollback({ st, w }: { st: ConfigState; w: Writer }) {
             disabled={w.busy !== null || w.block !== null || Boolean(st.pending)}
             onClick={() => {
               setConfirm(false);
-              void w.run('rollback', { expected: expected(st), scope: 'data' });
+              void w.run('rollback', { expected: expected(st), scope });
             }}
-            data-testid="config-rollback-confirm"
+            data-testid={`${tid}-confirm`}
           >
             <UiIcon icon={Undo2} size={14} />
             <span>确认回滚</span>
@@ -426,7 +430,7 @@ function Rollback({ st, w }: { st: ConfigState; w: Writer }) {
           </Button>
         </>
       ) : (
-        <Button size="sm" disabled={w.busy !== null || Boolean(st.pending)} onClick={() => setConfirm(true)} data-testid="config-rollback-open">
+        <Button size="sm" disabled={w.busy !== null || Boolean(st.pending)} onClick={() => setConfirm(true)} data-testid={`${tid}-open`}>
           <UiIcon icon={Undo2} size={14} />
           <span>回滚上次写入…</span>
         </Button>
@@ -462,10 +466,11 @@ function InactiveOverrides({ st, w }: { st: ConfigState; w: Writer }) {
 
 export function ManagedConfigPanel({ st, onChanged }: { st: ConfigState; onChanged: () => Promise<void> | void }) {
   const w = useConfigWriter(onChanged);
+  const refusal = useBootRefusal(true);
   const run = st.running;
   const needsRestart = Boolean(run?.data_pending_restart) || w.last?.restart_hint === 'data_restart';
   return (
-    <SubSection testId="managed-config" icon={DatabaseZap} title="数据配置（Tier 2-D · qp.managed.toml）" stale={false}>
+    <SubSection testId="managed-config" icon={DatabaseZap} title="网页可改配置（qp.managed.toml · Tier 2-D / 2-X）" stale={false}>
       <div className="flex flex-col gap-4">
         <DataBootRefusedBanner onRolledBack={() => void onChanged()} />
         <p className="qp-note-line">
@@ -479,6 +484,11 @@ export function ManagedConfigPanel({ st, onChanged }: { st: ConfigState; onChang
         <InactiveOverrides st={st} w={w} />
         <Rollback st={st} w={w} />
         <Notice tone={w.notice?.tone ?? 'ok'} text={w.notice?.text ?? null} />
+        <BootRefusalNotice refusal={refusal} settingsLink={false} />
+        <h3 className="qp-section-title">执行配置（Tier 2-X）· 接受后重启 qp-exec 生效</h3>
+        <ExecConfigEditor key={`x:${st.base_sha256}:${st.managed_sha256}`} st={st} w={w} />
+        <Rollback st={st} w={w} scope="exec" />
+        <AcceptPanel st={st} onChanged={onChanged} />
         {st.data_enabled === false ? (
           <p className="qp-note-line">data.enabled = false：qp-data 未启用，写入的配置在启用后生效。</p>
         ) : needsRestart && st.merged !== false ? (

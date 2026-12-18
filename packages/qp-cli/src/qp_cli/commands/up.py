@@ -3,9 +3,11 @@
 - `qp up --web-only` only makes sure qp-web runs; it never requests a qp-exec start (login item / "repair console").
 - `qp up` makes sure qp-web runs, then launches `qp exec run` detached (no parent/child lifetime coupling) unless
   a qp-exec instance is already alive or a launch attempt is still in flight (attempts merge, never queue).
-- `qp up` first checks whether `qp.toml` came from an account onboarding/rollback nobody accepted yet: it shows the
-  config sha change and the accounts involved and refuses unless `--accept-config` is given (which records the
-  acceptance; `qp exec run` refuses such a config on its own as well).
+- `qp up` first evaluates the unified accept gate (`qp_cli.commands.config_accept`): exec-scope changes nobody accepted
+  yet (account onboarding/rollback, web-made 2-X overrides) or a hand-edited qp.managed.toml are listed and refused
+  unless `--accept-config` is given (which records the acceptance); `qp exec run` refuses them on its own as well and
+  writes run/boot_refusal.json. With `[web].config_management = "web_accept"` qp-web starts the platform through
+  `qp up --no-web --wait 0`, passing its launch key as QP_LAUNCH_KEY.
 - `qp down` asks qp-exec for a drained `shutdown` over qp-ctl; qp-web keeps running. `qp down --web` also stops the
   qp-web process this tool launched. `qp down --web-only` stops only that qp-web process and never asks qp-exec to
   shut down (e.g. to relaunch qp-web with new arguments while trading continues).
@@ -19,12 +21,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
 from qp_cli import exitcodes
+from qp_cli.bootrefusal import LAUNCH_KEY_ENV, launch_key_from_env, write_boot_refusal
 from qp_cli.config import PlatformConfig
 from qp_cli.ctlclient import CtlCallError, CtlSession, CtlTimeout, CtlUnavailable, new_request_key
 from qp_cli.deploy.locks import FileLock
@@ -57,6 +61,12 @@ def account_command(cfg: PlatformConfig) -> list[str]:
     return [sys.executable, "-I", "-m", "qp_cli", "account", "--config", str(cfg.path)]
 
 
+def exec_delegate_command(cfg: PlatformConfig) -> list[str]:
+    """What qp-web runs for "start platform" with `web_accept`: this CLI's own launch path (launch.lock, launch.json,
+    log redirect, QP_LAUNCH_KEY), never with --accept-config."""
+    return [sys.executable, "-I", "-m", "qp_cli", "up", "--no-web", "--wait", "0", "--config", str(cfg.path)]
+
+
 def config_command(cfg: PlatformConfig) -> list[str]:
     """`qp config` prefix qp-web runs for the config overview (only when `[web].config_management` is not "off")."""
     return [sys.executable, "-I", "-m", "qp_cli", "config", "--config", str(cfg.path)]
@@ -79,6 +89,9 @@ def web_argv(cfg: PlatformConfig) -> list[str]:
         argv += ["--account-command", json.dumps(account_command(cfg))]
     if cfg.web.config_management != "off":
         argv += ["--config-command", json.dumps(config_command(cfg))]
+        argv += ["--config-management", cfg.web.config_management]
+    if cfg.web.config_management == "web_accept":
+        argv += ["--exec-command", json.dumps(exec_delegate_command(cfg))]
     return argv
 
 
@@ -147,7 +160,8 @@ def request_exec_start(cfg: PlatformConfig, *, wait_s: float, argv: list[str] | 
         if latest is not None and attempt_in_progress(latest, status):
             emit({"exec": "LAUNCH_IN_PROGRESS", "launch_key": latest.get("launch_key"), "pid": latest.get("pid")})
             return exitcodes.OK
-        key = new_launch_key()
+        # A launch through the web console carries its own key, so a boot refusal can be matched to that click.
+        key = launch_key_from_env() or new_launch_key()
         cmd = argv or exec_argv(cfg)
         attempt: dict[str, Any] = {
             "launch_key": key,
@@ -157,7 +171,9 @@ def request_exec_start(cfg: PlatformConfig, *, wait_s: float, argv: list[str] | 
             "argv": cmd,
         }
         try:
-            launched = spawn_detached(cmd, log_path=cfg.log_dir / "qp-exec.log", cwd=cfg.home)
+            launched = spawn_detached(
+                cmd, log_path=cfg.log_dir / "qp-exec.log", cwd=cfg.home, env={**os.environ, LAUNCH_KEY_ENV: key}
+            )
         except OSError as exc:
             attempt.update(result="SPAWN_FAILED", error=type(exc).__name__)
             record.append(attempt)
@@ -199,31 +215,40 @@ def _await_exec(cfg: PlatformConfig, record: LaunchRecord, key: str, proc: Any, 
 
 
 def accept_config_precheck(cfg: PlatformConfig, *, accept: bool) -> int | None:
-    """None when qp-exec may be started; otherwise the exit code (config change still awaiting acceptance)."""
-    from qp_cli.commands.account import OnboardError, accept_pending, describe_pending, pending_acceptance
+    """None when qp-exec may be started; otherwise the exit code (exec-scope change still awaiting acceptance).
 
-    pending = pending_acceptance(cfg)
-    if not pending:
+    `--accept-config` is the operator's explicit terminal acceptance: it covers pending changes and hand edits of
+    qp.managed.toml alike (`qp config accept --manual`).
+    """
+    from qp_cli.commands.config_accept import accept_terminal, describe, gate_state, public_change
+    from qp_cli.commands.config_write import ConfigWriteError
+
+    state = gate_state(cfg)
+    if state.code is None:
         return None
-    summary = {
+    changes = [public_change(r) for r in state.pending]
+    summary: dict[str, Any] = {
         "config": "ACCEPT_REQUIRED",
+        "code": state.code,
         "sha256": cfg.raw_sha256,
-        "changes": [
-            {k: r.get(k) for k in ("audit_id", "action", "account_id", "account_type", "entity_id", "capital_cap_e4")}
-            for r in pending
-        ],
+        "exec_config_sha256": cfg.exec_config_sha256,
+        "upto_seq": state.upto_seq,
+        "changes": changes,
     }
     if not accept:
-        note(describe_pending(cfg.raw_sha256, pending))
+        reason = describe(state)
+        note(reason)
+        write_boot_refusal(cfg, state.code, reason, changes)
         emit(summary)
         return exitcodes.REFUSED
     try:
-        accepted = accept_pending(cfg, cfg.raw_sha256)
-    except OnboardError as exc:
-        note(f"qp.toml changed while `qp up` was running (now {exc.extra.get('disk_config_sha256')}); re-run `qp up`")
+        _, result = accept_terminal(cfg.path, manual=True)
+    except ConfigWriteError as exc:
+        note(f"the config changed while `qp up` was running ({exc.code}); re-run `qp up`")
         emit(exc.payload())
         return exitcodes.REFUSED
-    emit({**summary, "config": "ACCEPTED", "audit_ids": [r["audit_id"] for r in accepted or ()]})
+    emit({**summary, "config": "ACCEPTED", "audit_ids": [r.get("audit_id") for r in state.pending],
+          "accept_audit_id": None if result is None else result["audit_id"]})
     return None
 
 
