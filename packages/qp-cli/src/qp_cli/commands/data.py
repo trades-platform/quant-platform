@@ -112,6 +112,8 @@ class SignalSubscriber:
         self._wake = asyncio.Event()
         self._wake.set()
         self._live = asyncio.Event()
+        # Bumped on every connection event: a subscribe call that saw one in flight must not clear its wake.
+        self._conn_epoch = 0
         self._failures = 0
         self._delay = 0.0
         self.attempts = 0
@@ -124,10 +126,13 @@ class SignalSubscriber:
         self._delay = subscribe_backoff_s(self._failures, self._backoff)
 
     def on_connection(self, state: str, terminal: bool) -> None:
+        self._conn_epoch += 1
         if state == "LIVE":
             self._live.set()
             self._wake.set()
             return
+        # `_live` only ever means "the latest state is LIVE": a stale flag would cut every later backoff short.
+        self._live.clear()
         if terminal:
             # The source opens a fresh client on the next call; retry after the backoff.
             self._fail(f"connection {state}")
@@ -151,6 +156,7 @@ class SignalSubscriber:
                     return
             self._live.clear()
             self.attempts += 1
+            epoch = self._conn_epoch
             try:
                 await self._router.subscribe_signal_quotes(self._symbols)
             except Exception as exc:
@@ -160,10 +166,14 @@ class SignalSubscriber:
                 )
                 self._wake.set()
             else:
-                self._failures = 0
                 self.successes += 1
-                # This subscription already ran on the current live session.
-                self._wake.clear()
+                if self._conn_epoch == epoch:
+                    # No connection event since the call started: it ran on the current live session.
+                    self._failures = 0
+                    self._delay = 0.0
+                    self._wake.clear()
+                    self._live.clear()
+                # Otherwise keep the wake (and backoff) of the in-flight REPLACED / FAILED / reconnect event.
 
 
 async def _wait_any(*events: asyncio.Event) -> None:
