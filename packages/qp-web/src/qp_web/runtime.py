@@ -22,6 +22,7 @@ from qp_contracts.ctl.canonical import resume_preview_digest
 from qp_contracts.ctl.messages import CTL_CAPABILITIES, CtlEvent, CtlWelcome
 from qp_contracts.model.ctl_views import ResumePreviewView
 from qp_web.ctlconn import CtlAnswer, CtlConn, CtlConnectError, CtlDisconnected, now_us
+from qp_web.datafeed import InspectorClient
 from qp_web.intcodec import to_wire
 from qp_web.meta import Expected, WebIdentity, dec
 from qp_web.offline import (
@@ -128,6 +129,35 @@ class Budget:
                     self.rt_tokens -= 1
                 return True
         return False
+
+
+class TokenBucket:
+    """A single token bucket; the cached-bar view uses its own (2/s, burst 4) outside the P0/P1/P2 read budget."""
+
+    def __init__(self, rate: float, burst: float) -> None:
+        self.rate = rate
+        self.burst = burst
+        self.tokens = burst
+        self._last = mono()
+
+    def take(self) -> bool:
+        now = mono()
+        self.tokens = min(self.burst, self.tokens + (now - self._last) * self.rate)
+        self._last = now
+        if self.tokens < 1:
+            return False
+        self.tokens -= 1
+        return True
+
+
+DATA_QUERY_RATE = 2.0
+DATA_QUERY_BURST = 4.0
+
+
+@dataclass(frozen=True, slots=True)
+class DataTarget:
+    feed_addr: str
+    run_id: str | None
 
 
 # ---------------------------------------------------------------------------------------------- qp-exec link
@@ -1091,6 +1121,24 @@ class WebRuntime:
         self._last_state: str | None = None
         self._last_fresh_push = 0.0
         self.cache.entry(parse_full_key("runtime_info"))
+        self.data_bucket = TokenBucket(DATA_QUERY_RATE, DATA_QUERY_BURST)
+        self.inspector = InspectorClient()
+
+    def data_target(self) -> DataTarget:
+        """The live qp-data feed address from the cached `runtime_info`; `E_DATA_UNAVAILABLE` when there is none."""
+        unavailable = ViewError(503, "E_DATA_UNAVAILABLE")
+        if not self.link.is_live():
+            raise unavailable
+        entry = self.cache.entries.get("runtime_info")
+        if entry is None or entry.data is None:
+            raise unavailable
+        data = json.loads(entry.data).get("data")
+        if not isinstance(data, dict) or data.get("proc_state") != "LIVE":
+            raise unavailable
+        addr, run_id = data.get("feed_addr"), data.get("run_id")
+        if not isinstance(addr, str) or not addr:
+            raise unavailable
+        return DataTarget(feed_addr=addr, run_id=run_id if isinstance(run_id, str) else None)
 
     # ---------------- helpers for payloads
     def status_file(self) -> StatusFile | None | str:

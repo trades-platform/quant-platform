@@ -11,6 +11,7 @@ export {
   MARKET_TZ,
   MARKET_TZ_LABEL,
   marketHmsUs,
+  marketLocalToUs,
   nowUsDec,
   parseRetryAfterMs,
   usToMs,

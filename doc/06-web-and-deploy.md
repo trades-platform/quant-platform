@@ -67,8 +67,36 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
 | `/strategies/new`、`/strategies/:id/deploy`（别名 `/strategies/@<id>/deploy`） | 8 步创建与新代次向导（§5.1） | 备环境、校验、登记、激活、启动（独立确认） |
 | `/accounts`、`/accounts/<id>` | 交易门、屏障（回放标记的 `trusted_origin` 合取结果与原始输入，另栏标明“当前”水位与屏障；仅在 `(domain, account_id, segment)` 三者都已知且相等时并排对照，缺任一项单列）、子账本与 `UNALLOCATED`（柜台物理资产「未接入（M1）」，绝不反推）、预占、互锁、标的冻结、策略分配额（激活代次 `routes[].allocation_e4`）与上限 | 冻结账户/标的；关屏障与解冻生成带参数的 CLI 命令 |
 | `/orders` | 活动单（含完整归属）、P0–P3 队列与令牌桶、最近成交与目标（游标分页） | 无（撤单走停止/撤回/暂停） |
-| `/modules` 内部状态 | qp-exec 事件循环、每账户 Actor、Journal（`synchronous`、WAL 大小、提交分位）、`qpx`/`qpm` 会话、`RefCache`、对账器、告警与机外心跳、`qp-ctl`、`qp-data`（自带 `sampled_us`，TickFlow 与 `qpd` 独立成行，外源故障标注“仅影响信号不冻账户”）及分页订阅者、各策略宿主进程、Gateway 已知事实（未知标 `UNOBSERVED`）、`qp-web` 自身、部署任务 | 重启 `qp-data` |
+| `/modules` 内部状态 | qp-exec 事件循环、每账户 Actor、Journal（`synchronous`、WAL 大小、提交分位）、`qpx`/`qpm` 会话、`RefCache`、对账器、告警与机外心跳、`qp-ctl`、`qp-data`（自带 `sampled_us`，TickFlow 与 `qpd` 独立成行，外源故障标注“仅影响信号不冻账户”）及分页订阅者、各策略宿主进程、Gateway 已知事实（未知标 `UNOBSERVED`）、`qp-web` 自身、部署任务；只读“缓存 Bar 查询”子区（§2.1） | 重启 `qp-data` |
 | `/control` 运维 | 四级暂停、停机轮次与剩余挂单、长动作、审计尾部、wheelhouse/环境引用（`env_refs`）与构建日志 | 暂停、解除 `MANUAL` 暂停、停机、中止停机（仅 `DRAINING`）；`SHUTDOWN`/`EMERGENCY` 解除生成 CLI 命令 |
+
+### 2.1 `/modules` 缓存 Bar 只读查询（`GET /api/data/bars`）
+
+`/modules` 的 `qp-data` 行情源表下方有只读子区「qp-data 缓存 Bar 查询」，按单个标的查看 `qp-data` 已封窗或已定稿的 Bar。它**只在操作员点击「查询」时**发一次请求，不随 `runtime_info` 轮询，也不进 SSE 订阅。
+
+- **数据通道（短连接，绕开 qp-exec）**：`qp_web/datafeed.py` 用纯 stdlib + `qp_contracts`（不导入 `qp_data`，也不导入 `qp_contracts.rules`）直连 `runtime_info.data.feed_addr`（必须是 `127.0.0.1:<port>`，且 `data.proc_state = LIVE`）。每次查询恰好一条连接，整体限时 2 s：`hello{client_id="qp-web-inspector", expected_instance=null}` → 首帧必须是 `welcome`（`reject` 记为不可达）并取其 `feed_instance` → 发**一个** `bars_req`/`history_req`（`req_id=1`、`visible_seq=null`，从不发 `sub_windows_req`）→ 跳过 `heartbeat` 直到收到 `req_id=1` 的 `*_resp` → **客户端立即关闭连接**（qp-data 答完后只等对端 EOF，从不主动断开）。超时或异常时同样关闭（`wait_closed` 至多等 0.2 s）。没有连接池或常驻连接，`Semaphore(1)` 保证同一时刻至多一条 inspector 连接，它会短暂出现在订阅者表中（如实可见，不隐藏）。帧格式由契约测试锁定为与 `qp_data.client.protocol` 逐字节一致。
+- **请求防护**：仅 `GET`/`HEAD`，`cache-control: no-store`；除 Host/Origin 守卫外**必须带 `X-QP-Web: 1`**（缺失 `403 E_MISSING_HEADER`），跨站页面无法在不触发 CORS 预检的情况下带上它。查询参数白名单：`symbol`（`SYMBOL_PATTERN`）、`period`（七周期，不含 `tick`）、`adjust_mode`（`NONE`/`FRONT_RATIO`，默认 `NONE`；`FRONT`/`BACK`/`BACK_RATIO` 在 web 侧即回 `422 E_ADJUST_UNSUPPORTED`，不发往 qp-data）、`mode=bars`（`count` 1–500，默认 100）或 `mode=history`（`start_us < end_us`，跨度 ≤ 31 天）；其它参数、重复参数或格式错误回 `400 E_INVALID_PARAMS{field}`。
+- **频控**：独立 `data_query` 令牌桶（2 次/秒，突发 4）+ 上述 `Semaphore(1)`，超限或已有查询在途回 `503 E_VIEW_PENDING` + `Retry-After: 1`，不占用 P0/P1/P2 视图读预算。
+- **响应自检**：`adjust_mode` 回显必须等于请求值；`anchor_day` 只能为 `null` 或 `YYYYMMDD`，`FRONT_RATIO` 时必须非空；批次须通过 `BarBatch` 契约校验且 `symbol`/`period` 与请求一致。web 侧没有交易日历，不复算读锚日，`anchor_day` 在 UI 元信息条中醒目展示供人工核对。任一项不符回 `502 E_DATA_PROTOCOL`，一行数据也不下发。
+- **错误映射**（`origin` 标明责任方；`data` 来源的 `detail` 原样透传；未列出的码一律 `502 E_DATA_PROTOCOL`）：
+
+  | 来源 / 码 | HTTP | 说明 |
+  |---|---|---|
+  | web：参数非法 `E_INVALID_PARAMS` | 400 | 白名单未过 |
+  | web：缺 `X-QP-Web` → `E_MISSING_HEADER` | 403 | 跨站防护 |
+  | web 非 M1 复权 / data `E_ADJUST_UNSUPPORTED` | 422 | 源或 M1 不支持该复权 |
+  | data `E_HISTORY_UNPROVABLE` | 422 | 源未声明 `stable_final_history`（见 doc/05 `[data.tickflow]`） |
+  | data `E_UNSUPPORTED` / `E_ADJUST_RANGE` | 422 | 周期不可得 / 复权因子越界 |
+  | data `E_BAD_REQUEST` | 400 | qp-data 拒绝的请求语义 |
+  | data `E_HISTORY_CONFLICT` | 409 | 供应商回溯修订，需 `data_restart` |
+  | data `E_CALENDAR` | 503 | 日历未覆盖今日 |
+  | data `E_HISTORY_UNAVAILABLE` / `E_CAPACITY` / `E_HEAVY_LIMIT` / `E_NO_SOURCE` / `E_UPSTREAM_IO` / `E_UPSTREAM_HTTP` | 503（`Retry-After: 5`） | 暂时不可得 |
+  | data `E_INSTANCE_MISMATCH` / `E_SNAPSHOT_EXPIRED` / `E_SNAPSHOT_AHEAD` | 503（`Retry-After: 1`） | qp-data 已重启或换日，重查即可 |
+  | web：qp-exec 断连、无 `runtime_info`、`proc_state != LIVE`、`feed_addr` 为空或非回环、连接失败或 2 s 超时 → `E_DATA_UNAVAILABLE` | 503 | 数据面不可达 |
+  | web：帧解码失败、回显不符、未知码 → `E_DATA_PROTOCOL` | 502 | 协议错误 |
+
+- **应答**：`{origin:"data", feed_instance, run_id, request, batch:{symbol, period, adjust_mode, anchor_day, rows[], segments[], gaps[]}}`。按 §3 铁律，`rows[]` 中 `bar_start_us`、`bar_end_us`、`open_e4`、`high_e4`、`low_e4`、`close_e4`、`volume`、`amount_e4` 以及 `segments` 下标、`gaps` 起止全部是十进制字符串；`final`、`complete`、`source_changed` 为布尔。
+- **前端视图**：表单含标的（本会话查询过的标的作快捷选项）、周期、复权、范围（最近 N 根 / UTC+8 起止时间）与「查询」按钮；元信息条展示 `adjust_mode`、`anchor_day`、行数、缺口数、分段来源、`feed_instance` 与 `run_id`；表格复用 `DataTable`，价格与金额用 `Num kind="e4"` 等宽右对齐，`final`/`complete` 用 `StatusPill`。空、加载、错误、正常各有明确状态：零行显示“空结果（该区间无已封窗或定稿 Bar）”；`E_HISTORY_UNPROVABLE` 高亮说明原因，并指引在 `qp.toml` 的 `[data.tickflow]` 中确认启用 `stable_final_history = true`（见 #15）。
 
 ## 3. 实时更新模型（缓存 + SSE + 大整数）
 
@@ -128,7 +156,7 @@ sequenceDiagram
   - 汇总：**`DRAINING` 仅允许 `freeze` 与 `shutdown-abort`，禁止 `pause` 及其余全部写**；`STOPPING`/`STOPPED_CLEAN` 全部禁用。前端生命周期预禁用仅为 UX，服务端拒绝（`E_STOPPING` 等）为最终裁决；CLI-only 动作零按钮零路由，仅渲染 `CliCommandCard`。
 - **能力门控（在路由里强制，不只是禁用控件）**：全部写路由要求 qp-exec 声明 `scoped_writes`；`strat-switch` 另需 `switch_cas`，`resume-manual` 另需 `resume_preview`，`pause` 且 `cancel_open = true` 另需 `pause_cancel_open`。未协商到时路由直接回 `503 {origin: "web", forwarded: false, code: "E_CAPABILITY", capability, advice: "CLI"}`，不产生 qp-ctl 请求，页面给出等价 CLI 命令。
 - **结果未知（`UNKNOWN`）只读回执恢复**：发出前将待定收据落入 `sessionStorage`；无应答、`502`（`E_DELIVERY_UNKNOWN`）、`E_INTERNAL` 或不可解析 `5xx` 一律按“可能已送达/可能已生效”归为 `UNKNOWN` 并常驻 `ReceiptDock`（阻断同 `(action, scope_key)` 再次提交，Tier C 例外），仅经只读 **`POST /api/actions/audit-receipt`**（自动 1s/3s/10s 三次后转手动）与 `operation` 查询恢复（收敛为 `COMMITTED` / `NOT_FOUND` / `KEY_REUSED` / `PRIOR_BOOT`；`web_instance`/`build_id`/`boot_seq` 变化置 `VOID`），**任何情况下都绝不复用旧 `request_key` 重新提交**。
-- **浏览器防跨站利用（非鉴权）**：① 仅监听 `127.0.0.1`；② 校验 `Host` 为 `127.0.0.1:<端口>` 或 `localhost:<端口>`（防 DNS 重绑定）；③ 全部写接口仅接受 `POST` + `Content-Type: application/json` + 自定义头 `X-QP-Web: 1`，若带 `Origin` 必须同源，不应答 CORS 预检；④ 不设 Cookie、不发 CORS 允许头；⑤ 每个应答（含错误、304 与单页回退）都带完整策略 `Content-Security-Policy: default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'` 与 `X-Content-Type-Options: nosniff`；静态文件用 qp-web 自带的扩展名 → MIME 固定表（不查系统 `mimetypes`），**零外链、零内联脚本、零内联样式（含 HTML `style=`、`<style>` 元素及 JS 运行时注入 `<style>`）、零 `data:` URI**；首帧主题初始化走外部同步脚本 `/static/theme-init.js`（位于 module 脚本之前），`data-theme` 只写在 `<html>` 上（且仅限 `public/theme-init.js` 与 `src/lib/theme.ts` 两处写入）；**组件准入与锁文件黑名单**：模态/抽屉仅用原生 `<dialog>.showModal()`（静态 CSS `:root:has(dialog[open]:modal)` 锁滚），下拉用原生 `<select>`，弹出层/菜单用原生 `popover` + `@floating-ui/react-dom`，其余交互原语仅限 11 个无样式注入的独立 `@radix-ui/react-*` 包（`tooltip` 及 `tabs`/`checkbox`/`switch`/`toggle-group`/`collapsible`/`slot`/`label`/`separator`/`progress`/`radio-group` 10 包，禁用 `radix-ui` 聚合包），**零 `react-remove-scroll`**（不做别名垫片）、零自动消失 Toast 库；`check-dist.mjs` 与 pytest 双向强制 `package-lock.json` 黑名单（禁 `react-remove-scroll*`、`react-style-singleton`、`use-sidecar`、`sonner`、`vaul`、`input-otp`、`cmdk`、`radix-ui`、`@radix-ui/react-{dialog,alert-dialog,popover,select,dropdown-menu,menu,context-menu,menubar,navigation-menu,scroll-area}`、`lightweight-charts*`、`tw-animate-css`、`vite-plugin-singlefile`、`framer-motion`、`motion`、`gsap`、`lenis`）；⑥ 平台文本一律纯文本节点渲染（禁 `dangerouslySetInnerHTML`/`innerHTML`）；⑦ `qp-web` 不解析 `secrets.toml`，日志尾部展示前经平台脱敏规则过滤。
+- **浏览器防跨站利用（非鉴权）**：① 仅监听 `127.0.0.1`；② 校验 `Host` 为 `127.0.0.1:<端口>` 或 `localhost:<端口>`（防 DNS 重绑定）；③ 全部写接口仅接受 `POST` + `Content-Type: application/json` + 自定义头 `X-QP-Web: 1`，若带 `Origin` 必须同源，不应答 CORS 预检（只读的 `GET /api/data/bars` 同样要求 `X-QP-Web: 1`，见 §2.1）；④ 不设 Cookie、不发 CORS 允许头；⑤ 每个应答（含错误、304 与单页回退）都带完整策略 `Content-Security-Policy: default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'` 与 `X-Content-Type-Options: nosniff`；静态文件用 qp-web 自带的扩展名 → MIME 固定表（不查系统 `mimetypes`），**零外链、零内联脚本、零内联样式（含 HTML `style=`、`<style>` 元素及 JS 运行时注入 `<style>`）、零 `data:` URI**；首帧主题初始化走外部同步脚本 `/static/theme-init.js`（位于 module 脚本之前），`data-theme` 只写在 `<html>` 上（且仅限 `public/theme-init.js` 与 `src/lib/theme.ts` 两处写入）；**组件准入与锁文件黑名单**：模态/抽屉仅用原生 `<dialog>.showModal()`（静态 CSS `:root:has(dialog[open]:modal)` 锁滚），下拉用原生 `<select>`，弹出层/菜单用原生 `popover` + `@floating-ui/react-dom`，其余交互原语仅限 11 个无样式注入的独立 `@radix-ui/react-*` 包（`tooltip` 及 `tabs`/`checkbox`/`switch`/`toggle-group`/`collapsible`/`slot`/`label`/`separator`/`progress`/`radio-group` 10 包，禁用 `radix-ui` 聚合包），**零 `react-remove-scroll`**（不做别名垫片）、零自动消失 Toast 库；`check-dist.mjs` 与 pytest 双向强制 `package-lock.json` 黑名单（禁 `react-remove-scroll*`、`react-style-singleton`、`use-sidecar`、`sonner`、`vaul`、`input-otp`、`cmdk`、`radix-ui`、`@radix-ui/react-{dialog,alert-dialog,popover,select,dropdown-menu,menu,context-menu,menubar,navigation-menu,scroll-area}`、`lightweight-charts*`、`tw-animate-css`、`vite-plugin-singlefile`、`framer-motion`、`motion`、`gsap`、`lenis`）；⑥ 平台文本一律纯文本节点渲染（禁 `dangerouslySetInnerHTML`/`innerHTML`）；⑦ `qp-web` 不解析 `secrets.toml`，日志尾部展示前经平台脱敏规则过滤。
 
 ## 5. 静态策略发布、6 阶段不可变环境构建与两阶段校验
 
@@ -212,7 +240,7 @@ flowchart LR
 
 ## 7. 对 qp-exec 的负担封顶与 Web/部署验收摘要
 
-- **qp-exec 负担封顶**：`qp-ctl` 每连接限 50 req/s（单视图版本编码一次缓存，目标 ≤1 ms）；`runtime_info` 1 Hz 采样且 ≤128 KiB（数组有硬上限）；历史分页走独立只读连接线程（每页 50–200 条、有界超时）；`watch` 按键集合合并、慢即断开；子进程派生放线程执行器；交易期间禁止同盘新建环境直到 W0-07 给出预算。
+- **qp-exec 负担封顶**：缓存 Bar 查询（§2.1）直连 `qp-data` 短连接，不经 `qp-ctl`、不占 qp-exec 事件循环；`qp-ctl` 每连接限 50 req/s（单视图版本编码一次缓存，目标 ≤1 ms）；`runtime_info` 1 Hz 采样且 ≤128 KiB（数组有硬上限）；历史分页走独立只读连接线程（每页 50–200 条、有界超时）；`watch` 按键集合合并、慢即断开；子进程派生放线程执行器；交易期间禁止同盘新建环境直到 W0-07 给出预算。
 - **核心验收**：
   - **G1**：R1–R9 含正反例 + CI `web-build` / `web-build-windows` 作业（`npm ci --ignore-scripts`、`typecheck`、`lint`、`vitest`、`vite build` + `check-dist`、Linux/Windows 与入库 `static/` 字节一致、`ci_gates --check secrets`）+ 无 Node pytest 校验 `static/build-manifest.json`（锁文件/源码/逐文件 SHA-256、锁文件黑名单、源码 CSP 与数值围栏、零外链/零 `data:`）+ `test_web_tokens.py`（186 组真实组件对比度 + L0 `#0D1117` 隔离守卫）；
   - **G2**：真实 v1 SQLite 关库重开 + `FakeCtlServer` 缓存/重连代号/SSE/HTTP 防护/禁止路由 404/`>2⁵³` 整数 + 空缓存离线 6 阶段构建 + `qp_boot.py` 同名异版来源核对 + CI `web-e2e` 阻断性 Playwright E2E（**8 场景**：8 路由与浮层巡游、双主题与忽略 OS 深色、大整数与表格 20 次更新稳态、STALE/`subs-clipped` 三级互锁与 `resume-manual` 篡改阻断及 502 回执恢复、向导断点恢复与步骤 ⑥ 防重、热升级 `build_id` 锁写与无 404、`capacity`/断流/离线连接态、`DRAINING` 生命周期门控仅认 `runtime_info.lifecycle.state`；**5 探针**：`securitypolicyviolation`、`pageerror`、`console.error`、非本机外链请求、`/static/**` 404 或 `text/html` 回退；+ **axe-core** 0 serious/critical）；

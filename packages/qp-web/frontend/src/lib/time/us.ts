@@ -1,7 +1,7 @@
 // Time helpers. Microsecond timestamps arrive as canonical decimal strings;
 // converting to milliseconds keeps them far below 2^53 so Number() is exact.
 
-import { EM_DASH, isDecStr, isNullish, toBig, type DecStr, type UsStr } from '../num/dec';
+import { asUs, EM_DASH, isDecStr, isNullish, toBig, type DecStr, type UsStr } from '../num/dec';
 
 export const MARKET_TZ = 'Asia/Shanghai';
 export const MARKET_TZ_LABEL = 'UTC+8';
@@ -118,4 +118,23 @@ export function parseRetryAfterMs(raw: string | null | undefined, fallbackMs = 1
   const sec = Number(toBig(trimmed));
   if (!Number.isFinite(sec) || sec < 0) return fallbackMs;
   return Math.min(sec * 1000, 60_000);
+}
+
+const MARKET_LOCAL = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
+const MARKET_OFFSET_MS = 8 * 3_600_000;
+
+/**
+ * Market-local wall time (UTC+8, the `<input type="datetime-local">` format "YYYY-MM-DDTHH:mm[:ss]") to a
+ * microsecond decimal string; anything else, or a date that does not exist, gives null.
+ */
+export function marketLocalToUs(value: string): UsStr | null {
+  const m = MARKET_LOCAL.exec(value);
+  if (!m) return null;
+  const [y, mo, d, h, mi, s] = m.slice(1).map((x) => Number(x ?? '0')) as [number, number, number, number, number, number];
+  const utc = Date.UTC(y, mo - 1, d, h, mi, s);
+  const back = new Date(utc);
+  if (back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d || h > 23 || mi > 59 || s > 59) {
+    return null;
+  }
+  return asUs(String(BigInt(utc - MARKET_OFFSET_MS) * 1000n));
 }

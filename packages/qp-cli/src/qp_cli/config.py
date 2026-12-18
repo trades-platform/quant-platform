@@ -44,6 +44,9 @@ file are refused. Relative paths are resolved against `[platform].home` (itself 
     [data.tickflow]
     base_url = "https://..."
     token = "secret://data/tickflow_token"
+    stable_final_history = false # true: deployer vouches finalised bars never change (opens history)
+    final_lag_ms = 60000         # optional, >= 0: a bar of today is final this long after its window ends
+    adjust_modes = ["NONE", "FRONT_RATIO"]  # optional subset of {NONE, FRONT_RATIO}; must include NONE
     [data.qmt]                   # source = "qmt": SIGNAL-only qmt-gateway session of qp-data
     url = "tcp://127.0.0.1:9000"
     identity = "qpd-data-g1"     # default f"qpd-data-{execution_group}"; must start with qpd-data-
@@ -72,6 +75,7 @@ from typing import Any, Literal, cast
 from qp_cli.secrets import is_secret_ref
 
 _SECRET_KEYS = ("token", "password", "passwd", "secret", "api_key")
+_TICKFLOW_ADJUST_MODES = frozenset({"NONE", "FRONT_RATIO"})
 
 
 class ConfigError(ValueError):
@@ -104,6 +108,34 @@ def _strs(t: Mapping[str, Any], key: str, *, where: str) -> tuple[str, ...]:
     if not isinstance(val, list) or not all(isinstance(v, str) for v in val):
         raise ConfigError(f"{where}.{key} must be a list of strings")
     return tuple(val)
+
+
+def _tickflow_stable(tick: Mapping[str, Any]) -> bool:
+    val = tick.get("stable_final_history", False)
+    if not isinstance(val, bool):
+        raise ConfigError("data.tickflow.stable_final_history must be a boolean (true/false)")
+    return val
+
+
+def _tickflow_final_lag_ms(tick: Mapping[str, Any]) -> int:
+    val = _int(tick, "final_lag_ms", 60_000, where="data.tickflow")
+    if val < 0:
+        raise ConfigError("data.tickflow.final_lag_ms must be >= 0")
+    return val
+
+
+def _tickflow_adjust_modes(tick: Mapping[str, Any]) -> tuple[str, ...] | None:
+    if "adjust_modes" not in tick:
+        return None
+    modes = _strs(tick, "adjust_modes", where="data.tickflow")
+    if not modes:
+        raise ConfigError("data.tickflow.adjust_modes must not be empty")
+    unknown = sorted(set(modes) - _TICKFLOW_ADJUST_MODES)
+    if unknown:
+        raise ConfigError(f"data.tickflow.adjust_modes allows only NONE and FRONT_RATIO, got {unknown}")
+    if "NONE" not in modes:
+        raise ConfigError("data.tickflow.adjust_modes must include NONE")
+    return tuple(dict.fromkeys(modes))
 
 
 def _check_no_plaintext_secrets(obj: Any, where: str) -> None:
@@ -232,6 +264,9 @@ class DataCfg:
     tickflow_base_url: str | None = None
     tickflow_token: str | None = None
     qmt: QmtDataSectionCfg | None = None
+    tickflow_stable_final_history: bool = False
+    tickflow_final_lag_ms: int = 60_000
+    tickflow_adjust_modes: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -576,6 +611,9 @@ def load_config(path: Path) -> PlatformConfig:
         tickflow_base_url=_opt_str(tick, "base_url", where="data.tickflow"),
         tickflow_token=_opt_str(tick, "token", where="data.tickflow"),
         qmt=_qmt_data(data, group=group, gateway_id=exec_cfg.gateway_id, home=home) if source == "qmt" else None,
+        tickflow_stable_final_history=_tickflow_stable(tick),
+        tickflow_final_lag_ms=_tickflow_final_lag_ms(tick),
+        tickflow_adjust_modes=_tickflow_adjust_modes(tick),
     )
     _check_identity_collisions(exec_cfg, group, data_cfg)
     web = _table(doc, "web")
