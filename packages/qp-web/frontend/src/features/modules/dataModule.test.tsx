@@ -1,0 +1,200 @@
+// /modules/data and /modules/data/sources/:id: page skeleton over existing views; placeholders stay inert.
+
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation, useParams } from 'react-router';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+
+import { RealtimeProvider } from '@/hooks/useRealtime';
+import { fixtureEngine, FX_NOW_US } from '@/test/fixtureEngine';
+
+import { DataModulePage } from './DataModulePage';
+import { DataSourcePage } from './DataSourcePage';
+
+const T = FX_NOW_US;
+const obs = (state: string) => ({ state, sampled_us: T });
+
+function runtime(dataObs: unknown = obs('OK')) {
+  return {
+    env: 'sim',
+    execution_group: 'FIXTURE',
+    db_id: 'd'.repeat(32),
+    boot_seq: '105',
+    exec_state: 'READY',
+    truncated: false,
+    lifecycle: { state: 'RUNNING', shutdown_attempt: '0', phase: null, open_orders_left: '0' },
+    loop: { obs: obs('OK'), lag_ms: '2', lag_p99_ms: '6' },
+    journal: { obs: obs('OK'), synchronous: 'FULL', wal_bytes: '1', commits_60s: '1', write_errors: '0' },
+    sessions: [],
+    readiness: [],
+    caps: [],
+    data: {
+      obs: dataObs,
+      proc_state: 'LIVE',
+      run_id: '105:7',
+      feed_addr: '127.0.0.1:9100',
+      sources: [
+        { source_id: 'tickflow_cn', role: 'SIGNAL', status: 'GAP', src_gen: '4', lag_ms: '1800', last_recv_us: T, reconnects: '3', subscribed_symbols: '12', last_error: 'E_UPSTREAM' },
+        { source_id: 'qpd_ref', role: 'REFERENCE', status: 'OK', lag_ms: '5', last_recv_us: T },
+        { source_id: 'Bad-ID', role: 'SIGNAL', status: 'OK', lag_ms: null, last_recv_us: null },
+      ],
+    },
+    actors: [],
+    children: [
+      { kind: 'data', name: 'qp-data', pid: '14700', proc_state: 'LIVE', run_id: '105:7', started_us: T, last_exit_reason: 'CRASH' },
+      { kind: 'strategy', name: 's1', pid: '14800', proc_state: 'LIVE', started_us: T },
+    ],
+  };
+}
+
+const VIEWS = {
+  runtime_info: runtime(),
+  data_subscribers: { items: [{ strategy_id: 's1', queue_depth: '0', dropped_cnt: '0', last_delivered_us: T }], next_cursor: null },
+  strategy_sessions: { items: [] },
+  operations: { items: [] },
+};
+
+function SourceRoute() {
+  const { sid = '' } = useParams();
+  return <DataSourcePage sourceId={sid} />;
+}
+
+function LocationProbe() {
+  const loc = useLocation();
+  return <output data-testid="location">{`${loc.pathname}${loc.search}`}</output>;
+}
+
+async function renderAt(path: string, views: Record<string, unknown> = VIEWS) {
+  const other: string[] = [];
+  const globalFetch = vi.spyOn(globalThis, 'fetch');
+  onTestFinished(() => globalFetch.mockRestore());
+  const fx = fixtureEngine(views, {
+    other: (url) => {
+      other.push(url);
+      return null;
+    },
+  });
+  render(
+    <RealtimeProvider engine={fx.engine}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/modules/data" element={<DataModulePage />} />
+          <Route path="/modules/data/sources/:sid" element={<SourceRoute />} />
+        </Routes>
+        <LocationProbe />
+      </MemoryRouter>
+    </RealtimeProvider>,
+  );
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  act(() => fx.hello());
+  return { fx, other, globalFetch };
+}
+
+const waitReady = (testId: string) => waitFor(() => expect(screen.getByTestId(testId).getAttribute('data-state')).toBe('ready'));
+const h1 = () => screen.getByRole('heading', { level: 1 });
+const PLANNED = '未接入（M1）· 规划中';
+
+describe('/modules/data', () => {
+  it('shows instance, child process, sources, subscribers, explorer, restart and the planned slots', async () => {
+    const { other, globalFetch } = await renderAt('/modules/data');
+    await waitReady('data-instance');
+    expect(h1().textContent).toBe('qp-data 内部');
+    expect(document.querySelector('.qp-route-crumbs a[href="/modules"]')?.textContent).toBe('内部模块');
+
+    const card = screen.getByTestId('module-qp-data');
+    expect(card.textContent).toContain('105:7');
+    expect(card.textContent).toContain('127.0.0.1:9100');
+    const instance = screen.getByTestId('data-instance');
+    expect(instance.textContent).toContain('14,700');
+    expect(instance.textContent).toContain('CRASH');
+    expect(within(instance).queryByText('s1')).toBeNull();
+    expect(screen.getByTestId('data-module-page').textContent).not.toContain('config_sha256');
+
+    const sources = screen.getByTestId('data-sources');
+    expect(within(sources).getByRole('link', { name: 'tickflow_cn' }).getAttribute('href')).toBe('/modules/data/sources/tickflow_cn');
+    expect(within(sources).getByText('Bad-ID').tagName).toBe('CODE');
+    expect(within(sources).queryByRole('link', { name: 'Bad-ID' })).toBeNull();
+
+    await waitReady('subscribers');
+    expect(screen.getByTestId('data-read-through').querySelector('[data-testid="data-bar-explorer"]')).not.toBeNull();
+    expect(screen.getByTestId('write-data-restart-data-page')).toBeTruthy();
+    for (const id of ['cache-overview', 'schedule', 'maint-log']) {
+      expect(screen.getByTestId(`planned-${id}`).textContent).toContain(PLANNED);
+      expect(within(screen.getByTestId(`planned-${id}`)).queryByRole('button')).toBeNull();
+    }
+    expect(other).toEqual([]);
+    // Only the explorer's existing defaults load (same as /modules); nothing reaches /api/data.
+    expect(new Set(globalFetch.mock.calls.map(([url]) => String(url)))).toEqual(new Set(['/api/web/settings']));
+  });
+
+  it('keeps the quiet module state and the restart action when qp-data is DISABLED', async () => {
+    await renderAt('/modules/data', { ...VIEWS, runtime_info: runtime(obs('DISABLED')) });
+    await waitReady('data-instance');
+    expect(screen.getByTestId('module-qp-data').textContent).toContain('该模块在当前配置下未启用');
+    expect(screen.getByTestId('write-data-restart-data-page')).toBeTruthy();
+  });
+});
+
+describe('/modules/data/sources/:sourceId', () => {
+  it('shows the source health, breadcrumbs and a link to the explorer instead of the explorer itself', async () => {
+    await renderAt('/modules/data/sources/tickflow_cn');
+    await waitReady('source-overview');
+    expect(h1().textContent).toBe('tickflow_cn');
+    const crumbs = document.querySelector('.qp-route-crumbs') as HTMLElement;
+    expect([...crumbs.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(['/modules', '/modules/data']);
+    expect([...crumbs.querySelectorAll('.qp-route-sep')].map((s) => s.textContent)).toEqual(['/', '/']);
+
+    const health = screen.getByTestId('source-health');
+    expect(health.textContent).toContain('GAP');
+    expect(health.textContent).toContain('仅影响信号，不冻账户');
+    expect(health.textContent).toContain('E_UPSTREAM');
+    expect(within(health).getByText('12')).toBeTruthy();
+    expect(screen.getByTestId('link-read-through').getAttribute('href')).toBe('/modules/data');
+    expect(screen.queryByTestId('data-bar-explorer')).toBeNull();
+    expect(screen.getByTestId('planned-source-caps').textContent).toContain(PLANNED);
+    expect(screen.getByTestId('data-source-page').textContent).not.toContain('config_sha256');
+  });
+
+  it('says a valid but unreported source is not reported (not a 404)', async () => {
+    await renderAt('/modules/data/sources/qmt');
+    await waitReady('source-overview');
+    expect(h1().textContent).toBe('qmt');
+    expect(screen.getByTestId('source-unreported').textContent).toContain('qp-data 未报告该行情源');
+  });
+
+  it.each([
+    ['?tab=history', 'planned-history'],
+    ['?tab=live', 'planned-live'],
+    ['?tab=staging', 'planned-staging'],
+    ['?tab=ops', 'planned-source-maint'],
+    ['?tab=bogus', 'planned-source-caps'],
+    ['', 'planned-source-caps'],
+  ])('%s opens %s', async (search, testId) => {
+    await renderAt(`/modules/data/sources/tickflow_cn${search}`);
+    expect(screen.getByTestId(testId).textContent).toContain(PLANNED);
+  });
+
+  it('switches tabs through ?tab= without issuing any request', async () => {
+    const { fx, other, globalFetch } = await renderAt('/modules/data/sources/tickflow_cn');
+    await waitReady('source-overview');
+    const fetched = [...fx.fetched];
+    for (const [tab, testId] of [
+      ['history', 'planned-history'],
+      ['live', 'planned-live'],
+      ['staging', 'planned-staging'],
+      ['ops', 'planned-source-maint'],
+    ] as const) {
+      fireEvent.mouseDown(screen.getByTestId(`source-tab-${tab}`), { button: 0 });
+      await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(`/modules/data/sources/tickflow_cn?tab=${tab}`));
+      expect(screen.getByTestId(testId).textContent).toContain(PLANNED);
+    }
+    expect(fx.fetched).toEqual(fetched);
+    fireEvent.mouseDown(screen.getByTestId('source-tab-overview'), { button: 0 });
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/modules/data/sources/tickflow_cn'));
+    await waitReady('source-overview');
+    expect(new Set(fx.fetched)).toEqual(new Set(['runtime_info']));
+    expect(other).toEqual([]);
+    expect(globalFetch).not.toHaveBeenCalled();
+  });
+});
