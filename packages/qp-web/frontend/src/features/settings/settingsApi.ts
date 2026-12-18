@@ -203,6 +203,7 @@ export interface AcceptChange {
   readonly account_type?: string | null;
   readonly entity_id?: string | null;
   readonly capital_cap_e4?: string | null;
+  readonly enabled_biz?: readonly string[] | null;
   readonly key?: string | null;
   readonly changes?: readonly ConfigDiff[] | null;
 }
@@ -466,7 +467,11 @@ const NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const DAY_RE = /^[0-9]{8}$/;
 const HMS_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$/;
 
-/** One generic editor field -> a stage change (wire value), a problem, or null when unchanged. */
+/**
+ * One generic editor field -> a stage change (wire value), a problem, or null when unchanged. An untouched field is
+ * never validated: optional keys without a value (e.g. `ref_px_e4`, an empty `sim.calendar`) must not block staging
+ * the other rows.
+ */
 export function kindChange(key: string, info: ManagedKindInfo, text: string, effective: unknown): DataChange {
   const cur = kindText(info.kind, effective);
   if (info.kind === 'symbols' || info.kind === 'names' || info.kind === 'days') {
@@ -475,18 +480,20 @@ export function kindChange(key: string, info: ManagedKindInfo, text: string, eff
       const t = info.kind === 'symbols' ? raw.trim().toUpperCase() : raw.trim();
       if (t && !items.includes(t)) items.push(t);
     }
+    if (items.join('\n') === cur) return null;
     const re = info.kind === 'symbols' ? SYMBOL_RE : info.kind === 'names' ? NAME_RE : DAY_RE;
     const bad = items.find((s) => !re.test(s));
     if (bad !== undefined) return { problem: `${key}：取值不合规 ${bad}` };
     if (cmpDec(`${items.length}`, info.min) < 0 || cmpDec(`${items.length}`, info.max) > 0) {
       return { problem: `${key}：需要 ${info.min}–${info.max} 项` };
     }
-    return items.join('\n') === cur ? null : { change: { key, value: items } };
+    return { change: { key, value: items } };
   }
   const t = text.trim();
+  if (t === cur) return null;
   if (info.kind === 'bool') {
     if (t !== 'true' && t !== 'false') return { problem: `${key}：应为 true 或 false` };
-    return t === cur ? null : { change: { key, value: t === 'true' } };
+    return { change: { key, value: t === 'true' } };
   }
   if (info.kind === 'int') {
     if (!INT_RE.test(t) || cmpDec(t, info.min) < 0 || cmpDec(t, info.max) > 0) {
@@ -499,5 +506,5 @@ export function kindChange(key: string, info: ManagedKindInfo, text: string, eff
   } else if (info.kind === 'enum' && !info.choices.includes(t)) {
     return { problem: `${key}：应为 ${info.choices.join(' / ')}` };
   }
-  return t === cur ? null : { change: { key, value: t } };
+  return { change: { key, value: t } };
 }

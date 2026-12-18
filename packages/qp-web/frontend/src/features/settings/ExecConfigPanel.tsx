@@ -207,11 +207,54 @@ export function ExecConfigEditor({ st, w }: { st: ConfigState; w: ExecWriter }) 
 
 function changeLine(c: AcceptChange): string {
   if (c.action === 'ONBOARD_ACCOUNT') {
-    return `托管账户 ${c.account_id ?? ''}（${c.account_type ?? ''}，主体 ${c.entity_id ?? ''}，capital_cap_e4 ${c.capital_cap_e4 ?? ''}）`;
+    return `托管账户 ${c.account_id ?? ''}（${c.account_type ?? ''}，主体 ${c.entity_id ?? ''}，capital_cap_e4 ${c.capital_cap_e4 ?? ''}，enabled_biz ${(c.enabled_biz ?? []).join(', ')}）`;
   }
   if (c.action === 'ROLLBACK_ONBOARD') return `撤销账户托管 ${c.account_id ?? ''}`;
   const keys = (c.changes ?? []).map((d) => `${d.key}: ${fmtValue(d.before)} → ${fmtValue(d.after)}`).join('；');
   return `${c.action} ${keys}`;
+}
+
+/** What the Tier-A confirmation accepts: every pending change, and every field of each onboarded account. */
+function AcceptDiff({ pending }: { pending: readonly AcceptChange[] }) {
+  const onboarded = pending.filter((c) => c.action === 'ONBOARD_ACCOUNT');
+  return (
+    <>
+      <p className="m-0">将接受以下变更：</p>
+      <ul className="m-0 pl-5" data-testid="accept-dialog-changes">
+        {pending.map((c) => (
+          <li key={`${c.log}:${c.audit_id}`}>
+            <code>{c.seq ? `seq ${c.seq}` : 'legacy'}</code> {changeLine(c)}
+          </li>
+        ))}
+      </ul>
+      {onboarded.length > 0 ? (
+        <div className="qp-table-wrap" tabIndex={0} role="region" aria-label="新增托管账户">
+          <table className="qp-table" data-testid="accept-dialog-accounts">
+            <thead>
+              <tr>
+                <th>account_id</th>
+                <th>account_type</th>
+                <th>entity_id</th>
+                <th className="is-num">capital_cap_e4</th>
+                <th>enabled_biz</th>
+              </tr>
+            </thead>
+            <tbody>
+              {onboarded.map((c) => (
+                <tr key={c.audit_id} data-account={c.account_id ?? ''}>
+                  <td className="font-mono">{c.account_id}</td>
+                  <td>{c.account_type}</td>
+                  <td className="font-mono">{c.entity_id}</td>
+                  <td className="is-num">{c.capital_cap_e4}</td>
+                  <td>{(c.enabled_biz ?? []).join(', ')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+    </>
+  );
 }
 
 const ACCEPT_CMD = ['# stop qp-exec first (Control page: shutdown, or `qp down --wait 60`), then', 'qp up --accept-config --config <qp.toml>'].join('\n');
@@ -334,6 +377,7 @@ export function AcceptPanel({ st, onChanged }: { st: ConfigState; onChanged: () 
             <code>{sha12(a.accepted_exec_config_sha256)}</code>）
           </p>
           {manual ? <p className="m-0">包含对 qp.managed.toml 的手工修改（kind MANUAL_EDIT）。</p> : null}
+          {a.pending.length > 0 ? <AcceptDiff pending={a.pending} /> : null}
           {a.includes_onboarding ? (
             <label className="qp-ack-box">
               <input type="checkbox" checked={gateway} onChange={(e) => setGateway(e.currentTarget.checked)} data-testid="accept-gateway" />

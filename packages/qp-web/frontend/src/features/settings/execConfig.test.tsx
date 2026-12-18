@@ -12,7 +12,7 @@ import type { BootRefusal } from '@/lib/api';
 import { fixtureEngine, fixtureMeta } from '@/test/fixtureEngine';
 
 import { AcceptPanel, ExecConfigEditor, type ExecWriter } from './ExecConfigPanel';
-import type { AcceptState, ConfigState, ManagedKindInfo, StateKey } from './settingsApi';
+import { kindChange, kindText, type AcceptState, type ConfigState, type ManagedKindInfo, type StateKey } from './settingsApi';
 
 const A = 'a'.repeat(64);
 const M0 = '0'.repeat(64);
@@ -167,6 +167,42 @@ describe('ExecConfigEditor', () => {
     ]);
   });
 
+  it('leaves untouched optional fields alone (no value is not a problem) so other keys still stage', async () => {
+    const refPx = kind('int', { min: '1', max: '9223372036854775807' });
+    const days = kind('days', { min: '1', max: '3660' });
+    expect(kindChange('sim.instrument_overrides."600519.SH".ref_px_e4', refPx, kindText('int', null), null)).toBeNull();
+    expect(kindChange('sim.calendar', days, kindText('days', []), [])).toBeNull();
+    // ... but a value typed into them is still validated
+    expect(kindChange('sim.calendar', days, '2026', [])).toEqual({ problem: 'sim.calendar：取值不合规 2026' });
+
+    const sent: Readonly<Record<string, unknown>>[] = [];
+    const base = state();
+    const st = state({
+      keys: [
+        ...base.keys,
+        row('sim.instruments.600519.SH.ref_px_e4', 'sim.instrument_overrides."600519.SH".ref_px_e4', null, refPx),
+        row('sim.calendar', 'sim.calendar', [], days),
+      ],
+    });
+    await mount(
+      <ExecConfigEditor
+        st={st}
+        w={{
+          busy: null,
+          block: null,
+          run: async (_op, body) => {
+            sent.push(body);
+            return null;
+          },
+        }}
+      />,
+    );
+    fireEvent.change(screen.getByTestId('exec-input-exec.account_overrides.a1.capital_cap_e4'), { target: { value: '6000000000' } });
+    fireEvent.click(screen.getByTestId('exec-stage'));
+    expect(screen.queryByTestId('exec-config-problem')).toBeNull();
+    expect(sent[0]?.['changes']).toEqual([{ key: 'exec.account_overrides.a1.capital_cap_e4', value: '6000000000' }]);
+  });
+
   it('rejects an out-of-range capital cap before sending', async () => {
     const run = vi.fn();
     await mount(<ExecConfigEditor st={state()} w={{ busy: null, block: null, run }} />);
@@ -185,11 +221,36 @@ describe('AcceptPanel', () => {
         : null,
     );
     const onChanged = vi.fn();
-    await mount(<AcceptPanel st={state({ accept: accept({ includes_onboarding: true }) })} onChanged={onChanged} />, OFFLINE);
+    const onboarding = {
+      audit_id: 'aud.1.0000abcd',
+      seq: '1',
+      action: 'ONBOARD_ACCOUNT',
+      log: 'onboard_audit.jsonl',
+      account_id: 'a2',
+      account_type: 'CREDIT',
+      entity_id: 'E2',
+      capital_cap_e4: '3000000000',
+      enabled_biz: ['COLLATERAL_BUY', 'COLLATERAL_SELL'],
+    };
+    const st = state({ accept: accept({ includes_onboarding: true, pending: [onboarding, ...accept().pending] }) });
+    await mount(<AcceptPanel st={st} onChanged={onChanged} />, OFFLINE);
     const panel = screen.getByTestId('accept-panel');
     expect(within(panel).getByTestId('accept-pending').textContent).toContain('6000000000');
     await waitFor(() => expect((screen.getByTestId('accept-open') as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByTestId('accept-open'));
+    // the Tier-A dialog itself shows what is accepted: every pending change and every onboarded account field
+    const dialog = screen.getByTestId('accept-dialog');
+    const changes = within(dialog).getByTestId('accept-dialog-changes').textContent ?? '';
+    expect(changes).toContain('exec.account_overrides.a1.capital_cap_e4: 5000000000 → 6000000000');
+    expect(changes).toContain('enabled_biz COLLATERAL_BUY, COLLATERAL_SELL');
+    const acct = within(dialog).getByTestId('accept-dialog-accounts').querySelector('tr[data-account="a2"]') as HTMLElement;
+    expect(Array.from(acct.querySelectorAll('td')).map((td) => td.textContent)).toEqual([
+      'a2',
+      'CREDIT',
+      'E2',
+      '3000000000',
+      'COLLATERAL_BUY, COLLATERAL_SELL',
+    ]);
     const confirm = screen.getByTestId('accept-confirm') as HTMLButtonElement;
     fireEvent.change(screen.getByTestId('accept-text'), { target: { value: 'ACCEPT 3a2c55f' } });
     expect(confirm.disabled).toBe(true);
