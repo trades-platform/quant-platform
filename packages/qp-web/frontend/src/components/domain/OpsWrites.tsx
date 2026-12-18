@@ -9,9 +9,10 @@ import { useEngine, useView } from '@/hooks/useRealtime';
 import { useWriteGate } from '@/hooks/useWriteGate';
 import type { ViewSlot } from '@/lib/realtime';
 import { classifyWriteTier, type SubmitWriteResult } from '@/lib/writes';
-import type { OperationsData, RiskAndQueuesData, RuntimeInfoData } from '@/types/wire';
+import type { DataSubscribersData, OperationsData, RiskAndQueuesData, RuntimeInfoData } from '@/types/wire';
 
 import { ConfirmWrite } from './ConfirmWrite';
+import { DataRestartImpact } from './DataRestartImpact';
 import { WriteButton, type WriteButtonGate } from './WriteButton';
 
 type Views = Readonly<Record<string, ViewSlot | undefined>>;
@@ -275,6 +276,7 @@ const DATA_RESTART_VIEWS = ['runtime_info'] as const;
 
 export function DataRestartAction({ testId = 'write-data-restart' }: { testId?: string }) {
   const ri = useView<RuntimeInfoData>('runtime_info');
+  const subs = useView<DataSubscribersData>('data_subscribers');
   const [pinned, setPinned] = useState<string | null>(null);
   const gate = useWriteGate({ action: 'data-restart', scopeKey: 'GLOBAL', requiredViews: DATA_RESTART_VIEWS });
   const onSettled = useRefetchOnExecuted(['runtime_info']);
@@ -297,6 +299,7 @@ export function DataRestartAction({ testId = 'write-data-restart' }: { testId?: 
           summary={
             <Summary>
               <p className="m-0">按 run_id 重启行情进程；重启期间行情中断，依赖行情的派单会暂缓直到恢复。</p>
+              <DataRestartImpact items={subs.data?.items ?? null} more={subs.data?.next_cursor != null} stale={subs.stale} />
             </Summary>
           }
           write={{

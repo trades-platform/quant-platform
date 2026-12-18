@@ -67,13 +67,13 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
 | `/strategies/new`、`/strategies/:id/deploy`（别名 `/strategies/@<id>/deploy`） | 8 步创建与新代次向导（§5.1） | 备环境、校验、登记、激活、启动（独立确认） |
 | `/accounts`、`/accounts/<id>` | 交易门、屏障（回放标记的 `trusted_origin` 合取结果与原始输入，另栏标明“当前”水位与屏障；仅在 `(domain, account_id, segment)` 三者都已知且相等时并排对照，缺任一项单列）、子账本与 `UNALLOCATED`（柜台物理资产「未接入（M1）」，绝不反推）、预占、互锁、标的冻结、策略分配额（激活代次 `routes[].allocation_e4`）与上限 | 冻结账户/标的；关屏障与解冻生成带参数的 CLI 命令 |
 | `/orders` | 活动单（含完整归属）、P0–P3 队列与令牌桶、最近成交与目标（游标分页） | 无（撤单走停止/撤回/暂停） |
-| `/modules` 内部状态 | qp-exec 事件循环、每账户 Actor、Journal（`synchronous`、WAL 大小、提交分位）、`qpx`/`qpm` 会话、`RefCache`、对账器、告警与机外心跳、`qp-ctl`、`qp-data`（自带 `sampled_us`，TickFlow 与 `qpd` 独立成行，外源故障标注“仅影响信号不冻账户”）及分页订阅者、各策略宿主进程、Gateway 已知事实（未知标 `UNOBSERVED`）、`qp-web` 自身、部署任务；只读“缓存 Bar 查询”子区（§2.1）。子页 `/modules/data`（qp-data 内部：实例与子进程（含 `run_id`、`feed_instance`、`config_sha256` 前 12 位，完整值在悬停提示里）、读锚与序号、行情源与其能力和封窗统计、订阅者（qp-web 检视连接标「Web 检视」）、读穿查询、缓存总览、定时任务（§2.3）；维护记录（全部 `data_maint` 长动作与逐日明细，§2.2））与 `/modules/data/sources/:sourceId`（单个行情源健康、源能力与封窗统计及「手动维护」页签，`sourceId` 须匹配 `^[a-z0-9_]{1,32}$`，否则 404；未上报的合法源显示“未报告”提示；「历史缓存」「当日实时」「暂存与前缀」页签为缓存直读清单与缓存行（§2.4），选择保存在 URL 中可直接链接）；从 `qp-data` 卡片与行情源表的 `source_id` 下钻 | 重启 `qp-data`（子页同）；仅在当前绑定 SIGNAL 源的详情页对整日历史块「校验重拉 / 预热」（`data_maint`，Tier B，§2.2） |
+| `/modules` 内部状态 | qp-exec 事件循环、每账户 Actor、Journal（`synchronous`、WAL 大小、提交分位）、`qpx`/`qpm` 会话、`RefCache`、对账器、告警与机外心跳、`qp-ctl`、`qp-data`（自带 `sampled_us`，TickFlow 与 `qpd` 独立成行，外源故障标注“仅影响信号不冻账户”）及分页订阅者、各策略宿主进程、Gateway 已知事实（未知标 `UNOBSERVED`）、`qp-web` 自身、部署任务；「缓存 Bar 查询与缓存检视」入口卡片（查询本身在 `/modules/data`，§2.1）。子页 `/modules/data`（qp-data 内部：实例与子进程（含 `run_id`、`feed_instance`、`config_sha256` 前 12 位，完整值在悬停提示里）、读锚与序号、行情源与其能力和封窗统计、订阅者（qp-web 检视连接标「Web 检视」）、读穿查询、缓存总览、定时任务（§2.3）；维护记录（全部 `data_maint` 长动作与逐日明细，§2.2））与 `/modules/data/sources/:sourceId`（单个行情源健康、源能力与封窗统计及「手动维护」页签，`sourceId` 须匹配 `^[a-z0-9_]{1,32}$`，否则 404；未上报的合法源显示“未报告”提示；「历史缓存」「当日实时」「暂存与前缀」页签为缓存直读清单与缓存行（§2.4），选择保存在 URL 中可直接链接）；从 `qp-data` 卡片与行情源表的 `source_id` 下钻 | 重启 `qp-data`（子页同；确认框预览将断开的订阅者）；仅在当前绑定 SIGNAL 源的详情页对整日历史块「校验重拉 / 预热」（`data_maint`，Tier B，§2.2） |
 | `/control` 运维 | 四级暂停、停机轮次与剩余挂单、长动作、审计尾部、wheelhouse/环境引用（`env_refs`）与构建日志 | 暂停、解除 `MANUAL` 暂停、停机、中止停机（仅 `DRAINING`）；`SHUTDOWN`/`EMERGENCY` 解除生成 CLI 命令 |
 | `/settings` 平台配置 | ① qp-web 自有设置（Tier 1，§4.2）；② Tier 2-D 数据配置（`qp.managed.toml`）：暂存 → 应用 → 单独一步「重启 qp-data 使其生效」，恢复基线、丢弃、回滚与覆盖文件错误修复，qp-data `BOOT_REFUSED` 标红并一键回滚；③ `qp.toml` 全部分节与键的总览：基线值、覆盖值、生效值、运行值、Tier 徽标、作用域、未生效标注；Tier 3 键带锁标与“在哪里改”CLI 命令卡；`exec.max_strategies` 与 `exec.accounts.*.enabled_biz` 标注「qp-exec 未强制」；秘钥只显示引用名 | 保存 qp-web 设置（CAS）；`qp config stage/apply/discard/revert/rollback`；重启 qp-data（`data_restart`，独立确认与回执）；其余配置项只读，复制修改命令 |
 
-### 2.1 `/modules` 缓存 Bar 只读查询（`GET /api/data/bars`）
+### 2.1 `/modules/data` 缓存 Bar 只读查询（`GET /api/data/bars`）
 
-`/modules` 的 `qp-data` 行情源表下方有只读子区「qp-data 缓存 Bar 查询」，按单个标的查看 `qp-data` 已封窗或已定稿的 Bar。它**只在操作员点击「查询」时**发一次请求，不随 `runtime_info` 轮询，也不进 SSE 订阅。
+`/modules/data` 的「读穿查询（K 线探查）」分区里是只读子区「qp-data 缓存 Bar 查询」（`/modules` 只保留一张跳转到这里的入口卡片；行情源详情页不挂，只放跳转链接），按单个标的查看 `qp-data` 已封窗或已定稿的 Bar。它**只在操作员点击「查询」时**发一次请求，不随 `runtime_info` 轮询，也不进 SSE 订阅。
 
 - **数据通道（短连接，绕开 qp-exec）**：`qp_web/datafeed.py` 用纯 stdlib + `qp_contracts`（不导入 `qp_data`，也不导入 `qp_contracts.rules`）直连 `runtime_info.data.feed_addr`（必须是 `127.0.0.1:<port>`，且 `data.proc_state = LIVE`）。每次查询恰好一条连接，整体限时 2 s：`hello{client_id="qp-web-inspector", expected_instance=null}` → 首帧必须是 `welcome`（`reject` 记为不可达）并取其 `feed_instance` → 发**一个** `bars_req`/`history_req`（`req_id=1`、`visible_seq=null`，从不发 `sub_windows_req`）→ 跳过 `heartbeat` 直到收到 `req_id=1` 的 `*_resp` → **客户端立即关闭连接**（qp-data 答完后只等对端 EOF，从不主动断开）。超时或异常时同样关闭（`wait_closed` 至多等 0.2 s）。没有连接池或常驻连接，`Semaphore(1)` 保证同一时刻至多一条 inspector 连接，它会短暂出现在订阅者表中（如实可见，不隐藏）。帧格式由契约测试锁定为与 `qp_data.client.protocol` 逐字节一致。
 - **请求防护**：仅 `GET`/`HEAD`，`cache-control: no-store`；除 Host/Origin 守卫外**必须带 `X-QP-Web: 1`**（缺失 `403 E_MISSING_HEADER`），跨站页面无法在不触发 CORS 预检的情况下带上它。查询参数白名单：`symbol`（`SYMBOL_PATTERN`）、`period`（七周期，不含 `tick`）、`adjust_mode`（`NONE`/`FRONT_RATIO`，默认 `NONE`；`FRONT`/`BACK`/`BACK_RATIO` 在 web 侧即回 `422 E_ADJUST_UNSUPPORTED`，不发往 qp-data）、`mode=bars`（`count` 1–500，默认 100）或 `mode=history`（`start_us < end_us`，跨度 ≤ 31 天）；其它参数、重复参数或格式错误回 `400 E_INVALID_PARAMS{field}`。
@@ -110,13 +110,14 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
 
 ### 2.3 `/modules/data` 检视摘要（`GET /api/data/inspect/summary`）
 
-`/modules/data` 与 `/modules/data/sources/:sourceId` 各在页面级读一份 qp-data 检视摘要（`DataInspectSummary`，§2.2 同一 inspector 通道、同一防护与 `data_inspect` 令牌桶），标注「时点快照 · as_of」：**页面可见时每 10 s 自动刷新一次**、重新可见时立即刷新一次，另有页头「刷新检视摘要」按钮；不进 SSE 订阅。自动刷新遇 `503 E_VIEW_PENDING` 静默跳过（保留上次快照，不提示错误）；其它失败时各面板保留上次快照并整体标 `STALE · <码>`，从未读到时给出原因（`E_DATA_UNAVAILABLE` qp-data 未运行或不可达、`E_DATA_INSPECT_UNSUPPORTED` 旧版 qp-data 等）与「重试」；读取中显示骨架。页内同一时刻至多一个检视请求（单飞队列，已取消的排队请求不发送）。
+`/modules/data` 与 `/modules/data/sources/:sourceId` 各在页面级读一份 qp-data 检视摘要（`DataInspectSummary`，§2.2 同一 inspector 通道、同一防护与 `data_inspect` 令牌桶），标注「时点快照 · as_of」：**页面可见时每 10 s 自动刷新一次**、重新可见时立即刷新一次，另有页头「刷新检视摘要」按钮；不进 SSE 订阅。自动刷新遇 `503 E_VIEW_PENDING` 静默跳过（保留上次快照，不提示错误）；其它失败时各面板保留上次快照并整体标 `STALE · <码>`，从未读到时给出原因（`E_DATA_UNAVAILABLE` qp-data 未运行或不可达、`E_DATA_INSPECT_UNSUPPORTED` 旧版 qp-data 等）与「重试」；读取中显示骨架。页内同一时刻至多一个 inspector 请求：检视读取与 §2.1 的缓存 Bar 查询共用一个单飞队列（qp-web 只有一条 inspector 连接，并发的第二个请求会得到 `503 E_VIEW_PENDING`），已取消的排队请求不发送。
 
 - **读锚与序号**：读锚日 `D`（日历未覆盖今日时注明无读锚）、换日次数、`epoch_seq`、`current_seq`、`T(s)`、允许迟到、`as_of_us`、订阅/观测标的数、跨日丢弃与隔离连接数、可用维护操作与进行中维护（与 qp-exec 上报的实例行、子进程行并列）。
 - **行情源能力与封窗统计**（`/modules/data` 表格；源详情页「概览」下半部逐项）：绑定 SIGNAL / 兜底 / 未绑定、外部（仅作信号）/ 可信、`heavy_gate`（注明“交易日 09:15–15:30 禁止离线重拉与手动维护”）、原生周期、上卷对、复权模式、水位能力、原生序号 / tick 历史 / 下载、单次标的上限、按水位 / 按截止封窗数与迟到数。摘要至多 16 个源，满 16 个时标「部分（已截断）」；摘要未包含某源时如实说明。
 - **缓存总览**：HistoryStore 行与上限、淘汰摘要与上限、序列（其中仅剩摘要者）、日块、单读上限；`Live(D)` 序列 / 行 / 缺口 / 每序列上限；暂存块、当日前缀序列、锚日守卫 `VERIFIED` / `PROVISIONAL` 与失败次数、转正 / 拒转；历史加载器并发 / 在途 / 上游调用。
 - **定时任务**：盘后暂存与盘前预热完成日（本实例尚未执行时注明）、`history_warm_days`、`post_close_delay`、`pre_open_ready_hms`、`front_warm_series` 条数。
 - **订阅者表**：qp-web 自己的检视短连接（`client_id` 以 `qp-web-` 开头）如实列出并打「Web 检视」标签，不隐藏。
+- **重启影响预览**：所有「重启 qp-data」确认框（`/modules`、`/modules/data`、`/control`、维护冲突处与 `/settings` 的配置生效步骤）都按实时 `data_subscribers` 列出订阅者数（视图仅首页时标 `+`、过期时注明最近已知）、将断开的策略（至多列 8 个）与不受影响的 Web 检视连接数，以及清空内存缓存、断开连接并下发 GAP、中断进行中查询的冲击。
 
 ### 2.4 行情源缓存清单与缓存行（`GET /api/data/inspect/{series,blocks,rows}`）
 
@@ -207,7 +208,7 @@ sequenceDiagram
 
 - **Tier 1 qp-web 设置**（只被 qp-web 自己消费，即时生效）：存于 `<qp_home>/web/settings.json`，每次保存追加一行 `<qp_home>/web/settings_audit.jsonl`（`WEB_SETTINGS_SET`，含前后 etag 与逐键变化）；进程内锁串行化，`write_json_atomic` 原子替换，只用标准库 `json`。键与校验：
   - `gateway_url`：`null` 或 `http`/`https` 链接（`urlsplit` 校验：主机非空、不得内嵌用户名/口令、无空白与控制字符、≤ 512 字符）；非 `null` 时覆盖 `--gateway-url` 启动参数（`/api/meta` 的 `web.gateway_url` 即生效值），页面只以 `<a target="_blank" rel="noopener noreferrer">` 纯文本链接渲染；
-  - `bars_default_count`（十进制串 `1..500` 或 `null`）、`bars_default_period`（7 周期之一或 `null`）、`bars_default_adjust`（`M1_ADJUST_MODES` 之一或 `null`）、`explorer_symbols[]`（`SYMBOL_PATTERN`，去重后 ≤ 50 个）：`/modules` 缓存 Bar 查询（§2.1）的初始周期、复权、条数与标的候选。
+  - `bars_default_count`（十进制串 `1..500` 或 `null`）、`bars_default_period`（7 周期之一或 `null`）、`bars_default_adjust`（`M1_ADJUST_MODES` 之一或 `null`）、`explorer_symbols[]`（`SYMBOL_PATTERN`，去重后 ≤ 50 个）：`/modules/data` 缓存 Bar 查询（§2.1）的初始周期、复权、条数与标的候选。
 
   主题、密度与列偏好仍只存浏览器 `localStorage`（§6.2）。`GET /api/web/settings` 返回 `{etag, settings, updated_us, load_error, fallback.gateway_url}`；`POST /api/web/settings` 请求体键集合恰为 `{expected_etag, settings}`（`settings` 须恰含上述 5 键，否则 `400`），受 §4 全部浏览器防护（`PUT` 等方法 `405`），`expected_etag` 与当前不符 → `409 E_CONFLICT`（回带当前 `etag`），字段不合规 → `400 E_INVALID_PARAMS{field}`；qp-web 未指定 `--qp-home` 时两者均 `501 E_SETTINGS_UNCONFIGURED`。
 - **配置总览**（`[web].config_management = "off" | "terminal_accept" | "web_accept"`，默认 `off`，只能在终端修改 `qp.toml`）：不为 `off` 时 `qp up` 给 `qp-web` 追加 `--config-command '["<python>","-I","-m","qp_cli","config","--config","<qp.toml>"]'`。qp-web 不导入 `qp_cli` / `tomllib`，一切经该子进程 JSON 往返：

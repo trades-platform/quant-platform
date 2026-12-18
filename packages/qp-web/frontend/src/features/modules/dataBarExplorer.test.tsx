@@ -89,6 +89,8 @@ describe('DataBarExplorer', () => {
     query('600519.sh');
     expect(result().dataset['phase']).toBe('loading');
     expect((screen.getByTestId('data-bars-submit') as HTMLButtonElement).disabled).toBe(true);
+    // Sent through the tab's inspector queue (one inspector request at a time), so on the next microtask.
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
     const [url, init] = fetchImpl.mock.calls[0] ?? [];
     expect(url).toBe('/api/data/bars?mode=bars&symbol=600519.SH&period=5m&adjust_mode=FRONT_RATIO&count=100');
     expect((init?.headers as Record<string, string>)['X-QP-Web']).toBe('1');

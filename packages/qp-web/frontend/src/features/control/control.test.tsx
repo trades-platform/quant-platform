@@ -134,6 +134,23 @@ describe('/control writes · RUNNING', () => {
     expect(sent[0]?.body['params']).toEqual({ run_id: '7:3', reason: 'data-stall' });
   });
 
+  it('data-restart previews the subscribers it will disconnect', async () => {
+    const subscribers = {
+      items: ['alpha_1', 'beta_2', 'qp-web-inspector'].map((id) => ({ strategy_id: id, queue_depth: '0', dropped_cnt: '0', last_delivered_us: '1' })),
+      next_cursor: 'c2',
+    };
+    const h = createHarness({ views: { ...views('RUNNING'), data_subscribers: subscribers } });
+    await renderControl(h);
+    await waitFor(() => expect(entry('write-data-restart').enabled).toBe(true));
+    click('write-data-restart');
+    const dlg = await screen.findByTestId('confirm-data-restart');
+    const impact = within(dlg).getByTestId('data-restart-impact');
+    await waitFor(() => expect(within(impact).getByTestId('data-subscribers-count').textContent).toBe('3+'));
+    expect(within(impact).getByTestId('data-subscribers-list').textContent).toBe('将断开：alpha_1、beta_2（仅首页，另有未展开的订阅者）');
+    expect(impact.textContent).toContain('其中 1 个是 qp-web 的检视短连接');
+    expect(impact.textContent).toContain('断开全部策略数据连接并下发 GAP');
+  });
+
   it('MANUAL resume opens the Tier A double-lock dialog (开门, focus on 取消, risk acknowledgement)', async () => {
     const key = resumePreviewKey({ pause_id: 'p-m1', pause_ver: '2' as VerStr });
     const h = createHarness({

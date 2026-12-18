@@ -1,10 +1,12 @@
-// GET /api/data/inspect/{summary, maint/<op_id>}: read-only qp-data inspection (cache direct, never a read-through).
-// Requests from this tab are single-flight (one at a time, in order): qp-web keeps at most one inspector connection
-// and answers 503 E_VIEW_PENDING to a second one. Never polled on a timer, never retried. Integers arrive as decimal
-// strings. Always sends X-QP-Web: 1 and cache: 'no-store'.
+// GET /api/data/inspect/{summary, maint/<op_id>, series, blocks, rows}: read-only qp-data inspection (cache direct,
+// never a read-through).
+// Requests from this tab are single-flight together with the cached-bar view (one at a time, in order): qp-web keeps
+// at most one inspector connection and answers 503 E_VIEW_PENDING to a second one. Never retried here. Integers
+// arrive as decimal strings. Always sends X-QP-Web: 1 and cache: 'no-store'.
 
 import type { DataBarsBody } from './dataBars';
 import type { FetchLike } from './http';
+import { inspectorSerial } from './inspectorQueue';
 
 export const DATA_MAINT_OP_ID_RE = /^dm-[0-9a-f]{24}$/;
 export const DATA_MAINT_OPS = ['VERIFY', 'PREFETCH'] as const;
@@ -173,14 +175,7 @@ export function dataMaintResultPath(opId: string): string {
   return `/api/data/inspect/maint/${opId}`;
 }
 
-let tail: Promise<unknown> = Promise.resolve();
-
-/** Run inspection requests of this tab strictly one after another. */
-function serial<T>(task: () => Promise<T>): Promise<T> {
-  const run = tail.then(task, task);
-  tail = run.catch(() => undefined);
-  return run;
-}
+const serial = inspectorSerial;
 
 function str(obj: Record<string, unknown>, key: string): string | null {
   const v = obj[key];

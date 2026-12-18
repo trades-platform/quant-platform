@@ -1,4 +1,5 @@
-"""E2E: /modules read-only cached-bar view against a real qp-data DataFeed server, in both themes."""
+"""E2E: the read-only cached-bar view on /modules/data (its home; /modules only links to it) against a real qp-data
+DataFeed server, in both themes."""
 
 from __future__ import annotations
 
@@ -166,6 +167,10 @@ def test_modules_cached_bar_view_dual_theme(
         )
         page.goto(f"{srv.base_url}/modules", wait_until="domcontentloaded")
         wait_qp_ready(page, expected_transport="stream")
+        assert page.get_by_test_id("data-bar-explorer").count() == 0
+        page.get_by_test_id("link-data-explorer").click()
+        page.wait_for_url(f"{srv.base_url}/modules/data")
+        wait_qp_ready(page, expected_transport="stream", settled=False)
         assert page.locator("html").get_attribute("data-theme") == theme
         result = page.get_by_test_id("data-bars-result")
         assert result.get_attribute("data-phase") == "idle"

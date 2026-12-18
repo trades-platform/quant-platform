@@ -329,6 +329,14 @@ describe('/modules', () => {
     await waitFor(() => expect(writeEntry('write-data-restart-modules').why).toBe(DRAINING_ONLY));
   });
 
+  it('links to the qp-data page for the bar explorer instead of embedding it', async () => {
+    await renderAt('/modules');
+    await waitReady('modules-core');
+    const entry = screen.getByTestId('data-explorer-entry');
+    expect(within(entry).getByTestId('link-data-explorer').getAttribute('href')).toBe('/modules/data');
+    expect(screen.queryByTestId('data-bar-explorer')).toBeNull();
+  });
+
   it('drills down into qp-data from the module card and from valid source ids', async () => {
     await renderAt('/modules');
     await waitReady('modules-core');

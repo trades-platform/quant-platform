@@ -71,11 +71,19 @@ function LocationProbe() {
 type Reply = () => Response;
 const jsonReply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
-async function renderAt(path: string, views: Record<string, unknown> = VIEWS, summary: Reply = () => jsonReply(summaryEnvelope())) {
+async function renderAt(
+  path: string,
+  views: Record<string, unknown> = VIEWS,
+  summary: Reply = () => jsonReply(summaryEnvelope()),
+  settings: () => Promise<Response> = async () => jsonReply({ origin: 'web', code: 'E_NOT_FOUND' }, 404),
+) {
   const other: string[] = [];
-  const globalFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) =>
-    String(input) === '/api/data/inspect/summary' ? summary() : jsonReply({ origin: 'web', code: 'E_NOT_FOUND' }, 404),
-  );
+  const globalFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input);
+    if (url === '/api/data/inspect/summary') return summary();
+    if (url === '/api/web/settings') return settings();
+    return jsonReply({ origin: 'web', code: 'E_NOT_FOUND' }, 404);
+  });
   onTestFinished(() => globalFetch.mockRestore());
   const fx = fixtureEngine(views, {
     other: (url) => {
@@ -129,7 +137,7 @@ describe('/modules/data', () => {
     expect(within(sources).queryByRole('link', { name: 'Bad-ID' })).toBeNull();
 
     await waitReady('subscribers');
-    expect(screen.getByTestId('data-read-through').querySelector('[data-testid="data-bar-explorer"]')).not.toBeNull();
+    await waitFor(() => expect(screen.getByTestId('data-read-through').querySelector('[data-testid="data-bar-explorer"]')).not.toBeNull());
     expect(screen.getByTestId('write-data-restart-data-page')).toBeTruthy();
     for (const id of ['cache-overview', 'schedule', 'maint-log']) expect(screen.queryByTestId(`planned-${id}`)).toBeNull();
     await waitFor(() => expect(screen.getByTestId('maint-log').getAttribute('data-state')).toBe('empty'));
@@ -139,6 +147,16 @@ describe('/modules/data', () => {
     expect(new Set(globalFetch.mock.calls.map(([url]) => String(url)))).toEqual(
       new Set(['/api/web/settings', '/api/data/inspect/summary']),
     );
+  });
+
+  it('mounts the bar explorer once its defaults are known, so a late settings answer cannot reset a started query', async () => {
+    let release: (r: Response) => void = () => undefined;
+    await renderAt('/modules/data', VIEWS, undefined, () => new Promise<Response>((r) => (release = r)));
+    await waitReady('data-instance');
+    const section = screen.getByTestId('data-read-through');
+    expect(section.querySelector('[data-testid="data-bar-explorer"]')).toBeNull();
+    release(jsonReply({ origin: 'web', code: 'E_NOT_FOUND' }, 404));
+    await waitFor(() => expect(section.querySelector('[data-testid="data-bar-explorer"]')).not.toBeNull());
   });
 
   it('keeps the quiet module state and the restart action when qp-data is DISABLED', async () => {

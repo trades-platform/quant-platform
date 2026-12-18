@@ -5,6 +5,7 @@ import { RadioTower } from 'lucide-react';
 import { Link } from 'react-router';
 
 import { DataTable } from '@/components/domain/DataTable';
+import { WEB_INSPECTOR_PREFIX } from '@/components/domain/DataRestartImpact';
 import { Num } from '@/components/domain/Num';
 import { StatusDot, StatusPill } from '@/components/domain/StatusPill';
 import { frameIsStale, useViewFrame, ViewFrame } from '@/components/domain/ViewFrame';
@@ -66,8 +67,6 @@ export const SOURCE_COLUMNS: ColumnDef<DataSource, unknown>[] = [
 ];
 
 /** qp-web's own read-only inspector connections (`qp-web-…`) are shown as they are, tagged, never hidden. */
-export const WEB_INSPECTOR_PREFIX = 'qp-web-';
-
 function SubscriberId({ id }: { id: string }) {
   return (
     <span className="inline-flex items-center gap-2">
