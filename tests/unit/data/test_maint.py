@@ -534,3 +534,75 @@ def test_stdin_reader_hands_lines_to_the_loop_and_stops_at_eof() -> None:
         return got
 
     assert asyncio.run(scenario()) == [b"one", b"two"]
+
+
+def test_a_command_for_another_instance_is_refused_before_touching_the_cache() -> None:
+    clock = FakeClock(t("09:00:00"))
+
+    async def scenario() -> None:
+        source = Gated()
+        router = SourceRouter(calendar=CAL, clock=clock)
+        router.register_source(source, make_active=True)  # type: ignore[arg-type]
+        frames = Frames()
+        svc = service(router, frames, clock)
+        for n, op in ((1, "PREFETCH"), (2, "VERIFY")):
+            res = await run_one(svc, command(n, op=op, feed_instance="inst-before-restart"))
+            assert res is not None and (res.state, res.code, res.days) == ("FAILED", "E_INSTANCE_MISMATCH", ())
+        assert source.requests == [] and router.history_service.store.block_count == 0
+        assert [r.code for r in frames.results()] == ["E_INSTANCE_MISMATCH"] * 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("op", ["VERIFY", "PREFETCH"])
+def test_a_day_barrier_during_a_failing_upstream_call_fails_the_operation(op: str) -> None:
+    clock = FakeClock(t("15:40:00", P))
+
+    async def scenario() -> DataMaintResultView | None:
+        source = Gated()
+        source.fail.add(SYM)
+        router = SourceRouter(calendar=CAL, clock=clock)
+        router.register_source(source, make_active=True)  # type: ignore[arg-type]
+        svc = service(router, Frames(), clock)
+        source.gate = asyncio.Event()
+        cmd = parse_command(line(command(1, op=op, start_day=D2, end_day=D1)))
+        assert isinstance(cmd, MaintCommand)
+        task = asyncio.ensure_future(svc.execute(cmd))
+        await source.entered.wait()
+        clock.t = t("00:00:05", D)  # the call fails only after midnight
+        source.gate.set()
+        return await asyncio.wait_for(task, 2)
+
+    res = asyncio.run(scenario())
+    assert res is not None and (res.state, res.code) == ("FAILED", "E_SNAPSHOT_EXPIRED")
+    assert all(d.outcome != "UNAVAILABLE" for d in res.days)
+
+
+def test_a_repeated_op_id_while_starting_is_acknowledged_not_queued() -> None:
+    clock = FakeClock(t("09:00:00"))
+
+    async def scenario() -> None:
+        router = await populated(clock, Gated())
+        frames = Frames()
+        release = asyncio.Event()
+
+        async def slow_write(data: bytes) -> None:
+            await release.wait()
+            await frames.write(data)
+
+        svc = MaintService(router, feed_instance=INSTANCE, clock=clock, write=slow_write)
+        cmd = parse_command(line(command(1)))
+        assert isinstance(cmd, MaintCommand)
+        task = asyncio.ensure_future(svc.execute(cmd))
+        await asyncio.sleep(0)
+        assert svc.active_op_id == op_id(1) and svc.result(op_id(1)) is None  # still sending its ack
+        svc.submit_line(line(command(1)))
+        assert svc._queue.empty()
+        release.set()
+        res = await asyncio.wait_for(task, 2)
+        await asyncio.sleep(0.01)
+        assert res is not None and res.state == "SUCCEEDED"
+        kinds = [type(f).__name__ for f in frames.decoded()]
+        assert kinds.count("MaintAckFrame") == 2 and kinds.count("MaintResultFrame") == 1
+
+    asyncio.run(scenario())
