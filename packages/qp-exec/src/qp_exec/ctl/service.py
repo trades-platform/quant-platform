@@ -33,6 +33,7 @@ from qp_contracts.ctl.actions import (
     BarrierCloseParams,
     ConfigBlobParams,
     CtlTopic,
+    DataMaintParams,
     DataRestartParams,
     DataSubscribersParams,
     EnvRefsParams,
@@ -124,6 +125,7 @@ _WRITE_TOPICS: Mapping[str, tuple[CtlTopic, ...]] = {
     "strat_switch": ("strategy_changed", "operation_changed"),
     "withdraw": ("strategy_changed",),
     "data_restart": ("module_changed",),
+    "data_maint": ("module_changed", "operation_changed"),
 }
 
 
@@ -165,6 +167,14 @@ class RuntimeHooks(Protocol):
     def strategy_run_id(self, strategy_id: str) -> str | None: ...
 
     def data_run_id(self) -> str | None: ...
+
+    def data_feed_instance(self) -> str | None:
+        """The DataFeed instance of the supervised qp-data while it is LIVE (None otherwise)."""
+        ...
+
+    def data_maint_ops(self) -> tuple[str, ...]:
+        """Maintenance ops the live qp-data instance declared on its latest health frame."""
+        ...
 
     def after_write(self, committed: CommittedWrite) -> None: ...
 
@@ -472,6 +482,7 @@ class CtlService:
             "strat_deploy": self._w_deploy,
             "withdraw": self._w_withdraw,
             "data_restart": self._w_data_restart,
+            "data_maint": self._w_data_maint,
         }
         for action in STRATEGY_LONG_ACTIONS:
             table[action] = self._w_long_op
@@ -568,6 +579,38 @@ class CtlService:
             return WriteBody(AuditOutcome("OK", {"run_id": p.run_id}))
 
         wr = self._write_request(req, client, target_ref=p.run_id)
+        return self._journal.execute(wr, body)
+
+    def _w_data_maint(self, req: ValidatedCtlRequest, client: str) -> WriteResult:
+        """Accept one qp-data maintenance long operation (relayed to qp-data after commit, single active slot).
+
+        The day range was validated when the params were decoded; the instance binding (CAS) runs after the
+        journal's lifecycle gate and request_key replay, inside the write transaction.
+        """
+        p = _as(req.params, DataMaintParams)
+        wr = self._write_request(req, client, target_ref=f"{p.source_id}/{p.symbol}/{p.period}/{p.adjust_mode}")
+        operation_id = derived_id("dm", wr.request_key)
+        spec = long_ops.LongOpSpec(operation_id, wr.request_key, long_ops.DATA_MAINT_ACTION, wr.scope_key, "QUEUED")
+
+        def body(uow: UnitOfWork) -> WriteBody:
+            instance = self._hooks.data_feed_instance()
+            if instance is None:
+                raise CtlError(CtlCode.E_CONFLICT, "run_id", "qp-data is not live", reason="DATA_NOT_LIVE")
+            if self._hooks.data_run_id() != p.run_id:
+                raise CtlError(CtlCode.E_CONFLICT, "run_id", "qp-data run_id mismatch", reason="RUN_ID_MISMATCH")
+            if instance != p.feed_instance:
+                raise CtlError(
+                    CtlCode.E_CONFLICT, "feed_instance", "qp-data feed_instance mismatch", reason="INSTANCE_MISMATCH"
+                )
+            if p.op not in self._hooks.data_maint_ops():
+                raise CtlError(CtlCode.E_UNSUPPORTED, "op", f"qp-data does not serve {p.op}")
+            long_ops.ensure_not_busy(uow.conn, spec)
+
+            def finalize(u: UnitOfWork, audit_id: int) -> None:
+                long_ops.accept(u, spec, audit_id)
+
+            return WriteBody(AuditOutcome("ACCEPTED", {"operation_id": operation_id}, operation_id), finalize)
+
         return self._journal.execute(wr, body)
 
     def _cancel_accepted_this_boot(self, conn: sqlite3.Connection, pause: pauses.Pause) -> bool:

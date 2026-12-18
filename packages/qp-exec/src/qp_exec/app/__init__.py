@@ -8,8 +8,10 @@ from qp_exec.app.job import JobGuard, OuterJobError
 from qp_exec.app.runtime import ExecRuntime, FactRouter, RuntimePorts
 from qp_exec.app.seams import (
     DataHealthSource,
+    DataMaintPort,
     ExecControlAdapter,
     LedgerReadAdapter,
+    MaintOutcome,
     MonitorFactory,
     ReconMonitor,
 )
@@ -20,6 +22,7 @@ __all__ = [
     "AlertConfig",
     "AlertDispatcher",
     "DataHealthSource",
+    "DataMaintPort",
     "ExecControlAdapter",
     "FactRouter",
     "Health",
@@ -31,6 +34,7 @@ __all__ = [
     "ExecStatus",
     "LaunchSpec",
     "LedgerReadAdapter",
+    "MaintOutcome",
     "MonitorFactory",
     "OuterJobError",
     "ReconMonitor",
