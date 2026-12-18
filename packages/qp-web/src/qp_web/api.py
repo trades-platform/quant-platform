@@ -6,7 +6,8 @@ import json
 import re
 import secrets
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, get_args
+from urllib.parse import parse_qsl
 
 import msgspec
 from starlette.requests import Request
@@ -28,10 +29,11 @@ from qp_contracts.ctl.actions import (
 from qp_contracts.ctl.canonical import ctl_params_digest, resume_preview_digest
 from qp_contracts.ctl.client import CtlRequestMeta
 from qp_contracts.ctl.scope import parse_scope_key
-from qp_contracts.enums import FreezeReason, PauseKind
-from qp_contracts.ids import REQUEST_KEY_PATTERN
+from qp_contracts.enums import M1_ADJUST_MODES, AdjustMode, BarPeriod, FreezeReason, PauseKind
+from qp_contracts.ids import REQUEST_KEY_PATTERN, SYMBOL_PATTERN
 from qp_contracts.model.ctl_views import ResumePreviewView
 from qp_web.ctlconn import CtlDisconnected
+from qp_web.datafeed import DataFeedBusy, DataFeedError, browser_batch
 from qp_web.intcodec import IntCodecError, from_wire, to_wire
 from qp_web.runtime import (
     DEPLOY_TOOLS,
@@ -167,6 +169,123 @@ def required_caps(pw: ParsedWrite) -> tuple[str, ...]:
     return caps
 
 
+# ---------------------------------------------------------------------------------------------- cached-bar view
+
+_SYMBOL = re.compile(SYMBOL_PATTERN)
+_UINT = re.compile(r"^(0|[1-9][0-9]{0,18})$")
+_COUNT = re.compile(r"^[1-9][0-9]{0,2}$")
+BAR_PERIODS: frozenset[str] = frozenset(get_args(BarPeriod))
+ADJUST_MODES: frozenset[str] = frozenset(get_args(AdjustMode))
+BARS_COUNT_MAX = 500
+BARS_COUNT_DEFAULT = "100"
+HISTORY_SPAN_MAX_US = 31 * 86_400_000_000
+_DATA_KEYS = {
+    "bars": frozenset({"mode", "symbol", "period", "adjust_mode", "count"}),
+    "history": frozenset({"mode", "symbol", "period", "adjust_mode", "start_us", "end_us"}),
+}
+
+# qp-data code -> (HTTP status, Retry-After seconds). Anything else is a protocol error (502 E_DATA_PROTOCOL).
+DATA_ERROR_MAP: dict[str, tuple[int, int | None]] = {
+    "E_ADJUST_UNSUPPORTED": (422, None),
+    "E_HISTORY_UNPROVABLE": (422, None),
+    "E_UNSUPPORTED": (422, None),
+    "E_ADJUST_RANGE": (422, None),
+    "E_BAD_REQUEST": (400, None),
+    "E_HISTORY_CONFLICT": (409, None),
+    "E_CALENDAR": (503, None),
+    **dict.fromkeys(
+        ("E_HISTORY_UNAVAILABLE", "E_CAPACITY", "E_HEAVY_LIMIT", "E_NO_SOURCE", "E_UPSTREAM_IO", "E_UPSTREAM_HTTP"),
+        (503, 5),
+    ),
+    **dict.fromkeys(("E_INSTANCE_MISMATCH", "E_SNAPSHOT_EXPIRED", "E_SNAPSHOT_AHEAD"), (503, 1)),
+}
+DATA_DETAIL_MAX = 500
+
+
+class DataParamError(Exception):
+    def __init__(self, status: int, code: str, field: str | None = None) -> None:
+        super().__init__(code)
+        self.status, self.code, self.field = status, code, field
+
+
+@dataclass(frozen=True, slots=True)
+class DataQuery:
+    req_type: str
+    payload: dict[str, Any]
+    echo: dict[str, str]
+    symbol: str
+    period: str
+    adjust_mode: str
+
+
+def parse_data_query(raw_q: str) -> DataQuery:
+    """Whitelist the query string of `GET /api/data/bars`; nothing outside it ever reaches qp-data."""
+    try:
+        pairs = parse_qsl(raw_q, keep_blank_values=True, strict_parsing=bool(raw_q), max_num_fields=8)
+    except ValueError as exc:
+        raise DataParamError(400, "E_INVALID_PARAMS", "query") from exc
+    q: dict[str, str] = {}
+    for k, v in pairs:
+        if k in q:
+            raise DataParamError(400, "E_INVALID_PARAMS", k)
+        q[k] = v
+    mode = q.get("mode", "bars")
+    if mode not in _DATA_KEYS:
+        raise DataParamError(400, "E_INVALID_PARAMS", "mode")
+    extra = sorted(set(q) - _DATA_KEYS[mode])
+    if extra:
+        raise DataParamError(400, "E_INVALID_PARAMS", extra[0])
+    symbol = q.get("symbol", "")
+    if not _SYMBOL.fullmatch(symbol):
+        raise DataParamError(400, "E_INVALID_PARAMS", "symbol")
+    period = q.get("period", "")
+    if period not in BAR_PERIODS:
+        raise DataParamError(400, "E_INVALID_PARAMS", "period")
+    adjust = q.get("adjust_mode", "NONE")
+    if adjust not in ADJUST_MODES:
+        raise DataParamError(400, "E_INVALID_PARAMS", "adjust_mode")
+    if adjust not in M1_ADJUST_MODES:
+        raise DataParamError(422, "E_ADJUST_UNSUPPORTED", "adjust_mode")
+    echo = {"mode": mode, "symbol": symbol, "period": period, "adjust_mode": adjust}
+    if mode == "bars":
+        count = q.get("count", BARS_COUNT_DEFAULT)
+        if not _COUNT.fullmatch(count) or int(count) > BARS_COUNT_MAX:
+            raise DataParamError(400, "E_INVALID_PARAMS", "count")
+        payload: dict[str, Any] = {
+            "symbol": symbol,
+            "period": period,
+            "count": int(count),
+            "require_single_source": False,
+            "adjust_mode": adjust,
+        }
+        return DataQuery("bars_req", payload, {**echo, "count": count}, symbol, period, adjust)
+    bounds: list[int] = []
+    for name in ("start_us", "end_us"):
+        val = q.get(name, "")
+        if not _UINT.fullmatch(val) or int(val) >= 2**63:
+            raise DataParamError(400, "E_INVALID_PARAMS", name)
+        bounds.append(int(val))
+    start, end = bounds
+    if start >= end:
+        raise DataParamError(400, "E_INVALID_PARAMS", "end_us")
+    if end - start > HISTORY_SPAN_MAX_US:
+        raise DataParamError(400, "E_INVALID_PARAMS", "end_us")
+    payload = {
+        "request": {"symbols": [symbol], "period": period, "start_us": start, "end_us": end, "adjust_mode": adjust},
+        "require_single_source": False,
+    }
+    return DataQuery(
+        "history_req", payload, {**echo, "start_us": str(start), "end_us": str(end)}, symbol, period, adjust
+    )
+
+
+def data_error(code: str, detail: Any) -> Response:
+    status, retry_after = DATA_ERROR_MAP[code]
+    headers = None if retry_after is None else {"retry-after": str(retry_after)}
+    text = detail[:DATA_DETAIL_MAX] if isinstance(detail, str) else None
+    return jresp({"origin": "data", "code": code, "detail": text}, status, headers)
+
+
 class Api:
     def __init__(self, rt: WebRuntime) -> None:
         self.rt = rt
@@ -208,6 +327,55 @@ class Api:
         assert entry.data is not None  # noqa: S101 - read_through raises when no data exists
         body = b'{"meta":' + json.dumps(meta, separators=(",", ":")).encode() + b',"data":' + entry.data + b"}"
         return Response(body, media_type="application/json", headers=headers)
+
+    # ---------------- cached-bar view (read-only, one short DataFeed connection per query)
+    async def data_bars(self, request: Request) -> Response:
+        if request.headers.getlist("x-qp-web") != ["1"]:
+            return web_error(403, "E_MISSING_HEADER")
+        try:
+            q = parse_data_query(request.scope.get("query_string", b"").decode("latin-1"))
+        except DataParamError as exc:
+            return web_error(exc.status, exc.code, **({} if exc.field is None else {"field": exc.field}))
+        rt = self.rt
+        if rt.inspector.busy or not rt.data_bucket.take():
+            return web_error(503, "E_VIEW_PENDING", retry_after=1)
+        try:
+            target = rt.data_target()
+        except ViewError as exc:
+            return view_error(exc)
+        try:
+            answer = await rt.inspector.query(target.feed_addr, q.req_type, q.payload)
+        except DataFeedBusy:
+            return web_error(503, "E_VIEW_PENDING", retry_after=1)
+        except DataFeedError as exc:
+            return web_error(exc.status, exc.code)
+        p = answer.p
+        if p.get("status") == "ERR":
+            code = p.get("code")
+            if isinstance(code, str) and code in DATA_ERROR_MAP:
+                return data_error(code, p.get("detail"))
+            return web_error(502, "E_DATA_PROTOCOL")
+        if p.get("status") != "OK":
+            return web_error(502, "E_DATA_PROTOCOL")
+        if q.req_type == "bars_req":
+            raw = p.get("batch")
+        elif p.get("tick_batch") is not None:
+            return web_error(502, "E_DATA_PROTOCOL")
+        else:
+            raw = p.get("bar_batch")
+        try:
+            batch = browser_batch(raw, symbol=q.symbol, period=q.period, adjust_mode=q.adjust_mode)
+        except DataFeedError as exc:
+            return web_error(exc.status, exc.code)
+        return jresp(
+            {
+                "origin": "data",
+                "feed_instance": answer.feed_instance,
+                "run_id": target.run_id,
+                "request": q.echo,
+                "batch": batch,
+            }
+        )
 
     # ---------------- subscriptions & events
     async def subscriptions(self, request: Request) -> Response:
@@ -549,6 +717,7 @@ def routes(api: Api) -> list[Route]:
         Route("/api/meta", api.meta, methods=["GET", "HEAD"]),
         Route("/api/views/{name}", api.view, methods=["GET"]),
         Route("/api/events", api.events, methods=["GET"]),
+        Route("/api/data/bars", api.data_bars, methods=["GET", "HEAD"]),
         Route("/api/subscriptions", api.subscriptions, methods=["POST"]),
         Route("/api/receipts/{request_key}", api.receipt, methods=["GET"]),
         Route("/api/actions/audit-receipt", api.audit_receipt, methods=["POST"]),

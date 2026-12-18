@@ -163,6 +163,7 @@ class HarnessState:
     receipt_mode: ReceiptOutcomeMode = "NOT_FOUND"
     validate_mode: ValidateMode = "ok"
     welcome_lifecycle_state: ExecLifecycleState | None = None
+    feed_addr: str | None = None  # a real loopback DataFeed when a test serves one
     upd_seq: int = 0
     last_run_starts: list[str] = field(default_factory=list)
     validate_calls: list[str] = field(default_factory=list)
@@ -246,7 +247,7 @@ def build_fake_exec(state: HarnessState) -> FakeExec:
                 obs=obs_data,
                 proc_state="LIVE",
                 run_id=f"{state.boot_seq}:10",
-                feed_addr="tcp://127.0.0.1:19100",
+                feed_addr=state.feed_addr or "tcp://127.0.0.1:19100",
                 sources=(
                     DataSourceHealthView(
                         source_id="tickflow_cn",
