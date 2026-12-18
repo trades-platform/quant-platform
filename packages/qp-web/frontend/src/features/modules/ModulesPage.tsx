@@ -26,6 +26,7 @@ import { UnknownAge } from '@/components/domain/UnknownAge';
 import { frameIsStale, useViewFrame, ViewFrame } from '@/components/domain/ViewFrame';
 import { DataRestartAction } from '@/components/domain/OpsWrites';
 import { UiIcon } from '@/components/ui/UiIcon';
+import { DataBarExplorer } from './DataBarExplorer';
 import { useLink, useView } from '@/hooks/useRealtime';
 import { cmpDec, decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
@@ -431,6 +432,8 @@ export function ModulesPage() {
         <SubSection testId="sources" icon={RadioTower} title="qp-data 行情源" stale={stale} sampleUs={frame.sampleUs}>
           <DataTable data={d?.data.sources ?? []} columns={SOURCE_COLUMNS} getRowId={(s) => s.source_id} label="行情源" stale={stale} emptyText="qp-data 未报告任何行情源" />
         </SubSection>
+
+        <DataBarExplorer />
 
         <SubSection testId="actors" icon={Cpu} title="账户执行体（actors）" stale={stale} sampleUs={frame.sampleUs}>
           <DataTable data={d?.actors ?? []} columns={ACTOR_COLUMNS} getRowId={(a) => a.account_id} label="账户执行体" stale={stale} emptyText="没有账户执行体" />
