@@ -459,7 +459,6 @@ _ACCOUNT_DB: _ScopeRule = (frozenset({"ACCOUNT"}), "DB")
 _SYMBOL_DB: _ScopeRule = (frozenset({"SYMBOL"}), "DB")
 _LONG_OP: tuple[bool, bool] = (True, True)
 _CLI_ONLY: tuple[bool, bool] = (False, False)
-_LONG_OP_CLI: tuple[bool, bool] = (True, False)
 
 
 def _rd(name: str, params: type[msgspec.Struct], result: type[msgspec.Struct]) -> tuple[str, ActionSpec]:
@@ -519,8 +518,7 @@ ACTIONS: Mapping[str, ActionSpec] = MappingProxyType(
             _wr("strat_restart", StratStopParams, AcceptedOpResult, "cas", scope=_STRATEGY, flags=_LONG_OP),
             _wr("withdraw", WithdrawParams, OkResult, "cas", scope=(frozenset({"BOOK"}), "PARAMS")),
             _wr("data_restart", DataRestartParams, OkResult, "cas", scope=_FIXED_GLOBAL),
-            # Web route lands together with the qp-web write path; CLI-only until then.
-            _wr("data_maint", DataMaintParams, AcceptedOpResult, "cas", scope=_FIXED_GLOBAL, flags=_LONG_OP_CLI),
+            _wr("data_maint", DataMaintParams, AcceptedOpResult, "cas", scope=_FIXED_GLOBAL, flags=_LONG_OP),
             _wr("pause", PauseParams, PauseResult, "state", scope=(_PAUSE_SCOPES, "CHOSEN")),
             _wr("freeze", FreezeParams, FreezeAck, "state", scope=(frozenset({"ACCOUNT", "SYMBOL"}), "PARAMS")),
             _wr("resume", ResumeParams, PauseResult, "cas", scope=_PAUSE_DB),

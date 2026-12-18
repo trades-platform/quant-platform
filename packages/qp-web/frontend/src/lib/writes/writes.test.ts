@@ -17,6 +17,7 @@ import {
   ORPHANED_PENDING_NOTE,
   ReceiptLedger,
   receiptOutcome,
+  requiredCapabilities,
   scheduleReceiptRecovery,
   submitWrite,
   type GatedAction,
@@ -537,6 +538,40 @@ describe('lib/writes gate.ts (§4.6 truth table)', () => {
         views: drainingViews,
       }).enabled,
     ).toBe(true);
+  });
+
+  it('data-maint is Tier B: data_maint capability, RUNNING, accepted subscriptions, live runtime_info + operations, no unresolved receipt', () => {
+    expect(classifyWriteTier('data-maint', 'GLOBAL')).toBe('B');
+    expect(requiredCapabilities('data-maint')).toEqual(['scoped_writes', 'data_maint']);
+    const link = makeLink({ capabilities: new Set(['scoped_writes', 'data_maint']) });
+    const ri = makeRiSlot('RUNNING');
+    const views = { runtime_info: ri, operations: makeSlot('operations', { items: [] }) };
+    const base = { action: 'data-maint' as const, scopeKey: 'GLOBAL', link, runtimeInfo: ri, views, requiredViews: ['runtime_info', 'operations'] };
+    expect(evaluateWriteGate(base)).toMatchObject({ enabled: true, tier: 'B' });
+
+    const noCap = evaluateWriteGate({ ...base, link: makeLink({ capabilities: new Set(['scoped_writes']) }) });
+    expect(noCap).toMatchObject({ enabled: false, missingCapability: 'data_maint' });
+
+    const draining = makeRiSlot('DRAINING');
+    expect(evaluateWriteGate({ ...base, runtimeInfo: draining, views: { ...views, runtime_info: draining } }).reason).toContain('DRAINING');
+    expect(evaluateWriteGate({ ...base, link: makeLink({ capabilities: link.capabilities, subsAccepted: false }) }).reason).toContain('SUBS_PENDING');
+    const staleOps = makeSlot('operations', { items: [] }, { stale: true });
+    expect(evaluateWriteGate({ ...base, views: { ...views, operations: staleOps } }).reason).toContain('已过期');
+    const pendingOps = makeSlot('operations', { items: [] }, { subscription: 'pending' });
+    expect(evaluateWriteGate({ ...base, views: { ...views, operations: pendingOps } }).enabled).toBe(false);
+    const staleRi = makeRiSlot('RUNNING', { stale: true });
+    expect(evaluateWriteGate({ ...base, runtimeInfo: staleRi, views: { ...views, runtime_info: staleRi } }).enabled).toBe(false);
+
+    const unknown = {
+      request_key: 'web.u9',
+      action: 'data-maint',
+      scope_key: 'GLOBAL',
+      state: 'UNKNOWN' as const,
+      web_instance: H32,
+      build_id: H64,
+      boot_seq: '7',
+    };
+    expect(evaluateWriteGate({ ...base, blockingReceipt: unknown }).reason).toContain('UNKNOWN');
   });
 
   it('enforces capability requirements and UNKNOWN receipt blocking', () => {

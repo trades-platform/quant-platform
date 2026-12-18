@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import os
 import re
 import secrets
@@ -140,7 +141,7 @@ class Budget:
 
 
 class TokenBucket:
-    """A single token bucket; the cached-bar view uses its own (2/s, burst 4) outside the P0/P1/P2 read budget."""
+    """A single token bucket outside the P0/P1/P2 read budget (cached-bar view, data inspection, data_maint writes)."""
 
     def __init__(self, rate: float, burst: float) -> None:
         self.rate = rate
@@ -157,9 +158,18 @@ class TokenBucket:
         self.tokens -= 1
         return True
 
+    def retry_after_s(self) -> int:
+        """Whole seconds until the next token (at least 1), for a `Retry-After` header."""
+        return max(1, math.ceil((1 - self.tokens) / self.rate))
+
 
 DATA_QUERY_RATE = 2.0
 DATA_QUERY_BURST = 4.0
+DATA_INSPECT_RATE = 4.0
+DATA_INSPECT_BURST = 8.0
+# `data_maint` writes from this console: 6 per minute, burst 2 (refused locally with 429 E_RATE, never forwarded).
+DATA_MAINT_WRITE_RATE = 6 / 60
+DATA_MAINT_WRITE_BURST = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1168,6 +1178,11 @@ class WebRuntime:
         self._last_fresh_push = 0.0
         self.cache.entry(parse_full_key("runtime_info"))
         self.data_bucket = TokenBucket(DATA_QUERY_RATE, DATA_QUERY_BURST)
+        self.inspect_bucket = TokenBucket(DATA_INSPECT_RATE, DATA_INSPECT_BURST)
+        # Per write route; a route without a bucket is not rate-limited by qp-web.
+        self.write_buckets: dict[str, TokenBucket] = {
+            "data-maint": TokenBucket(DATA_MAINT_WRITE_RATE, DATA_MAINT_WRITE_BURST)
+        }
         self.inspector = InspectorClient()
 
     def gateway_url(self) -> str | None:

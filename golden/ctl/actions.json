@@ -128,7 +128,7 @@
         "GLOBAL"
       ],
       "scope_source": "FIXED_GLOBAL",
-      "web_allowed": false
+      "web_allowed": true
     },
     {
       "idempotency": "cas",

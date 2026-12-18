@@ -41,6 +41,23 @@ export {
   type DataBarsReply,
 } from './dataBars';
 export {
+  DATA_INSPECT_SUMMARY_PATH,
+  DATA_MAINT_OP_ID_RE,
+  DATA_MAINT_OPS,
+  dataMaintResultPath,
+  getDataInspectSummary,
+  getDataMaintResult,
+  type DataInspectEnvelope,
+  type DataInspectReply,
+  type DataInspectSourceDetail,
+  type DataInspectSummaryBody,
+  type DataMaintBrief,
+  type DataMaintDay,
+  type DataMaintOp,
+  type DataMaintOutcome,
+  type DataMaintResult,
+} from './dataInspect';
+export {
   fetchWebSettings,
   saveWebSettings,
   settingsFailure,

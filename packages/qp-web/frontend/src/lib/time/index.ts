@@ -1,4 +1,5 @@
 export { MonotonicClock, type MonoNow } from './clock';
+export { calendarSpanDays, dateInputToDay, isCalendarDay } from './days';
 export {
   AGE_SLOT_CH,
   ageMsBetween,

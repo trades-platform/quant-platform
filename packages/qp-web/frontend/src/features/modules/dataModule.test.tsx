@@ -100,7 +100,7 @@ const h1 = () => screen.getByRole('heading', { level: 1 });
 const PLANNED = '未接入（M1）· 规划中';
 
 describe('/modules/data', () => {
-  it('shows instance, child process, sources, subscribers, explorer, restart and the planned slots', async () => {
+  it('shows instance, child process, sources, subscribers, explorer, restart, the maintenance log and the planned slots', async () => {
     const { other, globalFetch } = await renderAt('/modules/data');
     await waitReady('data-instance');
     expect(h1().textContent).toBe('qp-data 内部');
@@ -126,12 +126,15 @@ describe('/modules/data', () => {
     await waitReady('subscribers');
     expect(screen.getByTestId('data-read-through').querySelector('[data-testid="data-bar-explorer"]')).not.toBeNull();
     expect(screen.getByTestId('write-data-restart-data-page')).toBeTruthy();
-    for (const id of ['cache-overview', 'schedule', 'maint-log']) {
+    for (const id of ['cache-overview', 'schedule']) {
       expect(screen.getByTestId(`planned-${id}`).textContent).toContain(PLANNED);
       expect(within(screen.getByTestId(`planned-${id}`)).queryByRole('button')).toBeNull();
     }
+    expect(screen.queryByTestId('planned-maint-log')).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('maint-log').getAttribute('data-state')).toBe('empty'));
+    expect(screen.getByTestId('maint-log').textContent).toContain('尚无维护操作');
     expect(other).toEqual([]);
-    // Only the explorer's existing defaults load (same as /modules); nothing reaches /api/data.
+    // Only the explorer's defaults: without any data_maint operation nothing is read from qp-data.
     expect(new Set(globalFetch.mock.calls.map(([url]) => String(url)))).toEqual(new Set(['/api/web/settings']));
   });
 
@@ -174,7 +177,6 @@ describe('/modules/data/sources/:sourceId', () => {
     ['?tab=history', 'planned-history'],
     ['?tab=live', 'planned-live'],
     ['?tab=staging', 'planned-staging'],
-    ['?tab=ops', 'planned-source-maint'],
     ['?tab=bogus', 'planned-source-caps'],
     ['', 'planned-source-caps'],
   ])('%s opens %s', async (search, testId) => {
@@ -182,7 +184,14 @@ describe('/modules/data/sources/:sourceId', () => {
     expect(screen.getByTestId(testId).textContent).toContain(PLANNED);
   });
 
-  it('switches tabs through ?tab= without issuing any request', async () => {
+  it('?tab=ops opens the maintenance panel and log instead of a placeholder', async () => {
+    await renderAt('/modules/data/sources/tickflow_cn?tab=ops');
+    expect(screen.getByTestId('data-maint-panel')).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId('source-maint').getAttribute('data-state')).toBe('empty'));
+    expect(screen.queryByTestId('planned-source-maint')).toBeNull();
+  });
+
+  it('switches tabs through ?tab=; placeholder tabs issue no request', async () => {
     const { fx, other, globalFetch } = await renderAt('/modules/data/sources/tickflow_cn');
     await waitReady('source-overview');
     const fetched = [...fx.fetched];
@@ -190,7 +199,6 @@ describe('/modules/data/sources/:sourceId', () => {
       ['history', 'planned-history'],
       ['live', 'planned-live'],
       ['staging', 'planned-staging'],
-      ['ops', 'planned-source-maint'],
     ] as const) {
       fireEvent.mouseDown(screen.getByTestId(`source-tab-${tab}`), { button: 0 });
       await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(`/modules/data/sources/tickflow_cn?tab=${tab}`));
@@ -203,5 +211,9 @@ describe('/modules/data/sources/:sourceId', () => {
     expect(new Set(fx.fetched)).toEqual(new Set(['runtime_info']));
     expect(other).toEqual([]);
     expect(globalFetch).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByTestId('source-tab-ops'), { button: 0 });
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/modules/data/sources/tickflow_cn?tab=ops'));
+    expect(screen.getByTestId('data-maint-panel')).toBeTruthy();
+    await waitFor(() => expect(globalFetch.mock.calls.map(([url]) => String(url))).toEqual(['/api/data/inspect/summary']));
   });
 });

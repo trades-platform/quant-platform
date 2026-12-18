@@ -1,4 +1,4 @@
-import { CalendarClock, DatabaseZap, History, RadioTower, SearchCode, ServerCog, Wrench } from 'lucide-react';
+import { CalendarClock, DatabaseZap, RadioTower, SearchCode, ServerCog, Wrench } from 'lucide-react';
 import { Link } from 'react-router';
 
 import { DataTable } from '@/components/domain/DataTable';
@@ -15,11 +15,20 @@ import { useWebSettings } from '@/hooks/useWebSettings';
 import type { RuntimeInfoData } from '@/types/wire';
 
 import { DataBarExplorer } from './DataBarExplorer';
+import { DataMaintLog } from './DataMaintLog';
 import { CHILD_COLUMNS, ModuleCard } from './ModulesPage';
 import { PlannedSection } from './PlannedSection';
 import { SOURCE_COLUMNS, SubscribersSection } from './sourceColumns';
+import { useDataSummary } from './useDataSummary';
 
 const sha12 = (sha: string) => `${sha.slice(0, 12)}…`;
+
+/** Every data_maint operation; starting one happens on the bound source's page. */
+function MaintLogSection() {
+  // The summary only expands existing operations: nothing is read from qp-data while there are none.
+  const summary = useDataSummary({ onlyWithOps: true });
+  return <DataMaintLog summary={summary} testId="maint-log" />;
+}
 
 /**
  * `/modules/data`: what qp-exec already reports about qp-data (instance, child process, sources, subscribers), the
@@ -118,7 +127,7 @@ export function DataModulePage() {
           detail="HistoryStore、Live(D)、暂存区与当日前缀的容量和计数，锚日守卫与加载器状态"
         />
         <PlannedSection id="schedule" icon={CalendarClock} title="定时任务" detail="盘后暂存、盘前预热的日期与参数" />
-        <PlannedSection id="maint-log" icon={History} title="维护记录" detail="校验重拉（VERIFY）与预热（PREFETCH）的最近操作" />
+        <MaintLogSection />
       </div>
     </section>
   );

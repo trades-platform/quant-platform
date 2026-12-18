@@ -164,6 +164,9 @@ class HarnessState:
     validate_mode: ValidateMode = "ok"
     welcome_lifecycle_state: ExecLifecycleState | None = None
     feed_addr: str | None = None  # a real loopback DataFeed when a test serves one
+    feed_instance: str | None = None  # that DataFeed's instance, reported in runtime_info.data
+    maint_ops: tuple[str, ...] = ()
+    data_maint_writes: list[Any] = field(default_factory=list)
     upd_seq: int = 0
     last_run_starts: list[str] = field(default_factory=list)
     validate_calls: list[str] = field(default_factory=list)
@@ -248,6 +251,8 @@ def build_fake_exec(state: HarnessState) -> FakeExec:
                 proc_state="LIVE",
                 run_id=f"{state.boot_seq}:10",
                 feed_addr=state.feed_addr or "tcp://127.0.0.1:19100",
+                feed_instance=state.feed_instance,
+                maint_ops=state.maint_ops,
                 sources=(
                     DataSourceHealthView(
                         source_id="tickflow_cn",
@@ -663,6 +668,7 @@ def build_fake_exec(state: HarnessState) -> FakeExec:
                     created_us=t - 15_000_000,
                     updated_us=t - 2_000_000,
                 ),
+                *(op for op in state.operations_by_id.values() if op.action == "data_maint"),
             )
         )
 
@@ -845,6 +851,26 @@ def build_fake_exec(state: HarnessState) -> FakeExec:
             _emit_topic("strategy_changed")
         return AcceptedOpResult(operation_id=op_id, audit_id=BIG_INT_1 + len(state.last_run_starts))
 
+    def handle_data_maint(req: Any) -> AcceptedOpResult:
+        t = state.now_us()
+        state.data_maint_writes.append(req.params)
+        op_id = f"dm-{len(state.data_maint_writes):024x}"
+        state.operations_by_id[op_id] = LongOperationView(
+            operation_id=op_id,
+            request_key=str(getattr(req, "request_key", None) or "web.maint"),
+            action="data_maint",
+            strategy_id=None,
+            scope_key="GLOBAL",
+            boot_seq=state.boot_seq,
+            phase="QUEUED",
+            state="ACCEPTED",
+            reason=None,
+            created_us=t,
+            updated_us=t,
+        )
+        _emit_topic("operation_changed")
+        return AcceptedOpResult(operation_id=op_id, audit_id=BIG_INT_1 + 30 + len(state.data_maint_writes))
+
     def handle_operation(req: Any) -> LongOperationView:
         t = state.now_us()
         op_id = str(getattr(req.params, "operation_id", "op-unknown"))
@@ -999,7 +1025,7 @@ def build_fake_exec(state: HarnessState) -> FakeExec:
                 result_kwargs["deploy"] = StratDeployResult(
                     strategy_id="beta_trend", generation=1, spec_hash="33" * 32, audit_id=BIG_INT_1 + 50
                 )
-            elif action in ("strat_switch", "strat_start", "strat_stop", "strat_restart", "shutdown"):
+            elif action in ("strat_switch", "strat_start", "strat_stop", "strat_restart", "shutdown", "data_maint"):
                 result_kwargs["accepted"] = AcceptedOpResult(operation_id="op-receipt-1", audit_id=BIG_INT_1 + 50)
             else:
                 result_kwargs["ok"] = OkResult()
@@ -1153,6 +1179,7 @@ def build_fake_exec(state: HarnessState) -> FakeExec:
         "strat_deploy": handle_strat_deploy,
         "strat_switch": handle_strat_switch,
         "strat_start": handle_strat_start,
+        "data_maint": handle_data_maint,
         "audit_receipt": handle_audit_receipt,
         "strat_validate": handle_strat_validate,
     }

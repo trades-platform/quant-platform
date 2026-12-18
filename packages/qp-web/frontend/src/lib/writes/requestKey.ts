@@ -10,6 +10,7 @@ export type WriteRoutePath =
   | 'shutdown'
   | 'shutdown-abort'
   | 'data-restart'
+  | 'data-maint'
   | 'resume-manual'
   | 'strat-deploy'
   | 'strat-switch'

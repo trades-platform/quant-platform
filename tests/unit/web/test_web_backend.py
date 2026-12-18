@@ -304,6 +304,7 @@ ROUTES = [
     "shutdown",
     "shutdown-abort",
     "data-restart",
+    "data-maint",
     "resume-manual",
     "strat-deploy",
     "strat-switch",
@@ -347,6 +348,13 @@ SAMPLES: dict[str, tuple[str, dict[str, Any]]] = {
     "shutdown": ("GLOBAL", {"reason": "eod"}),
     "shutdown-abort": ("GLOBAL", {"shutdown_attempt": "1", "reason": "abort"}),
     "data-restart": ("GLOBAL", {"run_id": "7:2", "reason": "restart"}),
+    "data-maint": (
+        "GLOBAL",
+        {
+            "run_id": "7:2", "feed_instance": "inst-1", "op": "VERIFY", "source_id": "vendor_a", "symbol": "600000.SH",
+            "period": "1d", "adjust_mode": "NONE", "start_day": "20261201", "end_day": "20261215", "reason": "check",
+        },
+    ),  # fmt: skip
     "resume-manual": ("GLOBAL", {"pause_id": "p-1", "pause_ver": "2", "reason": "resume"}),
     "strat-deploy": (
         "STRATEGY:alpha_1",
@@ -508,7 +516,7 @@ def test_write_routes_cover_exactly_the_web_allowed_writes() -> None:
     from qp_web.views import VIEWS
 
     web_writes = {n for n, s in ACTIONS.items() if s.kind == "write" and s.web_allowed}
-    assert len(WRITE_ROUTES) == 12
+    assert len(WRITE_ROUTES) == 13
     assert {r.action for r in WRITE_ROUTES} == web_writes
     assert all(ACTIONS[v].kind == "read" for v in VIEWS)
 
