@@ -409,6 +409,8 @@ class HistoryService:
                 source, source_id=sid, symbol=symbol, period=period, adjust_mode=mode, days=days, anchor_day=anchor
             )
         except DataSourceError as exc:
+            # A failed call may also have outlived the day: the barrier comes first, then the outcome.
+            self._check_gen(gen)
             return [DataMaintDayView(day=d, outcome="UNAVAILABLE", code=exc.code) for d in days]
         self._check_gen(gen)
         out: list[DataMaintDayView] = []
@@ -466,6 +468,7 @@ class HistoryService:
                     anchor_day=anchor,
                 )
             except DataSourceError as exc:
+                self._check_gen(gen)
                 return [
                     _already(d, cached[d])
                     if d in cached

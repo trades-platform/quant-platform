@@ -288,6 +288,10 @@ class MaintService:
             else:
                 self._spawn(self._send_result(known))
             return
+        if cmd.op_id == self._active:
+            # Started but not yet in the ring: acknowledge again, never run twice.
+            self._spawn(self._send_ack(cmd.op_id))
+            return
         if cmd.op_id in self._queued:
             return
         try:
@@ -350,6 +354,9 @@ class MaintService:
         try:
             if cmd.op_id in self._cancelled:
                 raise _Stop("E_CANCELLED")
+            if cmd.feed_instance != self._feed_instance:
+                # Meant for another qp-data instance (e.g. the one before a restart): never act on it.
+                raise _Stop("E_INSTANCE_MISMATCH")
             if day is None:
                 raise _Stop("E_CALENDAR")
             gen = router.generation
