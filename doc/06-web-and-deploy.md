@@ -53,7 +53,7 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
 
 `GET /api/meta` 以 `exec.state ∈ {connecting, live, unresponsive, lost, stopped_clean, not_running}` 给出上表结论：`connecting` 为进程启动后首次连接尚无结果；`unresponsive` 为 TCP 仍连着但 `web 当前时间 − exec_fresh_us > 5 s`（`exec_fresh_us` = 读连接上最近一次收到任何 S2C 帧的 qp-web 时刻）。是否允许从页面启动平台由 `exec.start{allowed, reason}` 唯一给出；`observed_boot_seq` 取同一 `db_id` 下已知的最新非空 `boot_seq`。页面到 qp-web 不通是第五种“控制台已断开”覆盖态，不得显示成 qp-exec 停机。
 
-## 2. 8 路由页面与全模块可观测
+## 2. 9 路由页面与全模块可观测
 
 通用展示铁律：定点数右对齐等宽（`--font-mono` + `tabular-nums`）；`null` 一律显示 `—` 绝不填 `0`；过期视图整块变灰标 `STALE`（只熄灭安心色，`UNKNOWN` / `MANUAL_HOLD` 等危险标识保留并注“最近已知”，不靠降低透明度）；模块状态严格区分 `DISABLED` / `UNOBSERVED` / `OK` / `STALE`。未协商能力、`UNOBSERVED`、`null`、`0 / false / []`、未加载、截断、`STALE` 七种情况各有不同的文字，不得互相替代；契约里没有的字段显示「未接入（M1）」，不与 `UNOBSERVED` 混用。
 
@@ -69,6 +69,7 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
 | `/orders` | 活动单（含完整归属）、P0–P3 队列与令牌桶、最近成交与目标（游标分页） | 无（撤单走停止/撤回/暂停） |
 | `/modules` 内部状态 | qp-exec 事件循环、每账户 Actor、Journal（`synchronous`、WAL 大小、提交分位）、`qpx`/`qpm` 会话、`RefCache`、对账器、告警与机外心跳、`qp-ctl`、`qp-data`（自带 `sampled_us`，TickFlow 与 `qpd` 独立成行，外源故障标注“仅影响信号不冻账户”）及分页订阅者、各策略宿主进程、Gateway 已知事实（未知标 `UNOBSERVED`）、`qp-web` 自身、部署任务；只读“缓存 Bar 查询”子区（§2.1） | 重启 `qp-data` |
 | `/control` 运维 | 四级暂停、停机轮次与剩余挂单、长动作、审计尾部、wheelhouse/环境引用（`env_refs`）与构建日志 | 暂停、解除 `MANUAL` 暂停、停机、中止停机（仅 `DRAINING`）；`SHUTDOWN`/`EMERGENCY` 解除生成 CLI 命令 |
+| `/settings` 平台配置 | ① qp-web 自有设置（Tier 1，§4.2）；② `qp.toml` 全部分节与键的只读总览：基线值、覆盖值（本版恒为 `—`）、生效值、运行值、Tier 徽标、作用域、未生效标注；Tier 3 键带锁标与“在哪里改”CLI 命令卡；`exec.max_strategies` 与 `exec.accounts.*.enabled_biz` 标注「qp-exec 未强制」；秘钥只显示引用名 | 保存 qp-web 设置（CAS）；配置项只读，复制修改命令 |
 
 ### 2.1 `/modules` 缓存 Bar 只读查询（`GET /api/data/bars`）
 
@@ -167,6 +168,19 @@ sequenceDiagram
   - `accept --sha <sha>`：为产生该磁盘 sha 的未接受变更写 `ACCEPT_CONFIG`（`qp up --accept-config` 做同一件事）。
 - **HTTP**：`GET /api/accounts/onboard-state` 在 CLI 输出上补 `exec_state`、`live_config_sha256`/`live_accounts`（qp-exec 在线时读 `platform_config`）与 `pending_restart`（在线且磁盘 sha ≠ 运行 sha）。`POST /api/accounts/onboard` 受 §4 全部浏览器防护；请求体键集合恰为 `{ctx, request_key, expected_config_sha256, params}`（否则 `400 E_INVALID_BODY`），`ctx` 为 `InstanceCtx` 或 `null`：qp-exec `live` 时须等于当前实例三元组，`not_running`/`stopped_clean` 时须为 `null`，不符 `409 E_STALE_CTX`；`live` 且 `runtime_info.lifecycle.state ∈ {DRAINING, STOPPING}` 或状态不确定（`unresponsive`/`connecting`/`lost`/启动中/身份不确定）→ `409 E_LIFECYCLE_LOCKED`。qp-web 只把 `{request_key, expected_config_sha256, params}` 原样经 stdin 交给 `qp account onboard`，CLI 的拒绝按其 `status`/`code`/`field` 回给页面（`origin: "tool"`）。
 - **页面（`/accounts`「托管接入与审批」）**：网关发现区（Phase 1 显示 `UNOBSERVED`，提供「手动发起托管…」；Phase 2 的 `reported_account_type` 只读展示、绝不预填）；Tier-A `<dialog>`（3px 警示条、初始焦点「取消」、确认需输入账户 ID 或 `ONBOARD`）中账户类型初始未选、`entity_id`/资本上限为空、业务不预勾，须勾选费率核对与三个网关身份授权确认；CREDIT 显示固定 fail-closed 文案并强制知情勾选；打开时冻结 `request_key` 与 `expected_config_sha256`。`pending_restart` 或 `accept_pending` 时常驻横幅：“须在终端人工执行 `qp down && qp up --accept-config`”与回滚指引（预填审计中的 `prev_config_sha256`），附 `/control` 跳转与 `CliCommandCard`。
+
+### 4.2 平台配置页（`/settings`）：Tier 1 设置与只读配置总览
+
+- **Tier 1 qp-web 设置**（只被 qp-web 自己消费，即时生效）：存于 `<qp_home>/web/settings.json`，每次保存追加一行 `<qp_home>/web/settings_audit.jsonl`（`WEB_SETTINGS_SET`，含前后 etag 与逐键变化）；进程内锁串行化，`write_json_atomic` 原子替换，只用标准库 `json`。键与校验：
+  - `gateway_url`：`null` 或 `http`/`https` 链接（`urlsplit` 校验：主机非空、不得内嵌用户名/口令、无空白与控制字符、≤ 512 字符）；非 `null` 时覆盖 `--gateway-url` 启动参数（`/api/meta` 的 `web.gateway_url` 即生效值），页面只以 `<a target="_blank" rel="noopener noreferrer">` 纯文本链接渲染；
+  - `bars_default_count`（十进制串 `1..500` 或 `null`）、`bars_default_period`（7 周期之一或 `null`）、`bars_default_adjust`（`M1_ADJUST_MODES` 之一或 `null`）、`explorer_symbols[]`（`SYMBOL_PATTERN`，去重后 ≤ 50 个）：`/modules` 缓存 Bar 查询（§2.1）的初始周期、复权、条数与标的候选。
+
+  主题、密度与列偏好仍只存浏览器 `localStorage`（§6.2）。`GET /api/web/settings` 返回 `{etag, settings, updated_us, load_error, fallback.gateway_url}`；`POST /api/web/settings` 请求体键集合恰为 `{expected_etag, settings}`（`settings` 须恰含上述 5 键，否则 `400`），受 §4 全部浏览器防护（`PUT` 等方法 `405`），`expected_etag` 与当前不符 → `409 E_CONFLICT`（回带当前 `etag`），字段不合规 → `400 E_INVALID_PARAMS{field}`；qp-web 未指定 `--qp-home` 时两者均 `501 E_SETTINGS_UNCONFIGURED`。
+- **只读配置总览**（`[web].config_management = "off" | "terminal_accept" | "web_accept"`，默认 `off`，只能在终端修改 `qp.toml`）：不为 `off` 时 `qp up` 给 `qp-web` 追加 `--config-command '["<python>","-I","-m","qp_cli","config","--config","<qp.toml>"]'`。qp-web 不导入 `qp_cli` / `tomllib`，一切经该子进程 JSON 往返：
+  - `qp config schema --json`：`schema_ver` 与 15 个分节（`[platform]`、`[exec]`、`[exec.fees]`、`[exec.alerts]`、`[exec.reference]`、`[[exec.accounts]]`、`[sim]`、`[[sim.instruments]]`、`[data]`、`[data.tickflow]`、`[data.qmt]`、`[data.qmt.tls]`、`[data.qmt.zmq]`、`[web]`、`[deploy]`）的每个键：`tier ∈ {2-D, 2-X, 3}`、`scope`、类型与约束、Tier 3 锁定原因、终端修改命令（`cli_command`），`exec.max_strategies` 与 `exec.accounts.*.enabled_biz` 另带 `not_enforced_by_exec: true`；
+  - `qp config state --json`：`config_management`、`env`、`data_source`、五个指纹（`base_sha256`（= `raw_sha256`，`qp.toml` 原始字节）、`managed_sha256`（`qp.managed.toml` 原始字节，不存在为 64 个 `0`）、`exec_config_sha256`（生效配置去掉 `[data]` 中除 `enabled` 外的键、`[web]`、`[deploy]` 后的规范 JSON）、`managed_exec_sha256`、`data_config_sha256`（生效 `[data]` 子树，qp-data 在 ready/health 帧上报））与逐键 `base_value`、`managed_value`、`effective_value`、`tier`、`scope`、`inactive`（`env != "sim"` 时的 `[sim]`、`source != "qmt"` 时的 `[data.qmt*]`、`source != "tickflow"` 时的 `[data.tickflow]`）。本版不合并 `qp.managed.toml`（存在时只计指纹并告警），因此 `managed_value` 恒为 `null`、`effective_value == base_value`；
+  - 两个子命令都不写任何文件，**从不打开、解析或 stat `secrets.toml`**：秘钥键只显示 `secret://<section>/<name>` 引用，告警 URL（可能内嵌凭据）只显示协议与主机。
+- **HTTP**：`GET /api/config/schema` 首次请求时才调用 `schema --json`（绝不在 lifespan 中阻塞），按 `schema_ver` 缓存；`GET /api/config/state` 调用 `state --json`，`schema_ver` 变化时让缓存失效，并从 qp-exec `platform_config` 补 `running_value`（`exec.enabled_algos`、`exec.max_strategies`、各账户字段）、从 `runtime_info.data.config_sha256` 补运行中 qp-data 指纹，另给 `running.pending_restart`（qp-exec 在线且其 `config_sha256` ≠ 磁盘 `base_sha256`）。`config_management = "off"`（未配置 `--config-command`）时两者都回 `200`、`configured: false`、`code: "E_CONFIG_UNCONFIGURED"`：`schema` 为 `null`，`state` 降级为 `/api/meta` 与 qp-exec `platform_config` 可得的信息，页面同时给出开启总览的命令卡。`/api/meta` 的 `web.config_overview` 表示是否已配置。
 
 ## 5. 静态策略发布、6 阶段不可变环境构建与两阶段校验
 

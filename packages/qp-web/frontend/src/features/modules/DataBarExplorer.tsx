@@ -142,17 +142,25 @@ function MetaStrip({ body }: { body: DataBarsBody }) {
   );
 }
 
+/** Explorer defaults from the qp-web settings (`/settings`); null fields keep the built-in defaults. */
+export interface ExplorerDefaults {
+  readonly bars_default_count: string | null;
+  readonly bars_default_period: BarPeriod | null;
+  readonly bars_default_adjust: DataAdjustMode | null;
+  readonly explorer_symbols: readonly string[];
+}
+
 /**
  * Read-only cached-bar view for one symbol. Queries only on an explicit click (never polled), one request at a
  * time; every integer stays a decimal string from the wire to the cell.
  */
-export function DataBarExplorer({ fetchImpl }: { fetchImpl?: FetchLike }) {
+export function DataBarExplorer({ fetchImpl, defaults = null }: { fetchImpl?: FetchLike; defaults?: ExplorerDefaults | null }) {
   const ids = { symbol: useId(), period: useId(), adjust: useId(), mode: useId(), count: useId(), start: useId(), end: useId(), list: useId() };
   const [symbol, setSymbol] = useState('');
-  const [period, setPeriod] = useState<BarPeriod>('5m');
-  const [adjust, setAdjust] = useState<DataAdjustMode>('NONE');
+  const [period, setPeriod] = useState<BarPeriod>(defaults?.bars_default_period ?? '5m');
+  const [adjust, setAdjust] = useState<DataAdjustMode>(defaults?.bars_default_adjust ?? 'NONE');
   const [mode, setMode] = useState<'bars' | 'history'>('bars');
-  const [count, setCount] = useState('100');
+  const [count, setCount] = useState(defaults?.bars_default_count ?? '100');
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
@@ -219,7 +227,7 @@ export function DataBarExplorer({ fetchImpl }: { fetchImpl?: FetchLike }) {
           </label>
           <Input id={ids.symbol} list={ids.list} value={symbol} placeholder="600519.SH" autoComplete="off" spellCheck={false} onChange={(e) => setSymbol(e.currentTarget.value)} />
           <datalist id={ids.list}>
-            {recent.map((s) => (
+            {[...new Set([...recent, ...(defaults?.explorer_symbols ?? [])])].map((s) => (
               <option key={s} value={s} />
             ))}
           </datalist>

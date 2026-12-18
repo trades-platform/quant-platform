@@ -1,0 +1,520 @@
+"""`qp config schema|state` (read-only): the platform config catalogue and its current values for the web console.
+
+- `schema --json`: every qp.toml section/key with its tier (`1`/`2-D`/`2-X`/`3`), scope, type/constraints, the lock
+  reason of Tier 3 keys and the terminal command that edits a key ("where to edit").
+- `state --json`: the config fingerprints and, per key, `base_value` (qp.toml), `managed_value` (qp.managed.toml;
+  always null because this version does not merge overrides), `effective_value`, tier, scope and `inactive`.
+
+Neither subcommand writes anything, and neither ever opens, parses or stats secrets.toml: secret keys only ever show
+their `secret://<section>/<name>` reference. qp-web runs this command (`--config-command`) instead of parsing
+qp.toml itself.
+"""
+
+from __future__ import annotations
+
+import argparse
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlsplit
+
+from qp_cli import exitcodes
+from qp_cli.config import PlatformConfig, config_tree
+from qp_cli.output import emit
+from qp_cli.secrets import is_secret_ref
+
+SCHEMA_VER = 1
+TIERS = ("1", "2-D", "2-X", "3")
+
+LOCK_REASONS: dict[str, str] = {
+    "LIVE_SWITCH": "decides whether this platform trades live; the web console must not flip it",
+    "IDENTITY": "identity or namespace root (gateway identities, account interlock subjects)",
+    "INDEX_KEY": "array index key; add or remove entries by editing qp.toml",
+    "TOPOLOGY": "deployment topology (paths, ports, instance root)",
+    "CODE_ENTRY": "the value is imported or executed",
+    "SAFETY_SWITCH": "safety switch",
+    "NOT_ENFORCED": "qp-exec does not enforce this value; making it editable would fake a control",
+    "CONTRACT": "contract or data-contract commitment of the deployer",
+    "OUTBOUND": "outbound target of trading data or alerts",
+    "SECRET": "secret reference; values live in secrets.toml, which the web chain never reads",
+    "SOURCE_SWITCH": "switching the data source needs a complete gateway/secrets set; a gap crash-loops qp-data",
+    "REFRESH_DEFECT": "running clients do not refresh the calendar yet",
+    "CHANNEL_SECURITY": "transport channel security",
+    "TRUST_ROOT": "transport trust root or key material",
+    "WEB_PRIVILEGE": "widens what the web console may do; only the terminal may switch it",
+    "SUPPLY_CHAIN": "supply-chain policy of strategy environments",
+    "LIVE_CLOCK": "live trading takes the trading day from the clock and calendar",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class KeyDef:
+    name: str
+    type: str
+    tier: str
+    lock: str | None = None
+    scope: str | None = None  # defaults to the section scope
+    constraints: Mapping[str, Any] | None = None
+    default: Any = None
+    ref_section: str | None = None  # secret reference into this secrets.toml section
+    redact: bool = False  # plaintext URL that may embed credentials: show scheme://host only
+    not_enforced_by_exec: bool = False
+    note: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SectionDef:
+    path: str  # dotted path, e.g. "exec.accounts"
+    scope: str
+    keys: tuple[KeyDef, ...]
+    array: bool = False
+    index_key: str | None = None
+    active_when: Mapping[str, str] | None = None  # {"platform.env": "sim"} / {"data.source": "qmt"}
+
+    @property
+    def header(self) -> str:
+        return f"[[{self.path}]]" if self.array else f"[{self.path}]"
+
+
+def _k(name: str, type_: str, tier: str, lock: str | None = None, **kw: Any) -> KeyDef:
+    return KeyDef(name=name, type=type_, tier=tier, lock=lock, **kw)
+
+
+_SIM = {"platform.env": "sim"}
+_QMT = {"data.source": "qmt"}
+_TICKFLOW = {"data.source": "tickflow"}
+_U63 = {"min": 1, "max": 2**63 - 1}
+
+SECTIONS: tuple[SectionDef, ...] = (
+    SectionDef(
+        "platform",
+        "exec",
+        (
+            _k("env", "enum", "3", "LIVE_SWITCH", constraints={"enum": ["sim", "live"]}),
+            _k("execution_group", "string", "3", "IDENTITY", note="must not start with 'data-'"),
+            _k("home", "path", "3", "TOPOLOGY", default="."),
+            _k(
+                "trading_day",
+                "yyyymmdd",
+                "2-X",
+                "LIVE_CLOCK",
+                note="2-X only with platform.env = 'sim'; live takes it from the clock",
+            ),
+        ),
+    ),
+    SectionDef(
+        "exec",
+        "exec",
+        (
+            _k("db", "path", "3", "TOPOLOGY", default="data/exec.db"),
+            _k("broker_id", "string", "3", "IDENTITY"),
+            _k("gateway_id", "string", "3", "IDENTITY"),
+            _k("identity", "string", "3", "IDENTITY"),
+            _k("monitor_identity", "string", "3", "IDENTITY"),
+            _k("ctl_port", "int", "3", "TOPOLOGY", constraints={"min": 0, "max": 65535}, default=0),
+            _k("broker_factory", "import_ref", "3", "CODE_ENTRY"),
+            _k("reference_factory", "import_ref", "3", "CODE_ENTRY"),
+            _k("refuse_outer_job", "bool", "3", "SAFETY_SWITCH"),
+            _k("enabled_algos", "string[]", "2-X", default=["DirectLimit"]),
+            _k("max_strategies", "int", "3", "NOT_ENFORCED", default=16, not_enforced_by_exec=True),
+        ),
+    ),
+    SectionDef(
+        "exec.fees",
+        "exec",
+        (
+            _k("schedule_id", "string", "3", "CONTRACT", default="default"),
+            _k(
+                "components",
+                "table[]",
+                "3",
+                "CONTRACT",
+                constraints={
+                    "name": ["COMMISSION", "STAMP_DUTY", "TRANSFER_FEE", "REG_FEE", "OTHER"],
+                    "side": ["BUY", "SELL", "BOTH"],
+                    "rate_e8": {"min": 0},
+                    "min_e4": {"min": 0},
+                },
+            ),
+        ),
+    ),
+    SectionDef(
+        "exec.alerts",
+        "exec",
+        (
+            _k("webhook_url", "url", "3", "OUTBOUND", redact=True),
+            _k("heartbeat_url", "url", "3", "OUTBOUND", redact=True),
+        ),
+    ),
+    SectionDef(
+        "exec.reference",
+        "exec",
+        (
+            _k("identity", "string", "3", "IDENTITY", note="default qpd-<execution_group>"),
+            _k("url", "url", "3", "OUTBOUND"),
+            _k("secret", "secret_ref", "3", "SECRET", ref_section="exec"),
+        ),
+    ),
+    SectionDef(
+        "exec.accounts",
+        "exec",
+        (
+            _k("account_id", "string", "3", "INDEX_KEY"),
+            _k("account_type", "enum", "3", "IDENTITY", constraints={"enum": ["STOCK", "CREDIT"]}),
+            _k("entity_id", "string", "3", "IDENTITY"),
+            _k("capital_cap_e4", "int_e4", "2-X", constraints=_U63),
+            _k(
+                "enabled_biz",
+                "string[]",
+                "3",
+                "NOT_ENFORCED",
+                not_enforced_by_exec=True,
+                note="business scope is bounded by the broker counter and each strategy's BookConfig",
+            ),
+        ),
+        array=True,
+        index_key="account_id",
+    ),
+    SectionDef(
+        "sim",
+        "exec",
+        (
+            _k("calendar", "yyyymmdd[]", "2-X"),
+            _k("start", "hh:mm:ss", "2-X", default="09:30:00"),
+            _k("max_participation_bp", "int", "2-X", default=1000),
+            _k("cancel_propagation_ms", "int", "2-X", default=1900),
+        ),
+        active_when=_SIM,
+    ),
+    SectionDef(
+        "sim.instruments",
+        "exec",
+        (
+            _k("symbol", "symbol", "3", "INDEX_KEY"),
+            _k("exchange", "string", "3", "INDEX_KEY"),
+            _k("inst_class", "string", "2-X", default="MAIN"),
+            _k("tick_e4", "int_e4", "2-X", constraints={"min": 1}),
+            _k("up_limit_e4", "int_e4", "2-X", note=">= down_limit_e4"),
+            _k("down_limit_e4", "int_e4", "2-X", note="<= up_limit_e4"),
+            _k("lot", "int", "2-X", constraints={"min": 1}, default=100),
+            _k("suspended", "bool", "2-X", default=False),
+            _k("t0", "bool", "2-X", default=False),
+            _k("ref_px_e4", "int_e4", "2-X"),
+        ),
+        array=True,
+        index_key="symbol",
+        active_when=_SIM,
+    ),
+    SectionDef(
+        "data",
+        "data",
+        (
+            _k("enabled", "bool", "2-X", scope="exec", default=False),
+            _k("source", "enum", "3", "SOURCE_SWITCH", constraints={"enum": ["none", "tickflow", "qmt"]}),
+            _k("calendar", "yyyymmdd[]", "3", "REFRESH_DEFECT"),
+            _k("symbols", "symbol[]", "2-D", constraints={"max_items": 500, "unique": True}),
+            _k("port", "int", "3", "TOPOLOGY", default=0),
+            _k("allowed_lateness_ms", "int", "2-D", constraints={"min": 0, "max": 10_000}, default=3000),
+        ),
+    ),
+    SectionDef(
+        "data.tickflow",
+        "data",
+        (
+            _k("base_url", "url", "3", "OUTBOUND"),
+            _k("token", "secret_ref", "3", "SECRET", ref_section="data"),
+            _k("final_lag_ms", "int", "2-D", constraints={"min": 0, "max": 3_600_000}, default=60_000),
+            _k("adjust_modes", "enum[]", "3", "CONTRACT", constraints={"enum": ["NONE", "FRONT_RATIO"]}),
+        ),
+        active_when=_TICKFLOW,
+    ),
+    SectionDef(
+        "data.qmt",
+        "data",
+        (
+            _k("url", "url", "3", "OUTBOUND"),
+            _k("gateway_id", "string", "3", "IDENTITY"),
+            _k("identity", "string", "3", "IDENTITY", note="default qpd-data-<execution_group>"),
+            _k("secret", "secret_ref", "3", "SECRET", ref_section="data"),
+            _k("accounts", "string[]", "3", "IDENTITY", constraints={"items": 1}),
+            _k("channel_mode", "enum", "3", "CHANNEL_SECURITY", constraints={"enum": ["multiplexed", "split"]}),
+            _k("channel_binding", "enum", "3", "CHANNEL_SECURITY", constraints={"enum": ["required", "allow_none"]}),
+            _k("max_symbols_per_call", "int", "2-D", constraints={"min": 1, "max": 500}, default=50),
+            _k("adjust_modes", "enum[]", "3", "CONTRACT", constraints={"enum": ["NONE", "FRONT_RATIO"]}),
+        ),
+        active_when=_QMT,
+    ),
+    SectionDef(
+        "data.qmt.tls",
+        "data",
+        (
+            _k("ca_file", "path", "3", "TRUST_ROOT"),
+            _k("cert_file", "path", "3", "TRUST_ROOT"),
+            _k("key_file", "path", "3", "TRUST_ROOT"),
+            _k("server_cert_sha256", "string[]", "3", "TRUST_ROOT"),
+            _k("min_version", "enum", "3", "TRUST_ROOT", constraints={"enum": ["TLSv1_3", "TLSv1_2"]}),
+        ),
+        active_when=_QMT,
+    ),
+    SectionDef(
+        "data.qmt.zmq",
+        "data",
+        (
+            _k("server_public_key", "string", "3", "TRUST_ROOT"),
+            _k("quote_server_public_key", "string", "3", "TRUST_ROOT"),
+            _k("client_public_key", "string", "3", "TRUST_ROOT"),
+            _k("client_secret_key", "secret_ref", "3", "SECRET", ref_section="data"),
+        ),
+        active_when=_QMT,
+    ),
+    SectionDef(
+        "web",
+        "web",
+        (
+            _k("port", "int", "3", "TOPOLOGY", constraints={"min": 1, "max": 65535}, default=8780),
+            _k("argv", "string[]", "3", "CODE_ENTRY"),
+            _k("account_onboarding", "bool", "3", "WEB_PRIVILEGE", default=False),
+            _k(
+                "config_management",
+                "enum",
+                "3",
+                "WEB_PRIVILEGE",
+                constraints={"enum": ["off", "terminal_accept", "web_accept"]},
+                default="off",
+            ),
+        ),
+    ),
+    SectionDef(
+        "deploy",
+        "deploy",
+        (
+            _k("mode", "enum", "3", "SUPPLY_CHAIN", constraints={"enum": ["offline", "online"]}, default="offline"),
+            _k("wheelhouse", "path", "3", "SUPPLY_CHAIN", default="wheelhouse"),
+            _k("host_wheels", "path", "3", "SUPPLY_CHAIN", default="wheelhouse/host"),
+        ),
+    ),
+)
+
+_RESTART = {
+    "exec": ["qp down --config <qp.toml> --wait 60", "qp up --config <qp.toml>"],
+    "data": [
+        "# restart qp-data (console: Modules > restart qp-data) or restart qp-exec:",
+        "qp down --config <qp.toml> --wait 60",
+        "qp up --config <qp.toml>",
+    ],
+    "web": ["qp down --web-only --config <qp.toml>", "qp up --web-only --config <qp.toml>"],
+    "deploy": ["# takes effect on the next `qp deploy` run"],
+}
+
+
+def cli_command(section: SectionDef, key: KeyDef) -> str:
+    """Terminal command card text for one key; `<...>` runs are placeholders the operator must replace."""
+    if key.ref_section is not None:
+        return "\n".join(
+            [
+                f"qp secrets set --config <qp.toml> --section {key.ref_section} --name <name>",
+                f'# then in qp.toml {section.header}: {key.name} = "secret://{key.ref_section}/<name>"',
+                *_RESTART[key.scope or section.scope],
+            ]
+        )
+    where = section.header
+    if section.array and section.index_key is not None and key.name != section.index_key:
+        where = f"{section.header} ({section.index_key} = <{section.index_key}>)"
+    lines = [f"# edit <qp.toml>: {where} {key.name} = <value>"]
+    if section.path == "exec.accounts" and key.name == section.index_key:
+        lines = ["# add an account: Accounts page onboarding, or `qp account onboard` (JSON request on stdin)"]
+    return "\n".join([*lines, *_RESTART[key.scope or section.scope]])
+
+
+def schema_doc() -> dict[str, Any]:
+    sections = []
+    for sec in SECTIONS:
+        keys = []
+        for key in sec.keys:
+            scope = key.scope or sec.scope
+            item: dict[str, Any] = {
+                "name": key.name,
+                "key": f"{sec.path}.*.{key.name}" if sec.array else f"{sec.path}.{key.name}",
+                "type": key.type,
+                "tier": key.tier,
+                "scope": scope,
+                "web_writable": False,
+                "constraints": dict(key.constraints) if key.constraints else None,
+                "default": key.default,
+                "secret_ref": key.ref_section is not None,
+                "redacted": key.redact,
+                "not_enforced_by_exec": key.not_enforced_by_exec,
+                "note": key.note,
+                "lock": None,
+                "cli_command": cli_command(sec, key),
+            }
+            if key.tier == "3":
+                assert key.lock is not None  # noqa: S101 - every Tier 3 key carries a lock reason
+                item["lock"] = {"code": key.lock, "reason": LOCK_REASONS[key.lock]}
+            elif key.lock is not None:
+                # Conditional tier (e.g. platform.trading_day is 2-X only in sim): the lock that applies otherwise.
+                item["lock_otherwise"] = {"code": key.lock, "reason": LOCK_REASONS[key.lock]}
+            keys.append(item)
+        sections.append(
+            {
+                "path": sec.path,
+                "header": sec.header,
+                "scope": sec.scope,
+                "array": sec.array,
+                "index_key": sec.index_key,
+                "active_when": dict(sec.active_when) if sec.active_when else None,
+                "keys": keys,
+            }
+        )
+    return {
+        "schema_ver": SCHEMA_VER,
+        "tiers": list(TIERS),
+        "lock_reasons": LOCK_REASONS,
+        "sections": sections,
+    }
+
+
+# ---------------------------------------------------------------------------------------------- state
+
+
+def _get(tree: Any, path: str) -> Any:
+    node = tree
+    for part in path.split("."):
+        if not isinstance(node, Mapping):
+            return None
+        node = node.get(part)
+    return node
+
+
+def _redact_url(value: Any) -> tuple[Any, bool]:
+    if not isinstance(value, str) or is_secret_ref(value):
+        return value, False
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port is not None else ""
+    except ValueError:
+        return "<redacted>", True
+    if not parts.scheme or not host:
+        return "<redacted>", True
+    return f"{parts.scheme}://{host}{port}/…", True
+
+
+def _inactive(sec: SectionDef, cfg: PlatformConfig) -> str | None:
+    if sec.active_when:
+        for path, want in sec.active_when.items():
+            got = cfg.env if path == "platform.env" else cfg.data.source
+            if got != want:
+                return f"{path} != {want!r}"
+    return None
+
+
+def _tier(sec: SectionDef, key: KeyDef, cfg: PlatformConfig) -> str:
+    if key.tier != "3" and (sec.path == "sim" or sec.path == "sim.instruments" or key.name == "trading_day"):
+        return key.tier if cfg.env == "sim" else "3"
+    return key.tier
+
+
+def _entries(sec: SectionDef, tree: Mapping[str, Any], raw: Mapping[str, Any]) -> list[tuple[str | None, Any, Any]]:
+    """(index, effective table, raw qp.toml table) for each table of the section."""
+    if sec.array:
+        assert sec.index_key is not None  # noqa: S101 - array sections always have an index key
+        eff_list = _get(tree, sec.path) or []
+        raw_list = _get(raw, sec.path) or []
+        out: list[tuple[str | None, Any, Any]] = []
+        for i, eff in enumerate(eff_list):
+            raw_t = raw_list[i] if isinstance(raw_list, list) and i < len(raw_list) else {}
+            out.append((str(eff.get(sec.index_key)), eff, raw_t if isinstance(raw_t, Mapping) else {}))
+        return out
+    eff = _get(tree, sec.path)
+    raw_t = _get(raw, sec.path)
+    raw_t = raw_t if isinstance(raw_t, Mapping) else {}
+    if eff is None:
+        # Not loaded by qp-exec (e.g. [data.qmt] while data.source != "qmt"): show what qp.toml says, unvalidated.
+        eff = {k: v for k, v in raw_t.items() if not isinstance(v, Mapping)}
+    return [(None, eff, raw_t)]
+
+
+def state_doc(cfg: PlatformConfig) -> dict[str, Any]:
+    tree = config_tree(cfg)
+    try:
+        raw: Mapping[str, Any] = tomllib.loads(cfg.path.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        raw = {}
+    keys: list[dict[str, Any]] = []
+    for sec in SECTIONS:
+        for index, eff, raw_t in _entries(sec, tree, raw):
+            for key in sec.keys:
+                value = eff.get(key.name) if isinstance(eff, Mapping) else None
+                redacted = False
+                if key.redact:
+                    value, redacted = _redact_url(value)
+                inactive = _inactive(sec, cfg)
+                path = f"{sec.path}.{index}.{key.name}" if index is not None else f"{sec.path}.{key.name}"
+                keys.append(
+                    {
+                        "key": path,
+                        "schema_key": f"{sec.path}.*.{key.name}" if sec.array else f"{sec.path}.{key.name}",
+                        "section": sec.path,
+                        "index": index,
+                        "tier": _tier(sec, key, cfg),
+                        "scope": key.scope or sec.scope,
+                        "base_value": value,
+                        "managed_value": None,
+                        "effective_value": value,
+                        "explicit": key.name in raw_t,
+                        "redacted": redacted,
+                        "inactive": inactive is not None,
+                        "inactive_reason": inactive,
+                    }
+                )
+    return {
+        "schema_ver": SCHEMA_VER,
+        "config_management": cfg.web.config_management,
+        "env": cfg.env,
+        "execution_group": cfg.execution_group,
+        "data_source": cfg.data.source,
+        "base_sha256": cfg.base_sha256,
+        "raw_sha256": cfg.raw_sha256,
+        "managed_sha256": cfg.managed_sha256,
+        "exec_config_sha256": cfg.exec_config_sha256,
+        "managed_exec_sha256": cfg.managed_exec_sha256,
+        "data_config_sha256": cfg.data_config_sha256,
+        "managed_file": {"present": cfg.managed_sha256 != "0" * 64, "applied": False},
+        "warnings": list(cfg.warnings),
+        "keys": keys,
+    }
+
+
+def _text(doc: Mapping[str, Any], kind: str) -> None:
+    from qp_cli.output import note
+
+    if kind == "schema":
+        for sec in doc["sections"]:
+            for k in sec["keys"]:
+                note(f"{k['key']:<44} tier {k['tier']:<4} scope {k['scope']}")
+        return
+    for k in doc["keys"]:
+        flag = " (inactive)" if k["inactive"] else ""
+        note(f"{k['key']:<44} tier {k['tier']:<4} = {k['effective_value']!r}{flag}")
+
+
+def run_config(cfg: PlatformConfig, args: argparse.Namespace) -> int:
+    doc = schema_doc() if args.config_cmd == "schema" else state_doc(cfg)
+    if args.json:
+        emit(doc)
+    else:
+        _text(doc, args.config_cmd)
+    return exitcodes.OK
+
+
+def add_parser(sub: Any) -> None:
+    p = sub.add_parser("config", help="read-only platform config catalogue and values (qp-web --config-command)")
+    cs = p.add_subparsers(dest="config_cmd", required=True)
+    for name, help_ in (
+        ("schema", "every qp.toml key with tier, scope, constraints and where to edit it"),
+        ("state", "config fingerprints and the base/managed/effective value of every key"),
+    ):
+        c = cs.add_parser(name, help=help_)
+        c.add_argument("--json", action="store_true", help="one JSON document on stdout")

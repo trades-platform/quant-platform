@@ -60,6 +60,7 @@ describe('lib/domain router', () => {
       ['/orders', 'orders', {}],
       ['/modules', 'modules', {}],
       ['/control', 'control', {}],
+      ['/settings', 'settings', {}],
     ];
     for (const [path, name, params] of cases) {
       expect(matchRoute(path)).toEqual({ name, params });
@@ -74,7 +75,7 @@ describe('lib/domain router', () => {
     expect(accountHref('acc_a')).toBe('/accounts/acc_a');
     expect(sectionOf('strategy-deploy')).toBe('strategies');
     expect(sectionOf('not-found')).toBeNull();
-    expect(NAV.map((n) => n.href)).toEqual(['/', '/strategies', '/orders', '/accounts', '/modules', '/control']);
+    expect(NAV.map((n) => n.href)).toEqual(['/', '/strategies', '/orders', '/accounts', '/modules', '/control', '/settings']);
   });
 
   it('rejects invalid ids and unknown paths', () => {

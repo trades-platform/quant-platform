@@ -187,6 +187,8 @@ export interface MetaDoc {
     readonly gateway_url?: string | null;
     /** qp-web was started with `--account-command` (the /accounts onboarding section is usable). */
     readonly account_onboarding?: boolean;
+    /** qp-web was started with `--config-command` ([web].config_management != "off"): full config overview. */
+    readonly config_overview?: boolean;
   };
   readonly expected: {
     readonly env: string;

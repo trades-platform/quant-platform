@@ -56,6 +56,7 @@ file are refused. Relative paths are resolved against `[platform].home` (itself 
     port = 8780
     argv = ["qp-web"]            # executable launched detached by `qp up` (never imported)
     account_onboarding = false   # true: qp-web gets `--account-command` (account onboarding page writes qp.toml)
+    config_management = "off"   # "off" | "terminal_accept" | "web_accept"; not "off": qp-web gets `--config-command`
 
     [deploy]
     mode = "offline"             # "offline" | "online"
@@ -65,6 +66,9 @@ file are refused. Relative paths are resolved against `[platform].home` (itself 
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import json
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -78,6 +82,10 @@ from qp_cli.secrets import is_secret_ref
 from qp_contracts.rules import FeeComponent
 
 _SECRET_KEYS = ("token", "password", "passwd", "secret", "api_key")
+MANAGED_FILE_NAME = "qp.managed.toml"
+ZERO_SHA256 = "0" * 64
+ConfigManagement = Literal["off", "terminal_accept", "web_accept"]
+CONFIG_MANAGEMENT_MODES: tuple[ConfigManagement, ...] = ("off", "terminal_accept", "web_accept")
 _TICKFLOW_ADJUST_MODES = frozenset({"NONE", "FRONT_RATIO"})
 
 
@@ -268,6 +276,8 @@ class WebCfg:
     port: int = 8780
     argv: tuple[str, ...] = ()
     account_onboarding: bool = False
+    # Terminal-only switch of the web config layer; anything but "off" hands qp-web the `qp config` prefix.
+    config_management: ConfigManagement = "off"
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,11 +299,23 @@ class PlatformConfig:
     data: DataCfg = field(default_factory=DataCfg)
     web: WebCfg = field(default_factory=WebCfg)
     deploy: DeployCfg = field(default_factory=DeployCfg)
-    raw_sha256: str = "0" * 64
+    # sha256 of the raw qp.toml bytes (the CAS of qp.toml writes); `base_sha256` is the same value.
+    raw_sha256: str = ZERO_SHA256
     # Fingerprint of the effective [data] config; qp-data reports it on its ready/health frames so the console can tell
-    # whether a data config change is live. None until the config layer computes it (nothing is reported then).
+    # whether a data config change is live. None only for hand-built configs (nothing is reported then).
     data_config_sha256: str | None = None
+    # sha256 of the raw qp.managed.toml bytes; all zeros while the file does not exist.
+    managed_sha256: str = ZERO_SHA256
+    # Fingerprint of the exec-scope keys of qp.managed.toml; all zeros while it holds none (overrides are not merged
+    # by this version, so it is always all zeros).
+    managed_exec_sha256: str = ZERO_SHA256
+    # Fingerprint of the effective exec-scope config: everything except [data] (but data.enabled), [web] and [deploy].
+    exec_config_sha256: str = ZERO_SHA256
     warnings: tuple[str, ...] = ()
+
+    @property
+    def base_sha256(self) -> str:
+        return self.raw_sha256
 
     @property
     def is_sim(self) -> bool:
@@ -314,6 +336,153 @@ class PlatformConfig:
     @property
     def secrets_path(self) -> Path:
         return self.home / "secrets.toml"
+
+    @property
+    def managed_path(self) -> Path:
+        return self.home / MANAGED_FILE_NAME
+
+
+def canonical_json(obj: Any) -> bytes:
+    """Canonical JSON of a config subtree: sorted keys, compact separators, integers verbatim."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, tuple | list):
+        return [_jsonable(v) for v in value]
+    return value
+
+
+def config_tree(cfg: PlatformConfig) -> dict[str, Any]:
+    """The effective configuration as one JSON tree laid out like qp.toml (defaults applied, paths absolute).
+
+    Secrets are only ever `secret://` references here; secrets.toml is never read.
+    """
+    ex = cfg.exec
+    data = cfg.data
+    qmt: dict[str, Any] | None = None
+    if data.qmt is not None:
+        q = data.qmt
+        qmt = {
+            "url": q.url,
+            "gateway_id": q.gateway_id,
+            "identity": q.identity,
+            "secret": q.secret,
+            "accounts": list(q.accounts),
+            "channel_mode": q.channel_mode,
+            "channel_binding": q.channel_binding,
+            "max_symbols_per_call": q.max_symbols_per_call,
+            "adjust_modes": list(q.adjust_modes),
+            "tls": None if q.tls is None else {k: _jsonable(v) for k, v in dataclasses.asdict(q.tls).items()},
+            "zmq": None if q.zmq is None else dataclasses.asdict(q.zmq),
+        }
+    sim: dict[str, Any] | None = None
+    if cfg.sim is not None:
+        sim = {
+            "calendar": list(cfg.sim.calendar),
+            "start": cfg.sim.start,
+            "max_participation_bp": cfg.sim.max_participation_bp,
+            "cancel_propagation_ms": cfg.sim.cancel_propagation_ms,
+            "instruments": [dataclasses.asdict(i) for i in cfg.sim.instruments],
+        }
+    return {
+        "platform": {
+            "env": cfg.env,
+            "execution_group": cfg.execution_group,
+            "home": str(cfg.home),
+            "trading_day": cfg.trading_day,
+        },
+        "exec": {
+            "db": str(ex.db),
+            "broker_id": ex.broker_id,
+            "gateway_id": ex.gateway_id,
+            "identity": ex.identity,
+            "monitor_identity": ex.monitor_identity,
+            "ctl_port": ex.ctl_port,
+            "broker_factory": ex.broker_factory,
+            "reference_factory": ex.reference_factory,
+            "refuse_outer_job": ex.refuse_outer_job,
+            "enabled_algos": list(ex.enabled_algos),
+            "max_strategies": ex.max_strategies,
+            "accounts": [{k: _jsonable(v) for k, v in dataclasses.asdict(a).items()} for a in ex.accounts],
+            "fees": {
+                "schedule_id": ex.fee_schedule_id,
+                "components": [dataclasses.asdict(c) for c in ex.fee_components],
+            },
+            "alerts": {"webhook_url": ex.webhook_url, "heartbeat_url": ex.heartbeat_url},
+            "reference": {
+                "identity": _reference_identity(ex, cfg.execution_group),
+                "url": ex.reference_url,
+                "secret": ex.reference_secret,
+            },
+        },
+        "sim": sim,
+        "data": {
+            "enabled": data.enabled,
+            "source": data.source,
+            "calendar": list(data.calendar),
+            "symbols": list(data.symbols),
+            "port": data.port,
+            "allowed_lateness_ms": data.allowed_lateness_ms,
+            "tickflow": {
+                "base_url": data.tickflow_base_url,
+                "token": data.tickflow_token,
+                "final_lag_ms": data.tickflow_final_lag_ms,
+                "adjust_modes": None if data.tickflow_adjust_modes is None else list(data.tickflow_adjust_modes),
+            },
+            "qmt": qmt,
+        },
+        "web": {
+            "port": cfg.web.port,
+            "argv": list(cfg.web.argv),
+            "account_onboarding": cfg.web.account_onboarding,
+            "config_management": cfg.web.config_management,
+        },
+        "deploy": {
+            "mode": cfg.deploy.mode,
+            "wheelhouse": str(cfg.deploy.wheelhouse),
+            "host_wheels": str(cfg.deploy.host_wheels),
+        },
+    }
+
+
+def exec_scope_tree(tree: Mapping[str, Any]) -> dict[str, Any]:
+    """qp-exec's scope: all of the config minus [data] (except `enabled`), [web] and [deploy]."""
+    return {
+        "platform": tree["platform"],
+        "exec": tree["exec"],
+        "sim": tree["sim"],
+        "data": {"enabled": tree["data"]["enabled"]},
+    }
+
+
+def _sha256(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def with_fingerprints(cfg: PlatformConfig, managed_raw: bytes | None) -> PlatformConfig:
+    tree = config_tree(cfg)
+    return dataclasses.replace(
+        cfg,
+        managed_sha256=ZERO_SHA256 if managed_raw is None else _sha256(managed_raw),
+        managed_exec_sha256=ZERO_SHA256,
+        exec_config_sha256=_sha256(canonical_json(exec_scope_tree(tree))),
+        data_config_sha256=_sha256(canonical_json(tree["data"])),
+    )
+
+
+def _read_managed(home: Path, warnings: list[str]) -> bytes | None:
+    try:
+        raw = (home / MANAGED_FILE_NAME).read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        warnings.append(f"cannot read {MANAGED_FILE_NAME}: {exc}")
+        return None
+    warnings.append(f"{MANAGED_FILE_NAME} is present but its overrides are not applied by this version")
+    return raw
 
 
 def _accounts(ex: Mapping[str, Any]) -> tuple[AccountCfg, ...]:
@@ -549,8 +718,6 @@ def _web_bool(t: Mapping[str, Any], key: str) -> bool:
 
 
 def load_config(path: Path) -> PlatformConfig:
-    import hashlib
-
     try:
         raw = path.read_bytes()
         doc = tomllib.loads(raw.decode("utf-8"))
@@ -638,7 +805,9 @@ def load_config(path: Path) -> PlatformConfig:
     mode = _str(dep, "mode", "offline", where="deploy")
     if mode not in ("online", "offline"):
         raise ConfigError("deploy.mode must be 'online' or 'offline'")
-    return PlatformConfig(
+    management = _choice(web, "config_management", "off", CONFIG_MANAGEMENT_MODES, where="web")
+    managed_raw = _read_managed(home, warnings)
+    cfg = PlatformConfig(
         path=path.resolve(),
         env=env,
         execution_group=group,
@@ -651,12 +820,14 @@ def load_config(path: Path) -> PlatformConfig:
             port=_int(web, "port", 8780, where="web"),
             argv=_strs(web, "argv", where="web"),
             account_onboarding=_web_bool(web, "account_onboarding"),
+            config_management=cast(ConfigManagement, management),
         ),
         deploy=DeployCfg(
             mode="online" if mode == "online" else "offline",
             wheelhouse=home / _str(dep, "wheelhouse", "wheelhouse", where="deploy"),
             host_wheels=home / _str(dep, "host_wheels", "wheelhouse/host", where="deploy"),
         ),
-        raw_sha256=hashlib.sha256(raw).hexdigest(),
+        raw_sha256=_sha256(raw),
         warnings=tuple(warnings),
     )
+    return with_fingerprints(cfg, managed_raw)

@@ -37,6 +37,7 @@ from qp_contracts.model.ctl_views import PlatformConfigView, ResumePreviewView, 
 from qp_web.ctlconn import CtlDisconnected
 from qp_web.datafeed import DataFeedBusy, DataFeedError, browser_batch
 from qp_web.intcodec import IntCodecError, from_wire, to_wire
+from qp_web.meta import dec
 from qp_web.runtime import (
     DEPLOY_TOOLS,
     TOOL_REFUSED_EXIT,
@@ -47,6 +48,8 @@ from qp_web.runtime import (
     to_wire_job,
     tool_argv,
 )
+from qp_web.settings import EXPLORER_SYMBOLS_MAX, GATEWAY_URL_MAX, SettingsError, Snapshot, os_user
+from qp_web.settings import to_wire as settings_to_wire
 from qp_web.views import BadKey, parse_full_key, parse_view_key
 
 _REQUEST_KEY = re.compile(REQUEST_KEY_PATTERN)
@@ -797,6 +800,108 @@ class Api:
         extra = {k: v for k, v in out.items() if k not in ("ok", "status", "code")}
         return jresp({"origin": "tool", "forwarded": False, "code": code, **_ints(extra)}, status)
 
+    # ---------------- Tier 1 qp-web settings (<qp_home>/web/settings.json; never a qp-ctl action)
+    def _settings_payload(self, snap: Snapshot) -> dict[str, Any]:
+        return {
+            "origin": "web",
+            "etag": snap.etag,
+            "settings": settings_to_wire(snap.settings),
+            "updated_us": None if snap.updated_us is None else dec(snap.updated_us),
+            "load_error": snap.load_error,
+            "fallback": {"gateway_url": self.rt.cfg.gateway_url},
+            "limits": {
+                "gateway_url_max": dec(GATEWAY_URL_MAX),
+                "bars_count_max": dec(BARS_COUNT_MAX),
+                "explorer_symbols_max": dec(EXPLORER_SYMBOLS_MAX),
+            },
+        }
+
+    async def web_settings(self, request: Request) -> Response:
+        store = self.rt.settings
+        if not store.configured:
+            return web_error(501, "E_SETTINGS_UNCONFIGURED")
+        if request.method != "POST":
+            return jresp(self._settings_payload(store.snapshot()))
+        try:
+            body = await read_json_body(request, limit=64 * 1024)
+        except _BodyError as exc:
+            return web_error(400, str(exc))
+        if not isinstance(body, dict) or set(body) != {"expected_etag", "settings"}:
+            return web_error(400, "E_INVALID_BODY", field="body")
+        try:
+            snap = store.update(body["expected_etag"], body["settings"], os_user=os_user())
+        except SettingsError as exc:
+            extra = dict(exc.extra)
+            if exc.field is not None:
+                extra["field"] = exc.field
+            return web_error(exc.status, exc.code, **extra)
+        except OSError as exc:
+            return web_error(500, "E_SETTINGS_WRITE", detail=str(exc)[:200])
+        return jresp(self._settings_payload(snap))
+
+    # ---------------- read-only config overview (delegated to `qp config`; qp-web never parses qp.toml)
+    async def config_schema(self, request: Request) -> Response:
+        if self.rt.cfg.config_command is None:
+            return jresp({"origin": "web", "configured": False, "code": "E_CONFIG_UNCONFIGURED", "schema": None})
+        try:
+            schema = await self.rt.load_config_schema()
+        except SubError as exc:
+            return tool_error(exc)
+        except OSError as exc:
+            return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
+        return jresp({"origin": "tool", "configured": True, "schema": _ints(schema)})
+
+    async def _running(self, base_sha256: Any, data_sha256: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        """(running summary, running value per key) from the live platform_config and runtime_info."""
+        state = self.rt.exec_link_state()
+        live = await self._live_config()
+        running_data = self.rt.running_data_config_sha256()
+        values: dict[str, Any] = {}
+        if live is not None:
+            values["exec.enabled_algos"] = list(live.enabled_algos)
+            values["exec.max_strategies"] = live.max_strategies
+            for acc in to_wire(live.accounts):
+                for name in ("account_type", "entity_id", "capital_cap_e4", "enabled_biz"):
+                    values[f"exec.accounts.{acc['account_id']}.{name}"] = acc.get(name)
+        live_sha = None if live is None else live.config_sha256
+        summary = {
+            "exec_state": state,
+            # qp-exec reports the sha256 of the qp.toml bytes it booted with.
+            "config_sha256": live_sha,
+            "pending_restart": state in ("live", "unresponsive") and live_sha is not None and live_sha != base_sha256,
+            "data_config_sha256": running_data,
+            "data_pending_restart": running_data is not None and running_data != data_sha256,
+        }
+        return summary, values
+
+    async def config_state(self, request: Request) -> Response:
+        if self.rt.cfg.config_command is None:
+            live = await self._live_config()
+            exp = self.rt.cfg.expected
+            degraded = {
+                "env": exp.env,
+                "execution_group": exp.execution_group,
+                "exec_state": self.rt.exec_link_state(),
+                "gateway_url": self.rt.gateway_url(),
+                "account_onboarding": self.rt.cfg.account_command is not None,
+                "platform_config": None if live is None else to_wire(live),
+                "data_config_sha256": self.rt.running_data_config_sha256(),
+            }
+            return jresp({"origin": "web", "configured": False, "code": "E_CONFIG_UNCONFIGURED", "degraded": degraded})
+        try:
+            out = await self.rt.load_config_state()
+        except SubError as exc:
+            return tool_error(exc)
+        except OSError as exc:
+            return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
+        running, values = await self._running(out.get("base_sha256"), out.get("data_config_sha256"))
+        for item in out["keys"]:
+            if isinstance(item, dict):
+                key = item.get("key")
+                item["running_value"] = values.get(key) if isinstance(key, str) else None
+        out["running"] = running
+        return jresp({"origin": "tool", "configured": True, "result": _ints(out)})
+
 
 def tool_error(exc: SubError) -> Response:
     if exc.code == "E_INVALID_PARAMS" and exc.detail is not None:
@@ -836,6 +941,9 @@ def routes(api: Api) -> list[Route]:
         Route("/api/deploy/{tool}", api.deploy_tool, methods=["GET", "POST"]),
         Route("/api/accounts/onboard-state", api.account_state, methods=["GET"]),
         Route("/api/accounts/onboard", api.account_onboard, methods=["POST"]),
+        Route("/api/web/settings", api.web_settings, methods=["GET", "HEAD", "POST"]),
+        Route("/api/config/schema", api.config_schema, methods=["GET", "HEAD"]),
+        Route("/api/config/state", api.config_state, methods=["GET", "HEAD"]),
     ]
     for wr in WRITE_ROUTES:
 

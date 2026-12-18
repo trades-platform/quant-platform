@@ -1,4 +1,4 @@
-// Client router for the 8 route groups. Pure path matching + canonical link builders;
+// Client router for the 9 route groups. Pure path matching + canonical link builders;
 // components must never hand-build /strategies/... or /accounts/... URLs.
 //
 // "new" is a valid StrategyId, so:
@@ -10,7 +10,7 @@
 export const STRATEGY_ID_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 export const ACCOUNT_ID_RE = /^[a-z0-9_]{1,32}$/;
 
-export type NavSection = 'overview' | 'strategies' | 'orders' | 'accounts' | 'modules' | 'control';
+export type NavSection = 'overview' | 'strategies' | 'orders' | 'accounts' | 'modules' | 'control' | 'settings';
 
 export type RouteName =
   | 'overview'
@@ -23,6 +23,7 @@ export type RouteName =
   | 'orders'
   | 'modules'
   | 'control'
+  | 'settings'
   | 'not-found';
 
 export interface NavItemDef {
@@ -39,6 +40,7 @@ export const NAV: readonly NavItemDef[] = Object.freeze([
   Object.freeze({ route: 'accounts', href: '/accounts', label: '账户', glyph: '▤' }),
   Object.freeze({ route: 'modules', href: '/modules', label: '内部模块', glyph: '⚙' }),
   Object.freeze({ route: 'control', href: '/control', label: '运维', glyph: '⏻' }),
+  Object.freeze({ route: 'settings', href: '/settings', label: '平台配置', glyph: '☰' }),
 ]);
 
 const SECTION_OF: Readonly<Record<RouteName, NavSection | null>> = Object.freeze({
@@ -52,6 +54,7 @@ const SECTION_OF: Readonly<Record<RouteName, NavSection | null>> = Object.freeze
   orders: 'orders',
   modules: 'modules',
   control: 'control',
+  settings: 'settings',
   'not-found': null,
 });
 
@@ -70,6 +73,7 @@ export type RouteMatch =
   | { readonly name: 'orders'; readonly params: Readonly<Record<string, never>> }
   | { readonly name: 'modules'; readonly params: Readonly<Record<string, never>> }
   | { readonly name: 'control'; readonly params: Readonly<Record<string, never>> }
+  | { readonly name: 'settings'; readonly params: Readonly<Record<string, never>> }
   | { readonly name: 'not-found'; readonly params: { readonly path: string } };
 
 function decodeSegment(seg: string): string | null {
@@ -97,6 +101,7 @@ export function matchRoute(pathname: string): RouteMatch {
   if (head === 'orders' && rest.length === 0) return { name: 'orders', params: {} };
   if (head === 'modules' && rest.length === 0) return { name: 'modules', params: {} };
   if (head === 'control' && rest.length === 0) return { name: 'control', params: {} };
+  if (head === 'settings' && rest.length === 0) return { name: 'settings', params: {} };
 
   if (head === 'accounts') {
     if (rest.length === 0) return { name: 'accounts', params: {} };

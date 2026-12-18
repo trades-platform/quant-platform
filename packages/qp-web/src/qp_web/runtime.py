@@ -35,6 +35,7 @@ from qp_web.offline import (
     resolve_exec,
     write_json_atomic,
 )
+from qp_web.settings import SettingsStore
 from qp_web.sse import SseHub
 from qp_web.views import ParsedKey, Priority, parse_full_key
 
@@ -78,6 +79,8 @@ class WebConfig:
     deploy_command: tuple[str, ...] | None = None
     # `qp account` prefix (account onboarding page); None -> the onboarding routes answer 501.
     account_command: tuple[str, ...] | None = None
+    # `qp config` prefix (read-only config overview); None ([web].config_management = "off") -> degraded overview.
+    config_command: tuple[str, ...] | None = None
     timing: Timing = Timing()
     max_sse_clients: int = 4
     client_name: str = "qp-web"
@@ -1128,12 +1131,70 @@ class WebRuntime:
         self.jobs = JobStore(self)
         # One `qp account onboard` at a time from this console (the CLI also holds run/config.lock).
         self.account_lock = asyncio.Lock()
+        self.settings = SettingsStore(cfg.qp_home)
+        # `qp config schema` is loaded lazily on the first request (never during lifespan) and cached by schema_ver.
+        self.config_schema: dict[str, Any] | None = None
+        self.config_tool_lock = asyncio.Lock()
         self._tasks: list[asyncio.Task[Any]] = []
         self._last_state: str | None = None
         self._last_fresh_push = 0.0
         self.cache.entry(parse_full_key("runtime_info"))
         self.data_bucket = TokenBucket(DATA_QUERY_RATE, DATA_QUERY_BURST)
         self.inspector = InspectorClient()
+
+    def gateway_url(self) -> str | None:
+        """The Gateway workbench link: the web setting when set, else the `--gateway-url` launch argument."""
+        return self.settings.snapshot().settings["gateway_url"] or self.cfg.gateway_url
+
+    async def load_config_schema(self, *, schema_ver: int | None = None) -> dict[str, Any]:
+        """`qp config schema --json`, cached until a `state` answer reports another schema_ver."""
+        cmd = self.cfg.config_command
+        if cmd is None:
+            raise SubError(501, "E_CONFIG_UNCONFIGURED")
+        async with self.config_tool_lock:
+            cached = self.config_schema
+            if cached is not None and (schema_ver is None or cached.get("schema_ver") == schema_ver):
+                return cached
+            out = await run_tool(cmd, ["schema", "--json"])
+            if (
+                not isinstance(out, dict)
+                or not isinstance(out.get("schema_ver"), int)
+                or not isinstance(out.get("sections"), list)
+            ):
+                raise SubError(502, "E_TOOL_OUTPUT")
+            self.config_schema = out
+            return out
+
+    async def load_config_state(self) -> dict[str, Any]:
+        cmd = self.cfg.config_command
+        if cmd is None:
+            raise SubError(501, "E_CONFIG_UNCONFIGURED")
+        async with self.config_tool_lock:
+            out = await run_tool(cmd, ["state", "--json"])
+        if (
+            not isinstance(out, dict)
+            or not isinstance(out.get("schema_ver"), int)
+            or not isinstance(out.get("keys"), list)
+        ):
+            raise SubError(502, "E_TOOL_OUTPUT")
+        cached = self.config_schema
+        if cached is not None and cached.get("schema_ver") != out["schema_ver"]:
+            self.config_schema = None
+        return out
+
+    def running_data_config_sha256(self) -> str | None:
+        """`config_sha256` the live qp-data reported (from the cached runtime_info), when there is one."""
+        if not self.link.is_live():
+            return None
+        entry = self.cache.entries.get("runtime_info")
+        if entry is None or entry.data is None:
+            return None
+        try:
+            data = json.loads(entry.data).get("data")
+        except (ValueError, AttributeError):
+            return None
+        sha = data.get("config_sha256") if isinstance(data, dict) else None
+        return sha if isinstance(sha, str) else None
 
     def data_target(self) -> DataTarget:
         """The live qp-data feed address from the cached `runtime_info`; `E_DATA_UNAVAILABLE` when there is none."""
@@ -1230,8 +1291,9 @@ class WebRuntime:
                 "sse_clients_max": dec(self.cfg.max_sse_clients),
                 "cache_entries": dec(len(self.cache.entries)),
                 "exec_reconnects": dec(self.link.reconnects),
-                "gateway_url": self.cfg.gateway_url,
+                "gateway_url": self.gateway_url(),
                 "account_onboarding": self.cfg.account_command is not None,
+                "config_overview": self.cfg.config_command is not None,
             },
             "expected": {"env": exp.env, "execution_group": exp.execution_group, "db_id": exp.db_id},
             "exec": {

@@ -57,6 +57,11 @@ def account_command(cfg: PlatformConfig) -> list[str]:
     return [sys.executable, "-I", "-m", "qp_cli", "account", "--config", str(cfg.path)]
 
 
+def config_command(cfg: PlatformConfig) -> list[str]:
+    """`qp config` prefix qp-web runs for the config overview (only when `[web].config_management` is not "off")."""
+    return [sys.executable, "-I", "-m", "qp_cli", "config", "--config", str(cfg.path)]
+
+
 def web_argv(cfg: PlatformConfig) -> list[str]:
     base = list(cfg.web.argv) if cfg.web.argv else default_web_argv(cfg)
     argv = [
@@ -72,6 +77,8 @@ def web_argv(cfg: PlatformConfig) -> list[str]:
     ]
     if cfg.web.account_onboarding:
         argv += ["--account-command", json.dumps(account_command(cfg))]
+    if cfg.web.config_management != "off":
+        argv += ["--config-command", json.dumps(config_command(cfg))]
     return argv
 
 

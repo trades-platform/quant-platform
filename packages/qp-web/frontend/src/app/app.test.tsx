@@ -141,9 +141,9 @@ describe('app/AppShell', () => {
 });
 
 describe('app/router (static table)', () => {
-  it('lists the 8 route groups', () => {
+  it('lists the 9 route groups', () => {
     const groups = new Set(ROUTE_TABLE.map((r) => r.path.split('/')[1]));
-    expect([...groups].sort()).toEqual(['', 'accounts', 'control', 'modules', 'orders', 'strategies']);
+    expect([...groups].sort()).toEqual(['', 'accounts', 'control', 'modules', 'orders', 'settings', 'strategies']);
     expect(ROUTE_TABLE.map((r) => r.name)).toEqual([
       'overview',
       'strategies',
@@ -155,6 +155,7 @@ describe('app/router (static table)', () => {
       'orders',
       'modules',
       'control',
+      'settings',
     ]);
   });
 
@@ -170,6 +171,7 @@ describe('app/router (static table)', () => {
     ['/orders', '订单与队列'],
     ['/modules', '内部模块'],
     ['/control', '运维控制'],
+    ['/settings', '平台配置'],
     ['/accounts/BAD!', '未找到页面'],
     ['/strategies/9bad', '未找到页面'],
     ['/nope', '未找到页面'],
