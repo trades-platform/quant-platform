@@ -80,7 +80,54 @@ class HealthFrame:
         return paginate_subscribers(self.subscribers, after=after, limit=limit)
 
 
-StdioFrame = ReadyFrame | HealthFrame
+MAINT_COUNT_KEYS: tuple[str, ...] = (
+    "match",
+    "conflict",
+    "uncached",
+    "loaded",
+    "already",
+    "not_cached_guard",
+    "unavailable",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class MaintAckFrame:
+    """qp-data took a maintenance command off its queue and started it."""
+
+    op_id: str
+    feed_instance: str
+    ts_us: int
+
+
+@dataclass(frozen=True, slots=True)
+class MaintResultFrame:
+    """Final outcome of one maintenance command (per-day details: `maint_result_req` on the DataFeed)."""
+
+    op_id: str
+    feed_instance: str
+    state: Literal["SUCCEEDED", "FAILED"]
+    summary: str
+    counts: tuple[tuple[str, int], ...]
+    ts_us: int
+    code: str | None = None
+
+
+StdioFrame = ReadyFrame | HealthFrame | MaintAckFrame | MaintResultFrame
+
+
+class StdioControlWriter:
+    """The single writer of qp-data's stdout control channel: one whole line per frame, never interleaved."""
+
+    def __init__(self, write_fn: Callable[[bytes], Awaitable[None] | None]) -> None:
+        self._write_fn = write_fn
+        self._lock = asyncio.Lock()
+
+    async def write(self, data: bytes) -> None:
+        async with self._lock:
+            res = self._write_fn(data)
+            if res is not None:
+                await res
 
 
 class UnknownStdioFrameKind(WireError):
@@ -181,8 +228,24 @@ def _sub_from_dict(d: dict[str, Any]) -> DataSubscriberView:
 
 
 def encode_stdio_frame(frame: StdioFrame) -> bytes:
-    """Serialize ReadyFrame or HealthFrame as a compact newline-delimited UTF-8 JSON line."""
+    """Serialize one control frame as a compact newline-delimited UTF-8 JSON line."""
     obj: dict[str, Any]
+    if isinstance(frame, MaintAckFrame):
+        obj = {"kind": "maint_ack", "op_id": frame.op_id, "feed_instance": frame.feed_instance, "ts_us": frame.ts_us}
+        return _line(obj)
+    if isinstance(frame, MaintResultFrame):
+        obj = {
+            "kind": "maint_result",
+            "op_id": frame.op_id,
+            "feed_instance": frame.feed_instance,
+            "state": frame.state,
+            "summary": frame.summary,
+            "counts": dict(frame.counts),
+            "ts_us": frame.ts_us,
+        }
+        if frame.code is not None:
+            obj["code"] = frame.code
+        return _line(obj)
     if isinstance(frame, ReadyFrame):
         obj = {
             "kind": "ready",
@@ -210,6 +273,10 @@ def encode_stdio_frame(frame: StdioFrame) -> bytes:
             obj["cache"] = msgspec.to_builtins(frame.cache)
         if frame.maint_ops:
             obj["maint_ops"] = list(frame.maint_ops)
+    return _line(obj)
+
+
+def _line(obj: dict[str, Any]) -> bytes:
     raw = json.dumps(obj, separators=(",", ":"), sort_keys=True, ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(raw) + 1 > MAX_STDIO_LINE_BYTES:
         raise WireError(WireCode.E_FRAME_TOO_LARGE, f"stdio frame exceeds {MAX_STDIO_LINE_BYTES} bytes")
@@ -253,7 +320,48 @@ def decode_stdio_frame(line: bytes) -> StdioFrame:
             cache=_cache_from(raw.get("cache")),
             maint_ops=_maint_ops_from(raw.get("maint_ops")),
         )
+    if kind == "maint_ack":
+        return MaintAckFrame(
+            op_id=_short(raw, "op_id"), feed_instance=_short(raw, "feed_instance"), ts_us=_int(raw, "ts_us")
+        )
+    if kind == "maint_result":
+        state = raw.get("state")
+        counts = raw.get("counts")
+        if state not in ("SUCCEEDED", "FAILED"):
+            raise WireError(WireCode.E_BAD_FRAME, f"invalid maint_result state: {state!r}")
+        if (
+            not isinstance(counts, dict)
+            or set(counts) != set(MAINT_COUNT_KEYS)
+            or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in counts.values())
+        ):
+            raise WireError(WireCode.E_BAD_FRAME, "maint_result counts must hold the seven non-negative counters")
+        code = raw.get("code")
+        if code is not None and (not isinstance(code, str) or not is_valid("short_str", code)):
+            raise WireError(WireCode.E_BAD_FRAME, "invalid maint_result code")
+        return MaintResultFrame(
+            op_id=_short(raw, "op_id"),
+            feed_instance=_short(raw, "feed_instance"),
+            state=cast(Literal["SUCCEEDED", "FAILED"], state),
+            summary=_short(raw, "summary"),
+            counts=tuple((k, int(counts[k])) for k in MAINT_COUNT_KEYS),
+            ts_us=_int(raw, "ts_us"),
+            code=code,
+        )
     raise UnknownStdioFrameKind(kind)
+
+
+def _short(raw: dict[str, Any], key: str) -> str:
+    value = raw.get(key)
+    if not isinstance(value, str) or not is_valid("short_str", value):
+        raise WireError(WireCode.E_BAD_FRAME, f"invalid {key}: {value!r}")
+    return value
+
+
+def _int(raw: dict[str, Any], key: str) -> int:
+    value = raw.get(key)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise WireError(WireCode.E_BAD_FRAME, f"invalid {key}: {value!r}")
+    return value
 
 
 def _cache_from(raw: object) -> DataCacheBriefView | None:

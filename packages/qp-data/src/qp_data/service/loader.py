@@ -344,6 +344,11 @@ class HistoryLoader:
         return out
 
 
+def chunk_days(days: Sequence[TradingDay], fetch_period: str, limits: LoaderLimits) -> list[list[TradingDay]]:
+    """The contiguous day runs `load_blocks` asks upstream for in one call each (same range limits)."""
+    return _chunks(days, fetch_period, limits)
+
+
 def windows_per_day(day: TradingDay, period: str) -> int:
     if period not in TRIGGER_PERIOD_MINUTES:
         return 1

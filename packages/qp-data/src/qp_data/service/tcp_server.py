@@ -45,7 +45,13 @@ from qp_data.client.protocol import (
     window_close_to_dict,
 )
 from qp_data.service.aggregator import SealedWindow
-from qp_data.service.inspect import INSPECT_MAX_FRAME_BYTES, INSPECT_REQUESTS, InspectContext, InspectError
+from qp_data.service.inspect import (
+    INSPECT_MAX_FRAME_BYTES,
+    INSPECT_REQUESTS,
+    InspectContext,
+    InspectError,
+    MaintStatus,
+)
 from qp_data.service.inspect import handle as handle_inspect
 from qp_data.service.read_path import Generation
 from qp_data.service.router import SourceRouter
@@ -131,6 +137,7 @@ class DataFeedServer:
         self._max_client_queue = max_client_queue
         self._max_window_cells = max_window_cells
         self.isolated_cnt: int = 0
+        self._maint: MaintStatus | None = None
 
         self._server: asyncio.Server | None = None
         self._addr: str | None = None
@@ -146,6 +153,10 @@ class DataFeedServer:
 
         self._router.add_status_listener(self._on_status_event)
         self._router.add_roll_listener(self._on_roll)
+
+    def attach_maint(self, maint: MaintStatus) -> None:
+        """Serve `maint_result_req` and the summary's maintenance fields from `maint` (read-only)."""
+        self._maint = maint
 
     @property
     def feed_instance(self) -> str:
@@ -598,6 +609,7 @@ class DataFeedServer:
             t_cut_us=self._t_of(None),
             isolated_conns=self.isolated_cnt,
             now_us=now,
+            maint=self._maint,
         )
         key, body = handle_inspect(ctx, msg_type, p)
         payload = {

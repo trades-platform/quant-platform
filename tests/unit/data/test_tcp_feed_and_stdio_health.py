@@ -684,7 +684,7 @@ def test_health_frames_carry_optional_cache_counters_and_maint_ops() -> None:
 
 def test_stdio_decoder_drops_bad_lines_alone_and_counts_unknown_kinds() -> None:
     good = json.dumps(_health_obj()).encode() + b"\n"
-    future = json.dumps({"kind": "maint_result", "op_id": "dm-1"}).encode() + b"\n"
+    future = json.dumps({"kind": "future_kind", "op_id": "dm-1"}).encode() + b"\n"
     chunk = b"{not json\n" + good + b'{"kind":"ready","x":1.5}\n' + future + b"[1]\n" + good
     decoder = StdioFrameDecoder()
     frames = decoder.feed(chunk)
