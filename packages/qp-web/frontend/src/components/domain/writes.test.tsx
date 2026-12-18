@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ReceiptFeed } from '@/hooks/useReceipts';
+import { ReceiptFeed, receiptFeed } from '@/hooks/useReceipts';
+import { blockingReceipt, useWriteGate } from '@/hooks/useWriteGate';
 import type { FetchLike } from '@/lib/api';
 import { parseStoredJson } from '@/lib/json';
 import type { VerStr } from '@/lib/num';
@@ -201,6 +202,83 @@ describe('domain/ConfirmWrite write pipeline', () => {
       />,
     );
     await waitFor(() => expect(screen.getByText(/存在未决 UNKNOWN 回执（web\.prev）/)).toBeTruthy());
+  });
+
+  it('an in-flight PENDING for the same (action, scope) blocks a non-C write in ConfirmWrite', async () => {
+    const h = createHarness({ views: { runtime_info: RUNTIME_INFO, operations: {}, risk_and_queues: {} } });
+    const ledger = new ReceiptLedger(memoryStorage());
+    ledger.add({
+      request_key: 'web.inflight',
+      action: 'withdraw',
+      scope_key: 'ACCOUNT:acc1',
+      state: 'PENDING',
+      web_instance: H32,
+      build_id: H64,
+      boot_seq: '7',
+    });
+    await renderLive(
+      h,
+      <ConfirmWrite
+        open
+        tier="B"
+        title="撤单"
+        scopeKey="ACCOUNT:acc1"
+        summary="-"
+        confirmLabel="确认"
+        write={{ route: 'withdraw', params: () => ({}), feed: new ReceiptFeed(ledger, { autoRecover: false }) }}
+        onCancel={() => undefined}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText(/存在发送中的回执（web\.inflight）/)).toBeTruthy());
+    expect((screen.getByRole('button', { name: '确认' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(h.posts.filter((p) => p.url.startsWith('/api/actions/'))).toHaveLength(0);
+  });
+
+  it('useWriteGate sees an in-flight PENDING: blocks a GLOBAL pause, never a narrow ACCOUNT pause', async () => {
+    const h = createHarness({ views: { runtime_info: RUNTIME_INFO, operations: {}, risk_and_queues: {} } });
+    new ReceiptLedger().add({
+      request_key: 'web.global-pending',
+      action: 'pause',
+      scope_key: 'GLOBAL',
+      state: 'PENDING',
+      web_instance: H32,
+      build_id: H64,
+      boot_seq: '7',
+    });
+    new ReceiptLedger().add({
+      request_key: 'web.acct-pending',
+      action: 'pause',
+      scope_key: 'ACCOUNT:acc1',
+      state: 'PENDING',
+      web_instance: H32,
+      build_id: H64,
+      boot_seq: '7',
+    });
+    function GateProbe({ scopeKey }: { scopeKey: string }) {
+      const gate = useWriteGate({ action: 'pause', scopeKey });
+      return <span data-testid={`gate-${scopeKey}`}>{gate.reason ?? 'OPEN'}</span>;
+    }
+    await renderLive(
+      h,
+      <>
+        <GateProbe scopeKey="GLOBAL" />
+        <GateProbe scopeKey="ACCOUNT:acc1" />
+      </>,
+    );
+    act(() => receiptFeed.refresh());
+    try {
+      await waitFor(() =>
+        expect(screen.getByTestId('gate-GLOBAL').textContent).toBe(
+          '存在发送中的回执（web.global-pending），禁止重复发送，请先查询回执',
+        ),
+      );
+      expect(screen.getByTestId('gate-ACCOUNT:acc1').textContent).not.toContain('web.acct-pending');
+      expect(blockingReceipt(receiptFeed.getSnapshot(), 'pause', 'GLOBAL')?.request_key).toBe('web.global-pending');
+      expect(blockingReceipt(receiptFeed.getSnapshot(), 'pause', 'ACCOUNT:acc1')).toBeNull();
+    } finally {
+      sessionStorage.clear();
+      act(() => receiptFeed.refresh());
+    }
   });
 });
 

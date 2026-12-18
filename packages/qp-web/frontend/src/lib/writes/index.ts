@@ -16,6 +16,7 @@ export {
   type WriteTier,
 } from './gate';
 export {
+  findBlockingReceipt,
   isNarrowStop,
   ORPHANED_PENDING_NOTE,
   RECEIPT_POLL_DELAYS_MS,

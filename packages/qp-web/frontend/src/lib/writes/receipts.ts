@@ -131,16 +131,29 @@ export class ReceiptLedger {
    * global/lifecycle write and stays blocked like the others. A PRIOR_BOOT audit outcome is resolved and never blocks.
    */
   blocking(action: string, scopeKey: string): ReceiptRecord | null {
-    if (isNarrowStop(action, scopeKey)) return null;
-    return (
-      this.list().find(
-        (r) =>
-          (r.state === 'PENDING' || (r.state === 'UNKNOWN' && r.audit_outcome !== 'PRIOR_BOOT')) &&
-          r.action === action &&
-          r.scope_key === scopeKey,
-      ) ?? null
-    );
+    return findBlockingReceipt(this.list(), action, scopeKey);
   }
+}
+
+/**
+ * The single blocking predicate shared by `ReceiptLedger.blocking()` and the React write gate: an unresolved receipt
+ * (PENDING still in flight, or UNKNOWN without a PRIOR_BOOT outcome) for the same (action, scope_key) blocks a
+ * re-send, except for narrow protective stops (`isNarrowStop`).
+ */
+export function findBlockingReceipt(
+  receipts: readonly ReceiptRecord[],
+  action: string,
+  scopeKey: string,
+): ReceiptRecord | null {
+  if (isNarrowStop(action, scopeKey)) return null;
+  return (
+    receipts.find(
+      (r) =>
+        (r.state === 'PENDING' || (r.state === 'UNKNOWN' && r.audit_outcome !== 'PRIOR_BOOT')) &&
+        r.action === action &&
+        r.scope_key === scopeKey,
+    ) ?? null
+  );
 }
 
 export const ORPHANED_PENDING_NOTE = '页面在等待执行响应时被刷新：结果未知，请查回执';
