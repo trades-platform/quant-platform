@@ -1,10 +1,96 @@
-import { Link } from 'react-router';
+import { ArrowRight, Gauge, History, Layers, Radio, RadioTower, Wrench } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router';
 
+import { KeyValueList } from '@/components/domain/KeyValueList';
+import { Num } from '@/components/domain/Num';
 import { PageMasthead } from '@/components/domain/PageMasthead';
+import { useViewFrame, ViewFrame } from '@/components/domain/ViewFrame';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
+import { UiIcon } from '@/components/ui/UiIcon';
+import { useView } from '@/hooks/useRealtime';
 import { DATA_MODULE_HREF } from '@/lib/domain';
+import { fmtTsUs } from '@/lib/time';
+import type { RuntimeInfoData } from '@/types/wire';
+
+import { PlannedSection } from './PlannedSection';
+import { SourceRole, SourceStatus } from './sourceColumns';
+
+const TABS = [
+  { value: 'overview', label: '概览' },
+  { value: 'history', label: '历史缓存' },
+  { value: 'live', label: '当日实时' },
+  { value: 'staging', label: '暂存与前缀' },
+  { value: 'ops', label: '维护记录' },
+] as const;
+
+type SourceTab = (typeof TABS)[number]['value'];
+
+function parseTab(raw: string | null): SourceTab {
+  return TABS.find((t) => t.value === raw)?.value ?? 'overview';
+}
+
+function SourceOverview({ sourceId }: { sourceId: string }) {
+  const slot = useView<RuntimeInfoData>('runtime_info');
+  const d = slot.data;
+  const frame = useViewFrame(slot);
+  const s = d?.data.sources.find((x) => x.source_id === sourceId);
+  return (
+    <ViewFrame
+      {...frame}
+      className="qp-panel-quiet"
+      testId="source-overview"
+      title={
+        <>
+          <UiIcon icon={RadioTower} size={16} />
+          <span>行情源概览</span>
+        </>
+      }
+      actions={
+        <Link to={DATA_MODULE_HREF} className="qp-section-link" data-testid="link-read-through">
+          <span>去 qp-data 内部页做读穿查询</span>
+          <UiIcon icon={ArrowRight} size={14} />
+        </Link>
+      }
+    >
+      {d ? (
+        s ? (
+          <KeyValueList
+            testId="source-health"
+            rows={[
+              ['源', <code>{s.source_id}</code>],
+              ['角色', <SourceRole source={s} />],
+              ['状态', <SourceStatus source={s} />],
+              ['src_gen', <Num value={s.src_gen ?? null} />],
+              ['延迟 ms', <Num value={s.lag_ms} />],
+              ['重连', <Num value={s.reconnects ?? null} />],
+              ['订阅标的', <Num value={s.subscribed_symbols ?? null} />],
+              ['最近接收', <span className="qp-ts">{fmtTsUs(s.last_recv_us)}</span>],
+              ['最近错误', s.last_error ?? null],
+            ]}
+          />
+        ) : (
+          <div data-testid="source-unreported">
+            <p className="qp-module-quiet">qp-data 未报告该行情源（可能已重启、已换源或 qp-data 未运行）</p>
+            <Link to={DATA_MODULE_HREF} className="qp-section-link">
+              返回 qp-data 内部页
+            </Link>
+          </div>
+        )
+      ) : null}
+    </ViewFrame>
+  );
+}
 
 /** `/modules/data/sources/:sourceId`: one qp-data market-data source (id already validated by the route matcher). */
 export function DataSourcePage({ sourceId }: { sourceId: string }) {
+  const [params, setParams] = useSearchParams();
+  const tab = parseTab(params.get('tab'));
+  const onTab = (value: string) => {
+    const next = new URLSearchParams(params);
+    if (value === 'overview') next.delete('tab');
+    else next.set('tab', value);
+    setParams(next, { replace: true });
+  };
   return (
     <section aria-label={`行情源 ${sourceId}`} className="qp-page" data-testid="data-source-page">
       <PageMasthead
@@ -23,6 +109,44 @@ export function DataSourcePage({ sourceId }: { sourceId: string }) {
         }
         title={sourceId}
       />
+
+      <Tabs value={tab} onValueChange={onTab}>
+        <TabsList aria-label={`行情源 ${sourceId} 分区`}>
+          {TABS.map((t) => (
+            <TabsTrigger key={t.value} value={t.value} data-testid={`source-tab-${t.value}`}>
+              {t.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent value="overview">
+          <div className="qp-stack">
+            <SourceOverview sourceId={sourceId} />
+            <PlannedSection
+              id="source-caps"
+              icon={Gauge}
+              title="源能力与封窗统计"
+              detail="绑定/兜底、外部/可信、heavy_gate、原生周期、上卷对、复权模式与水位能力"
+            />
+          </div>
+        </TabsContent>
+        <TabsContent value="history">
+          <PlannedSection
+            id="history"
+            icon={History}
+            title="历史缓存"
+            detail="按序列查看已缓存与已淘汰的日块和缓存行（不读穿），并对当前绑定的 SIGNAL 源手动校验重拉（VERIFY）或预热（PREFETCH）"
+          />
+        </TabsContent>
+        <TabsContent value="live">
+          <PlannedSection id="live" icon={Radio} title="当日实时 Live(D)" detail="当日已封窗口的序列与行（含 publish_seq），只读" />
+        </TabsContent>
+        <TabsContent value="staging">
+          <PlannedSection id="staging" icon={Layers} title="暂存与当日前缀" detail="盘后暂存块与当日前缀，只读" />
+        </TabsContent>
+        <TabsContent value="ops">
+          <PlannedSection id="source-maint" icon={Wrench} title="维护记录" detail="本源的 VERIFY / PREFETCH 长动作与逐日明细" />
+        </TabsContent>
+      </Tabs>
     </section>
   );
 }

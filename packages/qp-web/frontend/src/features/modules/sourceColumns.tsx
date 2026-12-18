@@ -1,0 +1,96 @@
+// qp-data tables shared by /modules and /modules/data: market-data sources (source_id drills down) and subscribers.
+
+import type { ColumnDef } from '@tanstack/react-table';
+import { RadioTower } from 'lucide-react';
+import { Link } from 'react-router';
+
+import { DataTable } from '@/components/domain/DataTable';
+import { Num } from '@/components/domain/Num';
+import { StatusDot, StatusPill } from '@/components/domain/StatusPill';
+import { frameIsStale, useViewFrame, ViewFrame } from '@/components/domain/ViewFrame';
+import { UiIcon } from '@/components/ui/UiIcon';
+import { useView } from '@/hooks/useRealtime';
+import { dataSourceHref, SOURCE_ID_RE } from '@/lib/domain';
+import { decSortingFn } from '@/lib/num';
+import { fmtTsUs } from '@/lib/time';
+import type { DataSubscribersData, RuntimeInfoData } from '@/types/wire';
+
+export type DataSource = RuntimeInfoData['data']['sources'][number];
+type Subscriber = DataSubscribersData['items'][number];
+
+const ts = (us: string | null | undefined) => <span className="qp-ts">{fmtTsUs(us ?? null)}</span>;
+
+/** A source id the router would reject renders as plain text instead of a link that would 404 or throw. */
+export function SourceIdCell({ id }: { id: string }) {
+  return SOURCE_ID_RE.test(id) ? (
+    <Link to={dataSourceHref(id)} className="qp-rail-link" data-testid={`link-source-${id}`}>
+      {id}
+    </Link>
+  ) : (
+    <code>{id}</code>
+  );
+}
+
+export function SourceRole({ source: s }: { source: DataSource }) {
+  const bad = s.status !== 'OK';
+  return (
+    <span className="qp-role" data-role={s.role}>
+      {s.role}
+      {bad ? (s.role === 'SIGNAL' ? ' · 仅影响信号，不冻账户' : ' · 阻塞 qp-exec 定价') : ''}
+    </span>
+  );
+}
+
+export function SourceStatus({ source: s }: { source: DataSource }) {
+  if (s.status === 'OK') return <StatusDot tone="ok" text="OK" />;
+  return <StatusPill kind={s.role === 'REFERENCE' ? 'DANGER' : 'WARN'} text={s.status} />;
+}
+
+export const SOURCE_COLUMNS: ColumnDef<DataSource, unknown>[] = [
+  { accessorKey: 'source_id', header: '源', cell: (c) => <SourceIdCell id={c.row.original.source_id} /> },
+  { accessorKey: 'role', header: '角色', cell: (c) => <SourceRole source={c.row.original} /> },
+  { accessorKey: 'status', header: '状态', cell: (c) => <SourceStatus source={c.row.original} /> },
+  { accessorKey: 'src_gen', header: 'src_gen', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.src_gen} /> },
+  { accessorKey: 'lag_ms', header: '延迟 ms', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.lag_ms} /> },
+  { accessorKey: 'reconnects', header: '重连', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.reconnects} /> },
+  {
+    accessorKey: 'subscribed_symbols',
+    header: '订阅标的',
+    sortingFn: decSortingFn,
+    meta: { numeric: true },
+    cell: (c) => <Num value={c.row.original.subscribed_symbols} />,
+  },
+  { id: 'recv', header: '最近接收', enableSorting: false, cell: (c) => ts(c.row.original.last_recv_us) },
+  { accessorKey: 'last_error', header: '最近错误', cell: (c) => c.row.original.last_error ?? '—' },
+];
+
+const SUBSCRIBER_COLUMNS: ColumnDef<Subscriber, unknown>[] = [
+  { accessorKey: 'strategy_id', header: '策略', cell: (c) => <code>{c.row.original.strategy_id}</code> },
+  { accessorKey: 'queue_depth', header: '队列', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.queue_depth} /> },
+  { accessorKey: 'dropped_cnt', header: '丢弃', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.dropped_cnt} /> },
+  { id: 'delivered', header: '最近送达', enableSorting: false, cell: (c) => ts(c.row.original.last_delivered_us) },
+];
+
+export function SubscribersSection() {
+  const slot = useView<DataSubscribersData>('data_subscribers');
+  const items = slot.data?.items ?? [];
+  const frame = useViewFrame(slot, { isEmpty: items.length === 0 });
+  return (
+    <ViewFrame
+      {...frame}
+      className="qp-panel-quiet"
+      testId="subscribers"
+      title={
+        <>
+          <UiIcon icon={RadioTower} size={16} />
+          <span>qp-data 订阅者</span>
+          <span className="qp-section-count">{items.length}</span>
+          {slot.data?.next_cursor ? <StatusPill kind="STALE" text="仅首页（更多订阅者未展开）" /> : null}
+        </>
+      }
+      emptyText="当前没有策略订阅 qp-data"
+    >
+      <DataTable data={items} columns={SUBSCRIBER_COLUMNS} getRowId={(r) => r.strategy_id} label="qp-data 订阅者" stale={frameIsStale(frame.state)} />
+    </ViewFrame>
+  );
+}
