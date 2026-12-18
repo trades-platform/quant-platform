@@ -8,6 +8,7 @@ import { DataTable } from '@/components/domain/DataTable';
 import { Num } from '@/components/domain/Num';
 import { StatusDot, StatusPill } from '@/components/domain/StatusPill';
 import { frameIsStale, useViewFrame, ViewFrame } from '@/components/domain/ViewFrame';
+import { Badge } from '@/components/ui/Badge';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { useView } from '@/hooks/useRealtime';
 import { dataSourceHref, SOURCE_ID_RE } from '@/lib/domain';
@@ -64,8 +65,24 @@ export const SOURCE_COLUMNS: ColumnDef<DataSource, unknown>[] = [
   { accessorKey: 'last_error', header: '最近错误', cell: (c) => c.row.original.last_error ?? '—' },
 ];
 
+/** qp-web's own read-only inspector connections (`qp-web-…`) are shown as they are, tagged, never hidden. */
+export const WEB_INSPECTOR_PREFIX = 'qp-web-';
+
+function SubscriberId({ id }: { id: string }) {
+  return (
+    <span className="inline-flex items-center gap-2">
+      <code>{id}</code>
+      {id.startsWith(WEB_INSPECTOR_PREFIX) ? (
+        <Badge title="qp-web 的只读检视短连接：仅在一次查询期间出现" tone="neutral">
+          Web 检视
+        </Badge>
+      ) : null}
+    </span>
+  );
+}
+
 const SUBSCRIBER_COLUMNS: ColumnDef<Subscriber, unknown>[] = [
-  { accessorKey: 'strategy_id', header: '策略', cell: (c) => <code>{c.row.original.strategy_id}</code> },
+  { accessorKey: 'strategy_id', header: '策略 / 客户端', cell: (c) => <SubscriberId id={c.row.original.strategy_id} /> },
   { accessorKey: 'queue_depth', header: '队列', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.queue_depth} /> },
   { accessorKey: 'dropped_cnt', header: '丢弃', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.dropped_cnt} /> },
   { id: 'delivered', header: '最近送达', enableSorting: false, cell: (c) => ts(c.row.original.last_delivered_us) },

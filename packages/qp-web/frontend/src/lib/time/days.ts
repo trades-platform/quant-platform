@@ -31,3 +31,13 @@ export function calendarSpanDays(start: string, end: string): number | null {
 export function dateInputToDay(value: string): string {
   return /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value) ? value.replaceAll('-', '') : '';
 }
+
+/** A non-negative microsecond duration (decimal string) as `N s` / `N.NNN s` / `N ms`; anything else -> '—'. */
+export function fmtDurationUs(us: string | null | undefined): string {
+  if (typeof us !== 'string' || !/^(0|[1-9][0-9]*)$/.test(us)) return '—';
+  const v = BigInt(us);
+  if (v % 1_000_000n === 0n) return `${v / 1_000_000n} s`;
+  if (v % 1_000n === 0n && v < 1_000_000n) return `${v / 1_000n} ms`;
+  const ms = v / 1_000n;
+  return `${ms / 1_000n}.${(ms % 1_000n).toString().padStart(3, '0')} s`;
+}

@@ -25,21 +25,91 @@ export interface DataMaintBrief {
   readonly finished_us: string | null;
 }
 
+/** `DataCapsView`: what the source declares (sorted lists). */
+export interface DataCapsView {
+  readonly roles: readonly string[];
+  readonly heavy_gate: boolean;
+  readonly max_symbols_per_call: string;
+  readonly has_native_seq: boolean;
+  readonly supports_tick_history: boolean;
+  readonly supports_download: boolean;
+  readonly native_bar_periods: readonly string[];
+  readonly rollup_pairs: readonly (readonly [string, string])[];
+  readonly supported_adjust_modes: readonly string[];
+}
+
 export interface DataInspectSourceDetail {
   readonly source_id: string;
   readonly role: 'SIGNAL' | 'REFERENCE';
+  readonly is_external: boolean;
   readonly bound_signal: boolean;
   readonly fallback: boolean;
-  readonly caps: { readonly heavy_gate: boolean; readonly supported_adjust_modes: readonly string[] };
+  readonly supports_watermark: boolean;
+  readonly health: {
+    readonly status: string;
+    readonly lag_ms: string | null;
+    readonly last_recv_us: string | null;
+    readonly last_error?: string | null;
+  };
+  /** Windows this source sealed by watermark / by deadline, and late arrivals (counts). */
+  readonly sealed_watermark: string;
+  readonly sealed_deadline: string;
+  readonly late_count: string;
+  readonly caps: DataCapsView;
 }
 
-/** The fields of `DataInspectSummary` the console reads (the body carries more). */
+export interface HistoryStoreStats {
+  readonly rows: string;
+  readonly max_rows: string;
+  readonly digests: string;
+  readonly max_digests: string;
+  readonly series: string;
+  readonly evicted_only_series: string;
+  readonly blocks: string;
+  readonly max_read_rows: string;
+  readonly staging_blocks: string;
+  readonly prefix_series: string;
+  readonly guard_verified: string;
+  readonly guard_provisional: string;
+  readonly guard_failures: string;
+  readonly promoted: string;
+  readonly stage_rejected: string;
+}
+
+export interface DataScheduleStats {
+  readonly history_warm_days: string;
+  readonly post_close_delay_us: string;
+  readonly pre_open_ready_hms: string;
+  readonly front_warm_series: string;
+  readonly post_close_done_day: string | null;
+  readonly pre_open_done_day: string | null;
+}
+
+/** qp-data caps the summary's `sources` at this many entries. */
+export const SUMMARY_SOURCES_MAX = 16;
+
+/** `DataInspectSummary`: one time-point snapshot of the qp-data instance. Integers are decimal strings. */
 export interface DataInspectSummaryBody {
   readonly feed_instance: string;
   readonly run_id: string;
+  readonly as_of_us: string;
+  /** The read anchor day D (null: the calendar does not cover today). */
   readonly day: string | null;
+  readonly day_rolls: string;
+  readonly epoch_seq: string;
+  readonly current_seq: string;
+  readonly t_cut_us: string;
+  readonly allowed_lateness_us: string;
   readonly bound_signal_source: string | null;
   readonly sources: readonly DataInspectSourceDetail[];
+  readonly history: HistoryStoreStats;
+  readonly live: { readonly series: string; readonly rows: string; readonly gaps: string; readonly max_bars_per_series: string };
+  readonly loader: { readonly concurrency: string; readonly inflight: string; readonly upstream_calls: string };
+  readonly schedule: DataScheduleStats;
+  readonly subscribed_symbols: string;
+  readonly observed_symbols: string;
+  readonly dropped_off_day: string;
+  readonly isolated_conns: string;
   readonly maint_ops: readonly string[];
   readonly maint_active: string | null;
   readonly maint_recent: readonly DataMaintBrief[];
@@ -122,6 +192,8 @@ async function getInspect<T>(
   signal: AbortSignal | undefined,
   fetchImpl: FetchLike,
 ): Promise<DataInspectReply<T>> {
+  // Cancelled while queued behind another inspection: never sent.
+  if (signal?.aborted) return { kind: 'network' };
   let resp: Response;
   try {
     resp = await fetchImpl(path, {
@@ -162,7 +234,12 @@ export function getDataInspectSummary(
   return serial(() =>
     getInspect<DataInspectSummaryBody>(
       DATA_INSPECT_SUMMARY_PATH,
-      (b) => typeof b['feed_instance'] === 'string' && Array.isArray(b['maint_recent']) && Array.isArray(b['sources']),
+      (b) =>
+        typeof b['feed_instance'] === 'string' &&
+        Array.isArray(b['maint_recent']) &&
+        Array.isArray(b['sources']) &&
+        typeof b['history'] === 'object' &&
+        typeof b['schedule'] === 'object',
       signal,
       fetchImpl,
     ),

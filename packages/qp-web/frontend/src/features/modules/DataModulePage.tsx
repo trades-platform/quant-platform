@@ -1,4 +1,4 @@
-import { CalendarClock, DatabaseZap, RadioTower, SearchCode, ServerCog, Wrench } from 'lucide-react';
+import { CalendarClock, Clock3, DatabaseZap, Gauge, RadioTower, SearchCode, ServerCog, Wrench } from 'lucide-react';
 import { Link } from 'react-router';
 
 import { DataTable } from '@/components/domain/DataTable';
@@ -17,22 +17,25 @@ import type { RuntimeInfoData } from '@/types/wire';
 import { DataBarExplorer } from './DataBarExplorer';
 import { DataMaintLog } from './DataMaintLog';
 import { CHILD_COLUMNS, ModuleCard } from './ModulesPage';
-import { PlannedSection } from './PlannedSection';
 import { SOURCE_COLUMNS, SubscribersSection } from './sourceColumns';
-import { useDataSummary } from './useDataSummary';
+import {
+  CacheOverview,
+  ScheduleRows,
+  SourceCapsTable,
+  sourcesTruncatedBadge,
+  SummaryClockRows,
+  summaryLine,
+  SummaryPanel,
+  SummaryRefresh,
+} from './summaryPanels';
+import { SUMMARY_REFRESH_MS, useDataSummary } from './useDataSummary';
 
 const sha12 = (sha: string) => `${sha.slice(0, 12)}…`;
 
-/** Every data_maint operation; starting one happens on the bound source's page. */
-function MaintLogSection() {
-  // The summary only expands existing operations: nothing is read from qp-data while there are none.
-  const summary = useDataSummary({ onlyWithOps: true });
-  return <DataMaintLog summary={summary} testId="maint-log" />;
-}
-
 /**
- * `/modules/data`: what qp-exec already reports about qp-data (instance, child process, sources, subscribers), the
- * read-through bar explorer and the restart action. Cache inspection and maintenance are fixed placeholders.
+ * `/modules/data`: what qp-exec reports about qp-data (instance, child process, sources, subscribers) next to the
+ * qp-data inspection summary (read anchor and sequence numbers, source capabilities, cache overview, schedule), the
+ * read-through bar explorer, the restart action and the maintenance log.
  */
 export function DataModulePage() {
   const slot = useView<RuntimeInfoData>('runtime_info');
@@ -41,6 +44,7 @@ export function DataModulePage() {
   const stale = frameIsStale(frame.state);
   const webSettings = useWebSettings();
   const dataChildren = d?.children.filter((c) => c.kind === 'data') ?? [];
+  const summary = useDataSummary({ autoRefreshMs: SUMMARY_REFRESH_MS });
   return (
     <section aria-label="qp-data 内部" className="qp-page" data-testid="data-module-page">
       <PageMasthead
@@ -50,6 +54,8 @@ export function DataModulePage() {
           </Link>
         }
         title="qp-data 内部"
+        sub={summaryLine(summary)}
+        actions={<SummaryRefresh summary={summary} />}
       />
 
       <div className="qp-stack">
@@ -97,9 +103,17 @@ export function DataModulePage() {
           ) : null}
         </ViewFrame>
 
+        <SummaryPanel summary={summary} testId="data-clock" title="读锚与序号" icon={Clock3}>
+          {(body) => <SummaryClockRows body={body} />}
+        </SummaryPanel>
+
         <SubSection testId="data-sources" icon={RadioTower} title="行情源" stale={stale} sampleUs={frame.sampleUs}>
           <DataTable data={d?.data.sources ?? []} columns={SOURCE_COLUMNS} getRowId={(s) => s.source_id} label="行情源" stale={stale} emptyText="qp-data 未报告任何行情源" />
         </SubSection>
+
+        <SummaryPanel summary={summary} testId="data-source-caps" title="行情源能力与封窗统计" icon={Gauge} badge={sourcesTruncatedBadge}>
+          {(body) => <SourceCapsTable body={body} />}
+        </SummaryPanel>
 
         <SubscribersSection />
 
@@ -120,14 +134,13 @@ export function DataModulePage() {
           </div>
         </section>
 
-        <PlannedSection
-          id="cache-overview"
-          icon={DatabaseZap}
-          title="缓存总览"
-          detail="HistoryStore、Live(D)、暂存区与当日前缀的容量和计数，锚日守卫与加载器状态"
-        />
-        <PlannedSection id="schedule" icon={CalendarClock} title="定时任务" detail="盘后暂存、盘前预热的日期与参数" />
-        <MaintLogSection />
+        <SummaryPanel summary={summary} testId="cache-overview" title="缓存总览" icon={DatabaseZap}>
+          {(body) => <CacheOverview body={body} />}
+        </SummaryPanel>
+        <SummaryPanel summary={summary} testId="schedule" title="定时任务" icon={CalendarClock}>
+          {(body) => <ScheduleRows body={body} />}
+        </SummaryPanel>
+        <DataMaintLog summary={summary} testId="maint-log" />
       </div>
     </section>
   );

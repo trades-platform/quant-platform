@@ -2,12 +2,11 @@
 // The form is edited outside the confirm dialog; opening the review pins run_id + feed_instance + the parameters and
 // freezes the request_key, so any later change means cancelling and reviewing again.
 
-import { RefreshCw, ShieldCheck } from 'lucide-react';
+import { ShieldCheck } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 
 import { ConfirmWrite } from '@/components/domain/ConfirmWrite';
 import { WriteButton, type WriteButtonGate } from '@/components/domain/WriteButton';
-import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { NativeSelect } from '@/components/ui/NativeSelect';
 import { UiIcon } from '@/components/ui/UiIcon';
@@ -134,11 +133,11 @@ export function DataMaintPanel({ sourceId, summary }: { sourceId: string; summar
 
   // Area-level refusal: the console cannot prove this page is the bound SIGNAL source.
   const areaBlock =
-    body === null
-      ? summary.phase === 'error'
-        ? `无法确认当前绑定的 SIGNAL 源（qp-data 检视摘要不可用：${summary.errorCode ?? '未知'}）`
-        : '正在读取 qp-data 检视摘要…'
-      : bound !== sourceId
+    summary.errorCode !== null
+      ? `无法确认当前绑定的 SIGNAL 源（qp-data 检视摘要不可用：${summary.errorCode}）`
+      : body === null
+        ? '正在读取 qp-data 检视摘要…'
+        : bound !== sourceId
         ? `只能维护当前绑定的 SIGNAL 源（当前绑定：${bound ?? '无'}）`
         : null;
   const precondition =
@@ -198,10 +197,6 @@ export function DataMaintPanel({ sourceId, summary }: { sourceId: string; summar
           <span>手动维护（校验重拉 / 预热）</span>
           {bound ? <span className="qp-section-count">绑定 SIGNAL 源 {bound}</span> : null}
         </h2>
-        <Button size="sm" onClick={summary.refresh} disabled={summary.phase === 'loading'} data-testid="data-maint-refresh">
-          <UiIcon icon={RefreshCw} size={14} />
-          <span>刷新摘要</span>
-        </Button>
       </div>
       <p className="qp-module-quiet">
         只作用于读锚日 D 之前已定稿的整日历史块；不编辑任何 Bar、不改当日实时数据。仅当前绑定的 SIGNAL 源可维护。

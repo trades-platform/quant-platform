@@ -9,6 +9,7 @@ import { fixtureEngine, FX_NOW_US } from '@/test/fixtureEngine';
 
 import { DataModulePage } from './DataModulePage';
 import { DataSourcePage } from './DataSourcePage';
+import { summaryEnvelope } from './inspect.testkit';
 
 const T = FX_NOW_US;
 const obs = (state: string) => ({ state, sampled_us: T });
@@ -67,9 +68,14 @@ function LocationProbe() {
   return <output data-testid="location">{`${loc.pathname}${loc.search}`}</output>;
 }
 
-async function renderAt(path: string, views: Record<string, unknown> = VIEWS) {
+type Reply = () => Response;
+const jsonReply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+async function renderAt(path: string, views: Record<string, unknown> = VIEWS, summary: Reply = () => jsonReply(summaryEnvelope())) {
   const other: string[] = [];
-  const globalFetch = vi.spyOn(globalThis, 'fetch');
+  const globalFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) =>
+    String(input) === '/api/data/inspect/summary' ? summary() : jsonReply({ origin: 'web', code: 'E_NOT_FOUND' }, 404),
+  );
   onTestFinished(() => globalFetch.mockRestore());
   const fx = fixtureEngine(views, {
     other: (url) => {
@@ -126,16 +132,14 @@ describe('/modules/data', () => {
     await waitReady('subscribers');
     expect(screen.getByTestId('data-read-through').querySelector('[data-testid="data-bar-explorer"]')).not.toBeNull();
     expect(screen.getByTestId('write-data-restart-data-page')).toBeTruthy();
-    for (const id of ['cache-overview', 'schedule']) {
-      expect(screen.getByTestId(`planned-${id}`).textContent).toContain(PLANNED);
-      expect(within(screen.getByTestId(`planned-${id}`)).queryByRole('button')).toBeNull();
-    }
-    expect(screen.queryByTestId('planned-maint-log')).toBeNull();
+    for (const id of ['cache-overview', 'schedule', 'maint-log']) expect(screen.queryByTestId(`planned-${id}`)).toBeNull();
     await waitFor(() => expect(screen.getByTestId('maint-log').getAttribute('data-state')).toBe('empty'));
     expect(screen.getByTestId('maint-log').textContent).toContain('尚无维护操作');
     expect(other).toEqual([]);
-    // Only the explorer's defaults: without any data_maint operation nothing is read from qp-data.
-    expect(new Set(globalFetch.mock.calls.map(([url]) => String(url)))).toEqual(new Set(['/api/web/settings']));
+    // The explorer's defaults and the inspection summary; never a bar read-through.
+    expect(new Set(globalFetch.mock.calls.map(([url]) => String(url)))).toEqual(
+      new Set(['/api/web/settings', '/api/data/inspect/summary']),
+    );
   });
 
   it('keeps the quiet module state and the restart action when qp-data is DISABLED', async () => {
@@ -162,7 +166,7 @@ describe('/modules/data/sources/:sourceId', () => {
     expect(within(health).getByText('12')).toBeTruthy();
     expect(screen.getByTestId('link-read-through').getAttribute('href')).toBe('/modules/data');
     expect(screen.queryByTestId('data-bar-explorer')).toBeNull();
-    expect(screen.getByTestId('planned-source-caps').textContent).toContain(PLANNED);
+    expect(screen.queryByTestId('planned-source-caps')).toBeNull();
     expect(screen.getByTestId('data-source-page').textContent).not.toContain('config_sha256');
   });
 
@@ -177,11 +181,15 @@ describe('/modules/data/sources/:sourceId', () => {
     ['?tab=history', 'planned-history'],
     ['?tab=live', 'planned-live'],
     ['?tab=staging', 'planned-staging'],
-    ['?tab=bogus', 'planned-source-caps'],
-    ['', 'planned-source-caps'],
   ])('%s opens %s', async (search, testId) => {
     await renderAt(`/modules/data/sources/tickflow_cn${search}`);
     expect(screen.getByTestId(testId).textContent).toContain(PLANNED);
+  });
+
+  it.each(['?tab=bogus', ''])('%s falls back to the overview', async (search) => {
+    await renderAt(`/modules/data/sources/tickflow_cn${search}`);
+    expect(screen.getByTestId('source-overview')).toBeTruthy();
+    expect(screen.getByTestId('source-caps')).toBeTruthy();
   });
 
   it('?tab=ops opens the maintenance panel and log instead of a placeholder', async () => {
@@ -191,7 +199,7 @@ describe('/modules/data/sources/:sourceId', () => {
     expect(screen.queryByTestId('planned-source-maint')).toBeNull();
   });
 
-  it('switches tabs through ?tab=; placeholder tabs issue no request', async () => {
+  it('switches tabs through ?tab=; tabs issue no request beyond the page summary', async () => {
     const { fx, other, globalFetch } = await renderAt('/modules/data/sources/tickflow_cn');
     await waitReady('source-overview');
     const fetched = [...fx.fetched];
@@ -208,12 +216,12 @@ describe('/modules/data/sources/:sourceId', () => {
     fireEvent.mouseDown(screen.getByTestId('source-tab-overview'), { button: 0 });
     await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/modules/data/sources/tickflow_cn'));
     await waitReady('source-overview');
-    expect(new Set(fx.fetched)).toEqual(new Set(['runtime_info']));
+    expect(new Set(fx.fetched)).toEqual(new Set(['runtime_info', 'operations']));
     expect(other).toEqual([]);
-    expect(globalFetch).not.toHaveBeenCalled();
     fireEvent.mouseDown(screen.getByTestId('source-tab-ops'), { button: 0 });
     await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/modules/data/sources/tickflow_cn?tab=ops'));
     expect(screen.getByTestId('data-maint-panel')).toBeTruthy();
-    await waitFor(() => expect(globalFetch.mock.calls.map(([url]) => String(url))).toEqual(['/api/data/inspect/summary']));
+    // One summary for the whole page (read on mount), whatever tab is open.
+    expect(globalFetch.mock.calls.map(([url]) => String(url))).toEqual(['/api/data/inspect/summary']);
   });
 });

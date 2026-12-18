@@ -8,6 +8,7 @@ import { createHarness, json, renderLive, untilReady, type Harness } from '@/com
 import { makeMeta } from '@/components/domain/writes.testkit';
 
 import { DataModulePage } from './DataModulePage';
+import { summaryEnvelope } from './inspect.testkit';
 import { DataSourcePage } from './DataSourcePage';
 
 const OP_A = `dm-${'a'.repeat(24)}`;
@@ -51,30 +52,7 @@ const brief = (opId: string, sourceId: string, over: Record<string, unknown> = {
   ...over,
 });
 
-function summary(over: Record<string, unknown> = {}) {
-  return {
-    origin: 'data',
-    feed_instance: 'qpd-1',
-    run_id: '7:3',
-    as_of_us: '5',
-    generation: { day: '20261218', rolls: '0' },
-    request: {},
-    body: {
-      feed_instance: 'qpd-1',
-      run_id: '7:3',
-      day: '20261218',
-      bound_signal_source: 'tickflow_cn',
-      sources: [
-        { source_id: 'tickflow_cn', role: 'SIGNAL', bound_signal: true, fallback: false, caps: { heavy_gate: false, supported_adjust_modes: ['FRONT_RATIO', 'NONE'] } },
-        { source_id: 'qmt_qpd', role: 'SIGNAL', bound_signal: false, fallback: true, caps: { heavy_gate: true, supported_adjust_modes: ['NONE'] } },
-      ],
-      maint_ops: ['PREFETCH', 'VERIFY'],
-      maint_active: null,
-      maint_recent: [],
-      ...over,
-    },
-  };
-}
+const summary = summaryEnvelope;
 
 const longOp = (id: string, state: string, phase: string, reason: string | null = null) => ({
   operation_id: id,

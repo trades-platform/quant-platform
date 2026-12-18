@@ -16,7 +16,8 @@ import { DataMaintLog } from './DataMaintLog';
 import { DataMaintPanel } from './DataMaintPanel';
 import { PlannedSection } from './PlannedSection';
 import { SourceRole, SourceStatus } from './sourceColumns';
-import { useDataSummary } from './useDataSummary';
+import { SourceCapsRows, summaryLine, SummaryPanel, SummaryRefresh } from './summaryPanels';
+import { SUMMARY_REFRESH_MS, useDataSummary, type DataSummaryState } from './useDataSummary';
 
 const TABS = [
   { value: 'overview', label: '概览' },
@@ -84,8 +85,7 @@ function SourceOverview({ sourceId }: { sourceId: string }) {
   );
 }
 
-function SourceMaintTab({ sourceId }: { sourceId: string }) {
-  const summary = useDataSummary();
+function SourceMaintTab({ sourceId, summary }: { sourceId: string; summary: DataSummaryState }) {
   return (
     <div className="qp-stack">
       <DataMaintPanel sourceId={sourceId} summary={summary} />
@@ -96,6 +96,7 @@ function SourceMaintTab({ sourceId }: { sourceId: string }) {
 
 /** `/modules/data/sources/:sourceId`: one qp-data market-data source (id already validated by the route matcher). */
 export function DataSourcePage({ sourceId }: { sourceId: string }) {
+  const summary = useDataSummary({ autoRefreshMs: SUMMARY_REFRESH_MS });
   const [params, setParams] = useSearchParams();
   const tab = parseTab(params.get('tab'));
   const onTab = (value: string) => {
@@ -121,6 +122,8 @@ export function DataSourcePage({ sourceId }: { sourceId: string }) {
           </>
         }
         title={sourceId}
+        sub={summaryLine(summary)}
+        actions={<SummaryRefresh summary={summary} />}
       />
 
       <Tabs value={tab} onValueChange={onTab}>
@@ -134,12 +137,9 @@ export function DataSourcePage({ sourceId }: { sourceId: string }) {
         <TabsContent value="overview">
           <div className="qp-stack">
             <SourceOverview sourceId={sourceId} />
-            <PlannedSection
-              id="source-caps"
-              icon={Gauge}
-              title="源能力与封窗统计"
-              detail="绑定/兜底、外部/可信、heavy_gate、原生周期、上卷对、复权模式与水位能力"
-            />
+            <SummaryPanel summary={summary} testId="source-caps" title="源能力与封窗统计" icon={Gauge}>
+              {(body) => <SourceCapsRows body={body} sourceId={sourceId} />}
+            </SummaryPanel>
           </div>
         </TabsContent>
         <TabsContent value="history">
@@ -157,7 +157,7 @@ export function DataSourcePage({ sourceId }: { sourceId: string }) {
           <PlannedSection id="staging" icon={Layers} title="暂存与当日前缀" detail="盘后暂存块与当日前缀，只读" />
         </TabsContent>
         <TabsContent value="ops">
-          <SourceMaintTab sourceId={sourceId} />
+          <SourceMaintTab sourceId={sourceId} summary={summary} />
         </TabsContent>
       </Tabs>
     </section>
