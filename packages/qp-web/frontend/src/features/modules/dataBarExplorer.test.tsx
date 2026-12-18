@@ -120,13 +120,12 @@ describe('DataBarExplorer', () => {
     expect(within(result()).getByText(EMPTY_TEXT)).toBeTruthy();
   });
 
-  it('E_HISTORY_UNPROVABLE is highlighted with the stable_final_history guidance', async () => {
-    setup(() => Promise.resolve(reply(422, { origin: 'data', code: 'E_HISTORY_UNPROVABLE', detail: 'tickflow does not declare stable_final_history' })));
+  it('a data-side 422 E_UNSUPPORTED goes through the generic error box', async () => {
+    setup(() => Promise.resolve(reply(422, { origin: 'data', code: 'E_UNSUPPORTED', detail: '7m history is neither native nor a licensed rollup' })));
     query();
-    const box = await screen.findByTestId('data-bars-unprovable');
-    expect(box.textContent).toContain('stable_final_history = true');
-    expect(box.textContent).toContain('qp.toml');
-    expect(box.textContent).toContain('#15');
+    const box = await screen.findByTestId('data-bars-error');
+    expect(box.dataset['code']).toBe('E_UNSUPPORTED');
+    expect(box.textContent).toContain('E_UNSUPPORTED');
   });
 
   it.each([

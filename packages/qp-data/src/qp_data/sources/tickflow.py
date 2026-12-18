@@ -271,8 +271,6 @@ class TickFlowConfig:
     # Verified live: 1m/5m/15m/30m/60m/1d are native with adjust=forward; 120m is rolled up from 60m.
     native_bar_periods: frozenset[BarPeriod] = frozenset({"1m", "5m", "15m", "30m", "60m", "1d"})
     rollup_pairs: frozenset[tuple[BarPeriod, BarPeriod]] = frozenset({("120m", "60m")})
-    # Not yet verified that finalised bars never change: the history layer stays closed until it is.
-    stable_final_history: bool = False
     supported_adjust_modes: frozenset[AdjustMode] = frozenset({"NONE", "FRONT_RATIO"})
     # A bar of the current day counts as finalised this long after its window ends; earlier days are final.
     final_lag_us: int = 60_000_000
@@ -356,7 +354,6 @@ class TickFlowSource(ExternalSignalSourceMixin):
         fields.update(
             native_bar_periods=self._config.native_bar_periods,
             rollup_pairs=self._config.rollup_pairs,
-            stable_final_history=self._config.stable_final_history,
             supported_adjust_modes=self._config.supported_adjust_modes,
         )
         return DataCaps(**fields)

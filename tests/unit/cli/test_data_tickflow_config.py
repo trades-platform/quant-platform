@@ -1,4 +1,4 @@
-"""`[data.tickflow]` finalised-history settings: strict parsing in `load_config` and passthrough to TickFlowConfig."""
+"""`[data.tickflow]` settings: strict parsing in `load_config` and passthrough to TickFlowConfig."""
 
 from __future__ import annotations
 
@@ -54,33 +54,43 @@ class _Clock:
         return 0
 
 
-def test_defaults_keep_history_closed(tmp_path: Path, write_sim_config: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_defaults(tmp_path: Path, write_sim_config: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     path = _config(tmp_path, write_sim_config)
     data = load_config(path).data
-    assert data.tickflow_stable_final_history is False
     assert data.tickflow_final_lag_ms == 60_000 and data.tickflow_adjust_modes is None
     tf, router = _registered(path, monkeypatch)
-    assert tf.stable_final_history is False and tf.final_lag_us == 60_000_000
+    assert tf.final_lag_us == 60_000_000
     assert tf.supported_adjust_modes == frozenset({"NONE", "FRONT_RATIO"})
     src = router.signal_source()
-    assert src is not None and src[0] == "tickflow" and src[1].caps().stable_final_history is False
+    assert src is not None and src[0] == "tickflow"
+    assert src[1].caps().supported_adjust_modes == frozenset({"NONE", "FRONT_RATIO"})
 
 
 def test_explicit_settings_pass_through(tmp_path: Path, write_sim_config: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    extra = 'stable_final_history = true\nfinal_lag_ms = 0\nadjust_modes = ["NONE"]\nbase_url = "http://127.0.0.1:9"\n'
+    extra = 'final_lag_ms = 0\nadjust_modes = ["NONE"]\nbase_url = "http://127.0.0.1:9"\n'
     tf, router = _registered(_config(tmp_path, write_sim_config, extra), monkeypatch)
-    assert tf.stable_final_history is True and tf.final_lag_us == 0
+    assert tf.final_lag_us == 0
     assert tf.supported_adjust_modes == frozenset({"NONE"}) and tf.base_url == "http://127.0.0.1:9"
     assert tf.roles == frozenset({"SIGNAL"}) and router.get_registration("tickflow").role == "SIGNAL"
     caps = router.signal_source()[1].caps()  # type: ignore[index]
-    assert caps.stable_final_history is True and caps.supported_adjust_modes == frozenset({"NONE"})
+    assert caps.supported_adjust_modes == frozenset({"NONE"})
+
+
+@pytest.mark.parametrize(
+    "leftover", ['stable_final_history = "true"', "stable_final_history = 1", "stable_final_history = false"]
+)
+def test_leftover_retired_key_is_ignored(
+    tmp_path: Path, write_sim_config: Any, monkeypatch: pytest.MonkeyPatch, leftover: str
+) -> None:
+    path = _config(tmp_path, write_sim_config, leftover + "\n")
+    assert load_config(path).data.tickflow_final_lag_ms == 60_000
+    tf, _ = _registered(path, monkeypatch)
+    assert tf.supported_adjust_modes == frozenset({"NONE", "FRONT_RATIO"})
 
 
 @pytest.mark.parametrize(
     ("extra", "match"),
     [
-        ('stable_final_history = "true"', "stable_final_history must be a boolean"),
-        ("stable_final_history = 1", "stable_final_history must be a boolean"),
         ("final_lag_ms = -1", "final_lag_ms must be >= 0"),
         ("final_lag_ms = true", "final_lag_ms must be an integer"),
         ("adjust_modes = []", "adjust_modes must not be empty"),

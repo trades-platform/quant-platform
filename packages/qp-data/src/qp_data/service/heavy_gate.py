@@ -63,7 +63,7 @@ class HeavyGateGuard:
         self._sem = asyncio.Semaphore(self._cfg.heavy_concurrency)
 
     def caps(self) -> DataCaps:
-        """The inner caps with every field carried through (history periods, rollups, stability, adjust modes);
+        """The inner caps with every field carried through (history periods, rollups, adjust modes);
         only `heavy_gate` and the symbol cap are overridden."""
         inner_caps = self._inner.caps()
         fields: dict[str, Any] = {name: getattr(inner_caps, name) for name in DataCaps.__struct_fields__}

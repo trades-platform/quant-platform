@@ -189,7 +189,6 @@ _DATA_KEYS = {
 # qp-data code -> (HTTP status, Retry-After seconds). Anything else is a protocol error (502 E_DATA_PROTOCOL).
 DATA_ERROR_MAP: dict[str, tuple[int, int | None]] = {
     "E_ADJUST_UNSUPPORTED": (422, None),
-    "E_HISTORY_UNPROVABLE": (422, None),
     "E_UNSUPPORTED": (422, None),
     "E_ADJUST_RANGE": (422, None),
     "E_BAD_REQUEST": (400, None),

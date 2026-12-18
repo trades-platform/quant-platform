@@ -1,4 +1,4 @@
-"""`[data.tickflow].stable_final_history` end to end: qp.toml -> `qp data` source registration -> TCP client reads.
+"""`[data.tickflow]` history end to end: qp.toml -> `qp data` source registration -> TCP client reads.
 
 The TickFlow adapter is built exactly as `qp data run` builds it and talks to a loopback kline server over HTTP.
 """
@@ -196,15 +196,8 @@ def _run(tmp_path: Path, base_url: str, extra: str) -> tuple[dict[str, Any], Sou
     return asyncio.run(scenario()), router
 
 
-def test_default_config_keeps_cross_day_reads_unprovable(tmp_path: Path, kline_server: str) -> None:
-    out, _ = _run(tmp_path, kline_server, "")
-    assert out["bars_none"] == "E_HISTORY_UNPROVABLE" and out["hist_none"] == "E_HISTORY_UNPROVABLE"
-    assert out["bars_front"] == "E_HISTORY_UNPROVABLE" and out["hist_front"] == "E_HISTORY_UNPROVABLE"
-    assert _Handler.calls == []
-
-
-def test_explicit_true_opens_cross_day_bars_and_history_on_signal_only(tmp_path: Path, kline_server: str) -> None:
-    out, router = _run(tmp_path, kline_server, "stable_final_history = true")
+def test_default_config_serves_cross_day_bars_and_history(tmp_path: Path, kline_server: str) -> None:
+    out, router = _run(tmp_path, kline_server, "")
     none, fr = out["bars_none"], out["bars_front"]
     assert isinstance(none, BarBatch) and none.adjust_mode == "NONE" and none.anchor_day is None
     assert none.columns["close_e4"] == (32_000, 33_000, 34_000, 35_000, 33_800)
@@ -222,7 +215,12 @@ def test_explicit_true_opens_cross_day_bars_and_history_on_signal_only(tmp_path:
 
 
 def test_adjust_modes_none_only_rejects_front_ratio(tmp_path: Path, kline_server: str) -> None:
-    out, _ = _run(tmp_path, kline_server, 'stable_final_history = true\nadjust_modes = ["NONE"]')
+    out, _ = _run(tmp_path, kline_server, 'adjust_modes = ["NONE"]')
     assert isinstance(out["bars_none"], BarBatch) and isinstance(out["hist_none"], BarBatch)
     assert out["bars_front"] == "E_ADJUST_UNSUPPORTED" and out["hist_front"] == "E_ADJUST_UNSUPPORTED"
     assert {c["adjust"] for c in _Handler.calls} == {"none"}
+
+
+def test_leftover_retired_key_does_not_close_history(tmp_path: Path, kline_server: str) -> None:
+    out, _ = _run(tmp_path, kline_server, "stable_final_history = false")
+    assert all(isinstance(out[name], BarBatch) for name in ("bars_none", "bars_front", "hist_none", "hist_front"))

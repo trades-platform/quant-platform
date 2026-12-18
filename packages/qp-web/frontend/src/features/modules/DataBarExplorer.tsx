@@ -105,15 +105,6 @@ function errorText(code: string, detail: string | null, field: string | null): s
 }
 
 function ErrorPanel({ phase }: { phase: Extract<Phase, { kind: 'error' }> }) {
-  if (phase.code === 'E_HISTORY_UNPROVABLE') {
-    return (
-      <div className="qp-why" role="alert" data-testid="data-bars-unprovable">
-        <strong>E_HISTORY_UNPROVABLE</strong>：当前行情源没有声明“定稿历史不再修改”（stable_final_history），跨日的条数查询与历史区间一律不可读，只能读当日已封窗的 Bar。
-        需在 <code>qp.toml</code> 的 <code>[data.tickflow]</code> 中确认启用 <code>stable_final_history = true</code>（见 #15，含部署者责任说明）后重启 qp-data。
-        {phase.detail ? <div className="qp-muted">qp-data：{phase.detail}</div> : null}
-      </div>
-    );
-  }
   const kind = phase.status !== null && phase.status >= 500 ? 'DANGER' : 'WARN';
   return (
     <div className="qp-empty-line" role="alert" data-testid="data-bars-error" data-code={phase.code}>

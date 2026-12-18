@@ -10,9 +10,8 @@ day D is 1.0, so D's unadjusted prices are already on D's basis):
   source's finalised unadjusted history (never the request's wall-clock time);
 - live: Live(D) rows and gaps published at or before the snapshot's `visible_seq`.
 
-Check order is fixed: adjust mode (`E_ADJUST_UNSUPPORTED`) -> period source (`E_UNSUPPORTED`) -> finalised-history
-admission (`E_HISTORY_UNPROVABLE`). After every await the day barrier runs first and then the generation is
-compared (`E_SNAPSHOT_EXPIRED`).
+Check order is fixed: adjust mode (`E_ADJUST_UNSUPPORTED`) -> period source (`E_UNSUPPORTED`). After every await the
+day barrier runs first and then the generation is compared (`E_SNAPSHOT_EXPIRED`).
 """
 
 from __future__ import annotations
@@ -274,8 +273,6 @@ class HistoryService:
     def _admit(caps: DataCaps, period: str) -> None:
         if history_period_source(caps, period) is None:
             raise _err("E_UNSUPPORTED", f"{period} history is neither native nor a licensed rollup")
-        if not caps.stable_final_history:
-            raise _err("E_HISTORY_UNPROVABLE", f"{caps.source_id} does not declare stable_final_history")
 
     def _days_in(self, lo: int, hi: int, *, before: TradingDay) -> list[TradingDay]:
         if hi <= lo:
@@ -509,8 +506,6 @@ class HistoryService:
             return 0
         sid, source = src
         caps = source.caps()
-        if not caps.stable_final_history:
-            return 0
         staged = 0
         for ref_sid, symbol, period in self._recent(self._recent_none):
             if ref_sid != sid or history_period_source(caps, period) is None:
@@ -542,8 +537,6 @@ class HistoryService:
             return 0
         sid, source = src
         caps = source.caps()
-        if not caps.stable_final_history:
-            return 0
         warmed = 0
         # (2) P's unadjusted blocks whose post-close staging did not make it.
         prev = self._view.calendar.prev_day(day)

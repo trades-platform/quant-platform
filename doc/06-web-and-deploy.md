@@ -85,7 +85,6 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
   | web：参数非法 `E_INVALID_PARAMS` | 400 | 白名单未过 |
   | web：缺 `X-QP-Web` → `E_MISSING_HEADER` | 403 | 跨站防护 |
   | web 非 M1 复权 / data `E_ADJUST_UNSUPPORTED` | 422 | 源或 M1 不支持该复权 |
-  | data `E_HISTORY_UNPROVABLE` | 422 | 源未声明 `stable_final_history`（见 doc/05 `[data.tickflow]`） |
   | data `E_UNSUPPORTED` / `E_ADJUST_RANGE` | 422 | 周期不可得 / 复权因子越界 |
   | data `E_BAD_REQUEST` | 400 | qp-data 拒绝的请求语义 |
   | data `E_HISTORY_CONFLICT` | 409 | 供应商回溯修订，需 `data_restart` |
@@ -96,7 +95,7 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
   | web：帧解码失败、回显不符、未知码 → `E_DATA_PROTOCOL` | 502 | 协议错误 |
 
 - **应答**：`{origin:"data", feed_instance, run_id, request, batch:{symbol, period, adjust_mode, anchor_day, rows[], segments[], gaps[]}}`。按 §3 铁律，`rows[]` 中 `bar_start_us`、`bar_end_us`、`open_e4`、`high_e4`、`low_e4`、`close_e4`、`volume`、`amount_e4` 以及 `segments` 下标、`gaps` 起止全部是十进制字符串；`final`、`complete`、`source_changed` 为布尔。
-- **前端视图**：表单含标的（本会话查询过的标的作快捷选项）、周期、复权、范围（最近 N 根 / UTC+8 起止时间）与「查询」按钮；元信息条展示 `adjust_mode`、`anchor_day`、行数、缺口数、分段来源、`feed_instance` 与 `run_id`；表格复用 `DataTable`，价格与金额用 `Num kind="e4"` 等宽右对齐，`final`/`complete` 用 `StatusPill`。空、加载、错误、正常各有明确状态：零行显示“空结果（该区间无已封窗或定稿 Bar）”；`E_HISTORY_UNPROVABLE` 高亮说明原因，并指引在 `qp.toml` 的 `[data.tickflow]` 中确认启用 `stable_final_history = true`（见 #15）。
+- **前端视图**：表单含标的（本会话查询过的标的作快捷选项）、周期、复权、范围（最近 N 根 / UTC+8 起止时间）与「查询」按钮；元信息条展示 `adjust_mode`、`anchor_day`、行数、缺口数、分段来源、`feed_instance` 与 `run_id`；表格复用 `DataTable`，价格与金额用 `Num kind="e4"` 等宽右对齐，`final`/`complete` 用 `StatusPill`。空、加载、错误、正常各有明确状态：零行显示“空结果（该区间无已封窗或定稿 Bar）”；错误统一走通用错误框，显示错误码与说明。
 
 ## 3. 实时更新模型（缓存 + SSE + 大整数）
 

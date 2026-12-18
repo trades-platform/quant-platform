@@ -34,7 +34,7 @@ class _Sub:
 
 
 class _Source:
-    """SIGNAL source without a finalised-history declaration: only today's sealed bars are readable."""
+    """SIGNAL source with native 5m bars and an empty upstream history."""
 
     def caps(self) -> DataCaps:
         return DataCaps(
@@ -164,7 +164,6 @@ def test_modules_cached_bar_view_dual_theme(
             viewport=(1440, 1000),
             init_script=f"localStorage.setItem('qp.web.theme', '{theme}');",
         )
-        probes.allow_http_console_status(422)
         page.goto(f"{srv.base_url}/modules", wait_until="domcontentloaded")
         wait_qp_ready(page, expected_transport="stream")
         assert page.locator("html").get_attribute("data-theme") == theme
@@ -186,10 +185,12 @@ def test_modules_cached_bar_view_dual_theme(
         assert (tmp_path / f"data-bars-{theme}.png").stat().st_size > 5_000
         run_axe_strict(page)
 
-        _query(page, "50")  # reaches before today: the source never declared stable_final_history
-        box = page.get_by_test_id("data-bars-unprovable")
-        box.wait_for(timeout=5_000)
-        assert "stable_final_history = true" in box.inner_text()
+        # Reaches before today: served from the (empty) upstream history plus today's sealed bar.
+        with page.expect_response(lambda r: "/api/data/bars" in r.url and "count=50" in r.url) as reply:
+            _query(page, "50")
+        assert reply.value.status == 200
+        page.wait_for_selector('[data-testid="data-bars-result"][data-phase="ok"]', timeout=5_000)
+        assert meta.locator('[data-key="行数"] code').inner_text() == "1"
         run_axe_strict(page)
         probes.assert_clean(page)
 
