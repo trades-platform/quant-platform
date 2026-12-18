@@ -490,6 +490,7 @@ class SourceRouter:
         run_id: RunId | None = None,
         feed_addr: str | None = None,
         sampled_us: int | None = None,
+        config_sha256: str | None = None,
     ) -> RuntimeDataView:
         now = self._clock.now_us() if sampled_us is None else sampled_us
         metrics = self.source_metrics()[:16]
@@ -499,6 +500,7 @@ class SourceRouter:
             run_id=run_id,
             feed_addr=feed_addr,
             sources=tuple(m.health for m in metrics),
+            config_sha256=config_sha256,
         )
 
     async def close(self) -> None:

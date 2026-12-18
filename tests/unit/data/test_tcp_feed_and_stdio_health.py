@@ -44,6 +44,7 @@ from qp_data.service import (
     StdioFrameDecoder,
     StdioHealthReporter,
 )
+from qp_data.service.stdio_health import decode_stdio_frame
 from qp_data.store import build_bar_batch
 
 DAY: TradingDay = "20261216"
@@ -345,6 +346,62 @@ def test_stdio_health_frames_and_paginated_subscribers() -> None:
     p2 = hf.paginate_subscribers(after=p1.next_cursor, limit=2)
     assert [s.strategy_id for s in p2.items] == ["strat_c"]
     assert p2.next_cursor is None
+
+
+def test_stdio_frames_carry_the_optional_data_config_sha256() -> None:
+    clock = FakeClock(at_us(DAY, "09:29:00"))
+    router = SourceRouter(calendar=CAL, clock=clock)
+    sha = "ab" * 32
+
+    def frames(config_sha256: str | None) -> list[ReadyFrame | HealthFrame]:
+        buf = bytearray()
+        reporter = StdioHealthReporter(
+            run_id="3:1",
+            feed_instance="inst-cfg",
+            feed_addr="127.0.0.1:45679",
+            clock=clock,
+            sources_fn=router.source_metrics,
+            subscribers_fn=lambda: (),
+            write_fn=lambda data: buf.extend(data),
+            config_sha256=config_sha256,
+        )
+
+        async def scenario() -> None:
+            await reporter.emit_ready()
+            await reporter.emit_health()
+
+        asyncio.run(scenario())
+        if config_sha256 is None:
+            assert b"config_sha256" not in buf  # unchanged bytes for a qp-data without a fingerprint
+        return StdioFrameDecoder().feed(bytes(buf))
+
+    ready, health = frames(sha)
+    assert isinstance(ready, ReadyFrame) and ready.config_sha256 == sha
+    assert isinstance(health, HealthFrame) and health.config_sha256 == sha
+    assert health.to_runtime_data_view().config_sha256 == sha
+    ready, health = frames(None)
+    assert isinstance(ready, ReadyFrame) and ready.config_sha256 is None
+    assert isinstance(health, HealthFrame) and health.to_runtime_data_view().config_sha256 is None
+    assert router.runtime_data_view(config_sha256=sha).config_sha256 == sha
+    assert router.runtime_data_view().config_sha256 is None
+
+    # Frames of an older qp-data (no key) still decode; a malformed fingerprint is a bad frame.
+    old = {"kind": "ready", "feed_addr": "a", "feed_instance": "i", "run_id": "1:1", "ts_us": 1}
+    assert decode_stdio_frame(json.dumps(old).encode()) == ReadyFrame("a", "i", "1:1", 1)
+    for bad in ("AB" * 32, "ab" * 31, 7):
+        with pytest.raises(WireError):
+            decode_stdio_frame(json.dumps({**old, "config_sha256": bad}).encode())
+    with pytest.raises(ValueError):
+        StdioHealthReporter(
+            run_id="3:1",
+            feed_instance="i",
+            feed_addr="a",
+            clock=clock,
+            sources_fn=router.source_metrics,
+            subscribers_fn=lambda: (),
+            write_fn=lambda data: None,
+            config_sha256="not-a-sha",
+        )
 
 
 def test_wire_protocol_rejects_floats_dup_keys_control_chars_and_oversize() -> None:

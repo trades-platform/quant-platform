@@ -733,3 +733,18 @@ def test_receipt_projection_covers_every_write() -> None:
     writes = {name for name, spec in ACTIONS.items() if spec.kind == "write"}
     assert set(RECEIPT_FIELD_BY_ACTION) == writes
     assert set(RECEIPT_FIELD_BY_ACTION.values()) == set(RECEIPT_RESULT_FIELDS)
+
+
+def test_runtime_data_view_config_sha256_is_optional_and_omitted_when_unset() -> None:
+    from qp_contracts.model.ctl_views import ObsStatus, RuntimeDataView
+
+    base = RuntimeDataView(obs=ObsStatus(state="OK", sampled_us=1), proc_state="LIVE")
+    legacy = msgspec.msgpack.encode(base)
+    assert "config_sha256" not in msgspec.msgpack.decode(legacy)  # unset: same bytes as before the field existed
+    assert msgspec.msgpack.decode(legacy, type=RuntimeDataView).config_sha256 is None
+    sha = "cd" * 32
+    wire = msgspec.msgpack.encode(msgspec.structs.replace(base, config_sha256=sha))
+    assert msgspec.msgpack.decode(wire, type=RuntimeDataView).config_sha256 == sha
+    bad = msgspec.msgpack.encode({**msgspec.msgpack.decode(legacy), "config_sha256": "CD" * 32})
+    with pytest.raises(msgspec.ValidationError):
+        msgspec.msgpack.decode(bad, type=RuntimeDataView)
