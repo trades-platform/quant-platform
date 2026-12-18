@@ -1,21 +1,26 @@
 import type { ViewSlot } from '@/lib/realtime';
-import { evaluateWriteGate, type GatedAction, type ReceiptRecord, type WriteGateResult } from '@/lib/writes';
+import {
+  evaluateWriteGate,
+  findBlockingReceipt,
+  type GatedAction,
+  type ReceiptRecord,
+  type WriteGateResult,
+} from '@/lib/writes';
 import type { RuntimeInfoData } from '@/types/wire';
 
 import { useReceipts } from './useReceipts';
 import { useLink, useView } from './useRealtime';
 
-/** Unresolved UNKNOWN receipt for (action, scope_key) that blocks a re-send (§4.6; PRIOR_BOOT never blocks). */
+/**
+ * Receipt that blocks a re-send of (action, scope_key): the same predicate as `ReceiptLedger.blocking()`
+ * (in-flight PENDING or unresolved UNKNOWN; PRIOR_BOOT never blocks; narrow pause/freeze are exempt).
+ */
 export function blockingReceipt(
   receipts: readonly ReceiptRecord[],
   action: string,
   scopeKey: string,
 ): ReceiptRecord | null {
-  return (
-    receipts.find(
-      (r) => r.state === 'UNKNOWN' && r.action === action && r.scope_key === scopeKey && r.audit_outcome !== 'PRIOR_BOOT',
-    ) ?? null
-  );
+  return findBlockingReceipt(receipts, action, scopeKey);
 }
 
 export interface WriteGateSpec {
