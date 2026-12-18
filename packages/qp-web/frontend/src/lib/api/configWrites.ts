@@ -23,7 +23,7 @@ export interface ConfigExpected {
 
 export interface ConfigChange {
   readonly key: string;
-  readonly value: string | readonly string[];
+  readonly value: string | boolean | readonly string[];
 }
 
 export interface ConfigDiff {
@@ -169,4 +169,75 @@ export function configWriteErrorText(f: ConfigWriteFailure): string {
   const base = CONFIG_WRITE_ERROR[f.code] ?? `写入失败 · ${f.code}`;
   const extra = [f.field, f.detail].filter((x): x is string => x !== null).join(' · ');
   return extra ? `${base}（${extra}）` : base;
+}
+
+// ------------------------------------------------------------------------------------------- accept / boot refusal
+
+export interface AcceptBody {
+  readonly ctx: null;
+  readonly request_key: string;
+  readonly expected: { readonly upto_seq: string; readonly exec_config_sha256: string; readonly managed_exec_sha256: string };
+  readonly manual: boolean;
+  readonly confirm_text: string;
+  readonly gateway_authorized_confirmed: boolean;
+}
+
+export interface AcceptResult {
+  readonly ok: true;
+  readonly idempotent: boolean;
+  readonly audit_id: string;
+  readonly kind: 'CHANGES' | 'MANUAL_EDIT' | string;
+  readonly accepted_upto_seq: string;
+}
+
+export type AcceptReply = { readonly ok: true; readonly value: AcceptResult } | ConfigWriteFailure;
+
+/** POST /api/config/accept (only with [web].config_management = "web_accept"; qp-exec must be stopped). */
+export async function postConfigAccept(body: AcceptBody): Promise<AcceptReply> {
+  const r = await postJson('/api/config/accept', body);
+  const result = isRec(r.env) ? (r.env as Rec)['result'] : undefined;
+  if (r.http === 200 && isRec(result) && result['ok'] === true) return { ok: true, value: result as unknown as AcceptResult };
+  return configWriteFailure(r.http, r.env);
+}
+
+export interface BootRefusal {
+  readonly code: string;
+  readonly reason: string;
+  readonly details: readonly Readonly<Record<string, unknown>>[];
+  readonly exec_config_sha256: string | null;
+  readonly launch_key: string | null;
+  readonly pid: string | null;
+  readonly ts_us: string | null;
+}
+
+/** GET /api/config/boot-refusal: why the last qp-exec start was refused (null: no current refusal). */
+export async function fetchBootRefusal(signal?: AbortSignal): Promise<BootRefusal | null> {
+  const r = await getJson<unknown>('/api/config/boot-refusal', signal);
+  if (r.http !== 200 || !isRec(r.body)) return null;
+  const rec = r.body['refusal'];
+  if (!isRec(rec) || typeof rec['code'] !== 'string') return null;
+  return {
+    code: rec['code'],
+    reason: typeof rec['reason'] === 'string' ? rec['reason'] : '',
+    details: Array.isArray(rec['details']) ? (rec['details'].filter(isRec) as Readonly<Record<string, unknown>>[]) : [],
+    exec_config_sha256: str(rec['exec_config_sha256']),
+    launch_key: str(rec['launch_key']),
+    pid: str(rec['pid']),
+    ts_us: str(rec['ts_us']),
+  };
+}
+
+export const ACCEPT_ERROR: Readonly<Record<string, string>> = {
+  E_EXEC_RUNNING: 'qp-exec 仍在运行：请先停机（排空）到 STOPPED_CLEAN 后再接受',
+  E_START_BLOCKED: '有一次启动尝试正在进行，暂不能接受',
+  E_CONFIRM_TEXT: '确认文本不符',
+  E_MANUAL_REQUIRED: '覆盖文件被手工修改：须勾选“接受手工修改”',
+  E_NOTHING_TO_ACCEPT: '没有待接受的变更',
+  E_ACCEPT_TERMINAL_ONLY: '此项接受只能在终端完成（qp up --accept-config）',
+  E_NOT_FOUND: '未启用网页接受（[web].config_management 须为 "web_accept"）',
+};
+
+export function acceptErrorText(f: ConfigWriteFailure): string {
+  const base = ACCEPT_ERROR[f.code] ?? CONFIG_WRITE_ERROR[f.code] ?? `接受失败 · ${f.code}`;
+  return f.detail ? `${base}（${f.detail}）` : base;
 }

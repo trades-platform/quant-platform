@@ -21,7 +21,15 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from qp_cli import exitcodes
-from qp_cli.config import MANAGED_KEYS, LayeredConfig, PlatformConfig, config_tree
+from qp_cli.config import (
+    ACCOUNT_OVERRIDES,
+    INSTRUMENT_OVERRIDES,
+    MANAGED_KEYS,
+    LayeredConfig,
+    PlatformConfig,
+    config_tree,
+    keyed_key,
+)
 from qp_cli.output import emit
 from qp_cli.secrets import is_secret_ref
 
@@ -322,14 +330,24 @@ def cli_command(section: SectionDef, key: KeyDef) -> str:
     where = section.header
     if section.array and section.index_key is not None and key.name != section.index_key:
         where = f"{section.header} ({section.index_key} = <{section.index_key}>)"
-    path = f"{section.path}.{key.name}"
-    if not section.array and path in MANAGED_KEYS:
-        value = "<symbol>,<symbol>" if MANAGED_KEYS[path].kind == "symbols" else "<value>"
+    path = _overlay_pattern(section.path, key.name)
+    d = MANAGED_KEYS.get(path)
+    if d is not None:
+        value = {"symbols": "<symbol>,<symbol>", "names": "<name>,<name>", "days": "<YYYYMMDD>,<YYYYMMDD>",
+                 "bool": "true|false"}.get(d.kind, "<value>")
+        target = path.replace("*", f"<{section.index_key}>") if section.index_key else path
+        if d.scope == "data":
+            follow = f"# then restart qp-data (Settings > restart qp-data); `qp config revert {target}` drops it"
+            return "\n".join(
+                [f"qp config stage --config <qp.toml> --set {target}={value}", "qp config apply --config <qp.toml>"
+                 " --scope data", follow]
+            )
         return "\n".join(
             [
-                f"qp config stage --config <qp.toml> --set {path}={value}",
-                "qp config apply --config <qp.toml> --scope data",
-                f"# then restart qp-data (console: Settings > restart qp-data); `qp config revert {path}` drops it",
+                f"qp config stage --config <qp.toml> --set {target}={value}",
+                "qp config apply --config <qp.toml> --scope exec",
+                "# qp-exec boots it only once accepted: stop qp-exec, then",
+                "qp up --accept-config --config <qp.toml>",
             ]
         )
     lines = [f"# edit <qp.toml>: {where} {key.name} = <value>"]
@@ -350,7 +368,7 @@ def schema_doc() -> dict[str, Any]:
                 "type": key.type,
                 "tier": key.tier,
                 "scope": scope,
-                "web_writable": not sec.array and f"{sec.path}.{key.name}" in MANAGED_KEYS,
+                "web_writable": _overlay_pattern(sec.path, key.name) in MANAGED_KEYS,
                 "constraints": dict(key.constraints) if key.constraints else None,
                 "default": key.default,
                 "secret_ref": key.ref_section is not None,
@@ -399,6 +417,21 @@ def schema_doc() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------------------------- state
+
+_OVERLAY_TABLES = {"exec.accounts": ACCOUNT_OVERRIDES, "sim.instruments": INSTRUMENT_OVERRIDES}
+
+
+def _overlay_pattern(section: str, name: str) -> str:
+    """Catalogue key of a schema key (`exec.accounts` rows map to `exec.account_overrides.*.<name>`)."""
+    table = _OVERLAY_TABLES.get(section)
+    return f"{table}.*.{name}" if table is not None else f"{section}.{name}"
+
+
+def _overlay_key(section: str, index: str | None, name: str) -> str:
+    table = _OVERLAY_TABLES.get(section)
+    if table is not None and index is not None:
+        return keyed_key(table, index, name)
+    return f"{section}.{name}"
 
 
 def _get(tree: Any, path: str) -> Any:
@@ -500,10 +533,13 @@ def state_doc(layers: LayeredConfig) -> dict[str, Any]:
                     base_value, _ = _redact_url(base_value)
                 inactive = _inactive(sec, cfg)
                 path = f"{sec.path}.{index}.{key.name}" if index is not None else f"{sec.path}.{key.name}"
-                managed = layers.managed_entries.get(path) if index is None else None
-                writable = (
-                    writable_mode and merged and index is None and path in MANAGED_KEYS and inactive is None
-                )
+                mkey = _overlay_key(sec.path, index, key.name)
+                mdef = MANAGED_KEYS.get(_overlay_pattern(sec.path, key.name))
+                managed = layers.managed_entries.get(mkey) if mdef is not None else None
+                if mdef is not None and mdef.when is not None and inactive is None:
+                    got = cfg.env if mdef.when[0] == "platform.env" else cfg.data.source
+                    inactive = None if got == mdef.when[1] else f"{mdef.when[0]} != {mdef.when[1]!r}"
+                writable = writable_mode and merged and mdef is not None and inactive is None
                 keys.append(
                     {
                         "key": path,
@@ -514,7 +550,17 @@ def state_doc(layers: LayeredConfig) -> dict[str, Any]:
                         "scope": key.scope or sec.scope,
                         "base_value": base_value,
                         "managed_value": managed,
-                        "managed_status": status.get(path) if index is None else None,
+                        "managed_key": mkey if mdef is not None else None,
+                        "managed_kind": None
+                        if mdef is None
+                        else {
+                            "kind": mdef.kind,
+                            "min": str(mdef.lo),
+                            "max": str(mdef.hi),
+                            "choices": list(mdef.choices),
+                            "scope": mdef.scope,
+                        },
+                        "managed_status": status.get(mkey) if mdef is not None else None,
                         "effective_value": value,
                         "explicit": key.name in raw_t,
                         "redacted": redacted,
@@ -526,7 +572,13 @@ def state_doc(layers: LayeredConfig) -> dict[str, Any]:
     run_dir = base.run_dir
     audits = read_config_audits(run_dir)
     candidate = rollback_candidate(audits, "data")
+    candidate_exec = rollback_candidate(audits, "exec")
     pending = read_pending(run_dir)
+    from qp_cli.bootrefusal import BOOT_REFUSAL_FILE
+    from qp_cli.commands.config_accept import gate_state
+    from qp_cli.runstate import read_json
+
+    accept = gate_state(cfg).to_json()
     return {
         "schema_ver": SCHEMA_VER,
         "config_management": cfg.web.config_management,
@@ -551,19 +603,20 @@ def state_doc(layers: LayeredConfig) -> dict[str, Any]:
             {"key": k, "value": layers.managed_entries[k], "status": s} for k, s in sorted(status.items())
         ],
         "pending": pending,
-        "rollback": None
-        if candidate is None
-        else {
-            "audit_id": candidate.get("audit_id"),
-            "action": candidate.get("action"),
-            "ts_us": candidate.get("ts_us"),
-            "key": candidate.get("key"),
-            "changes": candidate.get("changes"),
-        },
+        "rollback": _candidate(candidate),
+        "rollback_exec": _candidate(candidate_exec),
+        "accept": accept,
+        "boot_refusal": read_json(run_dir / BOOT_REFUSAL_FILE),
         "recent_audits": recent_audits(run_dir),
         "warnings": list(cfg.warnings),
         "keys": keys,
     }
+
+
+def _candidate(rec: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if rec is None:
+        return None
+    return {k: rec.get(k) for k in ("audit_id", "action", "scope", "ts_us", "key", "changes")}
 
 
 def _text(doc: Mapping[str, Any], kind: str) -> None:
@@ -593,11 +646,20 @@ def run_config(layers: LayeredConfig, args: argparse.Namespace) -> int:
         return exitcodes.OK
     op = args.config_cmd
     try:
-        if getattr(args, "request", None) == "-":
-            raw = cw.read_stdin_request()
+        if op == "accept":
+            from qp_cli.commands import config_accept as ca
+
+            if getattr(args, "request", None) == "-":
+                raw = cw.read_stdin_request()
+            else:
+                raw = ca.terminal_request(layers, manual=args.manual)
+            result = ca.accept(layers, raw, origin=args.origin)
         else:
-            raw = cw.terminal_request(op, layers, args)
-        result = cw.WRITERS[op](layers, raw)
+            if getattr(args, "request", None) == "-":
+                raw = cw.read_stdin_request()
+            else:
+                raw = cw.terminal_request(op, layers, args)
+            result = cw.WRITERS[op](layers, raw)
     except cw.ConfigWriteError as exc:
         emit(exc.payload())
         return exitcodes.REFUSED
@@ -607,6 +669,8 @@ def run_config(layers: LayeredConfig, args: argparse.Namespace) -> int:
     except OSError as exc:
         note(f"qp config {op}: {exc}")
         return exitcodes.FAILED
+    if result.get("restart_hint") == "exec_accept_restart":
+        note("written to qp.managed.toml; qp-exec boots it once accepted (`qp up --accept-config`) and restarted")
     if result.get("restart_hint") == "data_restart":
         note("written to qp.managed.toml; restart qp-data to make it live (console: Settings > restart qp-data)")
     emit(result)
@@ -626,11 +690,14 @@ def add_parser(sub: Any) -> None:
     st = cs.add_parser("stage", help="validate Tier 2-D changes and park them in run/config.pending.json")
     st.add_argument("--set", action="append", metavar="KEY=VALUE", help="one change (symbols: comma separated)")
     ap = cs.add_parser("apply", help="write the staged change to qp.managed.toml (restart qp-data separately)")
-    ap.add_argument("--scope", choices=("data",), default="data")
+    ap.add_argument("--scope", choices=("data", "exec"), default="data")
     cs.add_parser("discard", help="drop the staged change")
     rv = cs.add_parser("revert", help="remove one override from qp.managed.toml (back to the qp.toml value)")
     rv.add_argument("key", nargs="?", help="dotted key, e.g. data.symbols (required unless --request -)")
     rb = cs.add_parser("rollback", help="restore qp.managed.toml as it was before the latest apply/revert")
-    rb.add_argument("--scope", choices=("data",), default="data")
-    for c in (st, ap, cs.choices["discard"], rv, rb):
+    rb.add_argument("--scope", choices=("data", "exec"), default="data")
+    ac = cs.add_parser("accept", help="accept the pending exec-scope changes so `qp exec run` boots them")
+    ac.add_argument("--manual", action="store_true", help="also accept hand edits of qp.managed.toml exec keys")
+    ac.add_argument("--origin", choices=("terminal", "web"), default="terminal", help=argparse.SUPPRESS)
+    for c in (st, ap, cs.choices["discard"], rv, rb, ac):
         c.add_argument("--request", choices=("-",), help=req_help)

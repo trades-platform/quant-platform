@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -79,8 +80,10 @@ class WebConfig:
     deploy_command: tuple[str, ...] | None = None
     # `qp account` prefix (account onboarding page); None -> the onboarding routes answer 501.
     account_command: tuple[str, ...] | None = None
-    # `qp config` prefix (read-only config overview); None ([web].config_management = "off") -> degraded overview.
+    # `qp config` prefix (config overview and writes); None ([web].config_management = "off") -> degraded overview.
     config_command: tuple[str, ...] | None = None
+    # [web].config_management as handed over by `qp up`; only "web_accept" exposes POST /api/config/accept.
+    config_management: str = "off"
     timing: Timing = Timing()
     max_sse_clients: int = 4
     client_name: str = "qp-web"
@@ -723,11 +726,31 @@ class SubError(Exception):
 # ---------------------------------------------------------------------------------------------- launcher & jobs
 
 
+LAUNCH_KEY_ENV = "QP_LAUNCH_KEY"  # qp_cli.bootrefusal.LAUNCH_KEY_ENV
+LAUNCH_LOG = "qp-web-launch.log"
+
+
+def latest_launch_attempt(rec: Any) -> dict[str, Any] | None:
+    """Newest attempt of run/launch.json (`{"attempts": [...]}`, written by `qp up`); a legacy flat record as is."""
+    if not isinstance(rec, dict):
+        return None
+    attempts = rec.get("attempts")
+    if isinstance(attempts, list):
+        items = [a for a in attempts if isinstance(a, dict)]
+        return items[-1] if items else None
+    return rec if "launch_key" in rec else None
+
+
 class Launcher:
+    """"Start platform": runs the operator-configured launch command (with `web_accept`: `qp up --no-web --wait 0`,
+    which owns run/launch.lock, run/launch.json and the qp-exec log). qp-web never writes run/launch.json; the command's
+    own output goes to logs/qp-web-launch.log and the launch key reaches qp-exec as QP_LAUNCH_KEY."""
+
     def __init__(self, runtime: WebRuntime) -> None:
         self.rt = runtime
         self.proc: subprocess.Popen[bytes] | None = None
         self.lock = asyncio.Lock()
+        self.spawned: dict[str, Any] | None = None
 
     @property
     def path(self) -> Path | None:
@@ -735,8 +758,14 @@ class Launcher:
         return None if rd is None else rd / "launch.json"
 
     def record(self) -> dict[str, Any] | None:
+        if self.spawned is not None:
+            return self.spawned
         p = self.path
-        return None if p is None else read_json(p)
+        latest = None if p is None else latest_launch_attempt(read_json(p))
+        if latest is None:
+            return None
+        started = latest.get("started_us", latest.get("requested_us"))
+        return {"launch_key": latest.get("launch_key"), "started_us": started, "pid": latest.get("pid")}
 
     @property
     def in_flight(self) -> bool:
@@ -748,12 +777,8 @@ class Launcher:
         return not self.rt.link.connected
 
     def _persist_exit(self) -> None:
-        rec = self.record()
-        p = self.path
-        if rec is None or p is None or self.proc is None or "exit_code" in rec:
-            return
-        rec["exit_code"] = self.proc.returncode
-        write_json_atomic(p, rec)
+        if self.spawned is not None and self.proc is not None and "exit_code" not in self.spawned:
+            self.spawned["exit_code"] = self.proc.returncode
 
     def payload(self, last_known: dict[str, Any] | None) -> dict[str, Any] | None:
         rec = self.record()
@@ -781,23 +806,25 @@ class Launcher:
 
     def spawn(self, launch_key: str) -> dict[str, Any]:
         cmd = self.rt.cfg.launch_command
-        p = self.path
-        if cmd is None or p is None:
+        home = self.rt.cfg.qp_home
+        if cmd is None or home is None:
             raise SubError(501, "E_LAUNCH_UNCONFIGURED")
+        log_path = home / "logs" / LAUNCH_LOG
+        log_path.parent.mkdir(parents=True, exist_ok=True)
         kwargs: dict[str, Any] = {
             "stdin": subprocess.DEVNULL,
-            "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.DEVNULL,
+            "stderr": subprocess.STDOUT,
             "close_fds": True,
+            "env": {**os.environ, LAUNCH_KEY_ENV: launch_key},
         }
         if sys.platform == "win32":
             kwargs["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
         else:
             kwargs["start_new_session"] = True
-        self.proc = subprocess.Popen(list(cmd), **kwargs)  # noqa: S603 - operator-configured fixed argv, no shell
-        rec = {"launch_key": launch_key, "started_us": now_us(), "pid": self.proc.pid, "result": "SPAWNED"}
-        write_json_atomic(p, rec)
-        return rec
+        with open(log_path, "ab") as log:
+            self.proc = subprocess.Popen(list(cmd), stdout=log, **kwargs)  # noqa: S603 - fixed argv, no shell
+        self.spawned = {"launch_key": launch_key, "started_us": now_us(), "pid": self.proc.pid, "result": "SPAWNED"}
+        return self.spawned
 
 
 TERMINAL_JOB_STATES = frozenset({"SUCCEEDED", "FAILED", "CANCELLED", "ABANDONED"})
@@ -1295,6 +1322,7 @@ class WebRuntime:
                 "gateway_url": self.gateway_url(),
                 "account_onboarding": self.cfg.account_command is not None,
                 "config_overview": self.cfg.config_command is not None,
+                "config_management": self.cfg.config_management if self.cfg.config_command is not None else "off",
             },
             "expected": {"env": exp.env, "execution_group": exp.execution_group, "db_id": exp.db_id},
             "exec": {

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import uuid
 from pathlib import Path
@@ -84,7 +85,7 @@ def _home(tmp_path: Path) -> tuple[Path, tuple[str, ...]]:
     return path, (sys.executable, "-I", "-m", "qp_cli", "config", "--config", str(path))
 
 
-def _app(tmp_path: Path, fake: FakeExec | None, cmd: tuple[str, ...] | None) -> Any:
+def _app(tmp_path: Path, fake: FakeExec | None, cmd: tuple[str, ...] | None, mode: str = "terminal_accept") -> Any:
     expected = Expected(env="sim", execution_group="g1", db_id=DB_ID)
     cfg = WebConfig(
         port=PORT,
@@ -93,6 +94,7 @@ def _app(tmp_path: Path, fake: FakeExec | None, cmd: tuple[str, ...] | None) -> 
         ctl_port=None if fake is None else fake.port,
         timing=FAST,
         config_command=cmd,
+        config_management=mode,
     )
     return create_app(port=PORT, expected=expected, config=cfg)
 
@@ -106,9 +108,9 @@ def _req(ctx: Any, **body: Any) -> dict[str, Any]:
     return {"ctx": ctx, "request_key": f"web.{uuid.uuid4()}", **body}
 
 
-def _fake(exec_sha: str, data_sha: str | None) -> FakeExec:
+def _fake(exec_sha: str, data_sha: str | None, scenario: str = "healthy") -> FakeExec:
     fake = FakeExec()
-    info = build_fake_exec(HarnessState()).handlers["runtime_info"]
+    info = build_fake_exec(HarnessState(scenario=scenario)).handlers["runtime_info"]
 
     def runtime_info(req: Any) -> Any:
         view = info(req)
@@ -255,5 +257,107 @@ def test_live_apply_never_restarts_qp_data_and_never_flags_an_exec_restart(tmp_p
             assert run1["pending_restart"] is False and run1["data_pending_restart"] is True
             assert not [r for r in fake.writes() if r.action == "data_restart"]
         await fake.stop()
+
+    run(body())
+
+
+CAP = "exec.account_overrides.a1.capital_cap_e4"
+
+
+def _web_accept(path: Path) -> None:
+    path.write_text(path.read_text().replace('"terminal_accept"', '"web_accept"'))
+
+
+def _accept_body(path: Path, ctx: Any = None, **over: Any) -> dict[str, Any]:
+    from qp_cli.commands.config_accept import gate_state
+
+    cfg = load_config(path)
+    state = gate_state(cfg)
+    body = {
+        "ctx": ctx,
+        "request_key": f"web.{uuid.uuid4()}",
+        "expected": {
+            "upto_seq": str(state.upto_seq),
+            "exec_config_sha256": cfg.exec_config_sha256,
+            "managed_exec_sha256": state.managed_exec_sha256,
+        },
+        "manual": False,
+        "confirm_text": f"ACCEPT {cfg.exec_config_sha256[:8]}",
+        "gateway_authorized_confirmed": False,
+    }
+    return {**body, **over}
+
+
+def test_web_accept_is_404_unless_web_accept_and_accepts_while_offline(tmp_path: Path) -> None:
+    async def body() -> None:
+        path, cmd = _home(tmp_path)
+        terminal = _app(tmp_path, None, cmd)
+        assert (await asgi(terminal, "POST", "/api/config/accept", body=_accept_body(path))).status == 404
+        _web_accept(path)
+        app = _app(tmp_path, None, cmd, mode="web_accept")
+        rt = app.state.runtime
+        async with running(app):
+            await until(lambda: rt.link.attempted)
+            assert (await asgi(app, "GET", "/api/meta")).json()["web"]["config_management"] == "web_accept"
+            change = [{"key": CAP, "value": "6000000000"}]
+            assert (
+                await asgi(app, "POST", "/api/config/stage", body=_req(None, expected=_expected(path), changes=change))
+            ).status == 200
+            applied = await asgi(
+                app, "POST", "/api/config/apply", body=_req(None, expected=_expected(path), scope="exec")
+            )
+            assert applied.status == 200 and applied.json()["result"]["restart_hint"] == "exec_accept_restart"
+            state = (await asgi(app, "GET", "/api/config/state")).json()["result"]
+            assert state["accept"]["required"] is True and state["accept"]["code"] == "E_CONFIG_UNACCEPTED"
+            assert state["accept"]["pending"][0]["changes"][0]["key"] == CAP
+            stale = await asgi(app, "POST", "/api/config/accept", body=_accept_body(path, CTX))
+            assert (stale.status, stale.json()["code"]) == (409, "E_STALE_CTX")
+            typo = await asgi(app, "POST", "/api/config/accept", body=_accept_body(path, confirm_text="ACCEPT x"))
+            assert (typo.status, typo.json()["code"]) == (400, "E_CONFIRM_TEXT")
+            ok = await asgi(app, "POST", "/api/config/accept", body=_accept_body(path))
+            assert ok.status == 200 and ok.json()["result"]["kind"] == "CHANGES"
+            state = (await asgi(app, "GET", "/api/config/state")).json()["result"]
+            assert state["accept"]["required"] is False and state["accept"]["snapshot"]["origin"] == "web"
+
+    run(body())
+
+
+def test_web_accept_is_refused_while_qp_exec_runs_and_exec_writes_lock_while_draining(tmp_path: Path) -> None:
+    async def body() -> None:
+        path, cmd = _home(tmp_path)
+        _web_accept(path)
+        cfg = load_config(path)
+        fake = _fake(cfg.exec_config_sha256, cfg.data_config_sha256, scenario="draining")
+        await fake.start()
+        app = _app(tmp_path, fake, cmd, mode="web_accept")
+        rt = app.state.runtime
+        async with running(app):
+            await until(lambda: rt.exec_link_state() == "live")
+            busy = await asgi(app, "POST", "/api/config/accept", body=_accept_body(path))
+            assert (busy.status, busy.json()["code"]) == (409, "E_EXEC_RUNNING")
+            change = [{"key": CAP, "value": "6000000000"}]
+            locked = await asgi(
+                app, "POST", "/api/config/stage", body=_req(CTX, expected=_expected(path), changes=change)
+            )
+            assert (locked.status, locked.json()["code"]) == (409, "E_LIFECYCLE_LOCKED")
+            data = [{"key": "data.allowed_lateness_ms", "value": "5000"}]
+            ok = await asgi(app, "POST", "/api/config/stage", body=_req(CTX, expected=_expected(path), changes=data))
+            assert ok.status == 200  # data scope is not gated by the qp-exec lifecycle
+        await fake.stop()
+
+    run(body())
+
+
+def test_boot_refusal_route_reads_the_record(tmp_path: Path) -> None:
+    async def body() -> None:
+        _, cmd = _home(tmp_path)
+        app = _app(tmp_path, None, cmd)
+        empty = (await asgi(app, "GET", "/api/config/boot-refusal")).json()
+        assert empty["refusal"] is None and empty["last"] is None
+        (tmp_path / "run").mkdir(exist_ok=True)
+        rec = {"code": "E_CAPITAL_CAP_BELOW_ALLOCATION", "reason": "r", "details": [], "launch_key": "web.k", "pid": 7}
+        (tmp_path / "run" / "boot_refusal.json").write_text(json.dumps(rec))
+        got = (await asgi(app, "GET", "/api/config/boot-refusal")).json()["refusal"]
+        assert got["code"] == "E_CAPITAL_CAP_BELOW_ALLOCATION" and got["pid"] == "7"
 
     run(body())

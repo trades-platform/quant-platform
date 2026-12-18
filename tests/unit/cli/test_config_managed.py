@@ -173,7 +173,7 @@ def test_stage_apply_discard_audit_and_seq(tmp_path: Path, write_sim_config: Any
 def test_stage_refusals_and_idempotency(tmp_path: Path, write_sim_config: Any) -> None:
     path = _cfg(tmp_path, write_sim_config)
     run_dir = load_config(path).run_dir
-    err = _refused(_stage, path, [{"key": "exec.enabled_algos", "value": ["X"]}])
+    err = _refused(_stage, path, [{"key": "exec.identity", "value": "qpx-evil"}])
     assert (err.status, err.code) == (400, "E_CONFIG_KEY_FORBIDDEN")
     assert cw.read_config_audits(run_dir)[-1]["action"] == "REJECT_FORBIDDEN"
     assert _refused(_stage, path, [{"key": "data.qmt.max_symbols_per_call", "value": "9"}]).code == (

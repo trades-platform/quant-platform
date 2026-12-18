@@ -6,8 +6,9 @@
   `[[exec.accounts]]` table: strict per-field validation, templated write, then a semantic proof that the new config
   equals the old one plus exactly that account. CAS on the disk sha, idempotent per `request_key`.
 - `rollback --to <prev_sha256>`: undo the latest onboarding (CAS on audit + current sha + backup bytes).
-- `accept --sha <sha256>`: record the operator's acceptance; `qp exec run` refuses a config that came from an
-  unaccepted onboarding/rollback (`BOOT_REFUSED`), `qp up --accept-config` accepts it.
+- `accept --sha <sha256>`: alias of `qp config accept --manual` (the unified accept gate); `qp exec run` refuses
+  exec-scope changes nobody accepted (`BOOT_REFUSED`), `qp up --accept-config` accepts them. Onboarding and rollback
+  records take their `seq` from the shared run/config.seq.
 
 Nothing here decrypts `secrets.toml`, talks to qp-exec or hot-reloads anything. Every change is appended to the
 independent audit log `<qp_home>/run/onboard_audit.jsonl`. Results are one JSON line on stdout; refusals exit
@@ -185,7 +186,8 @@ def read_audits(cfg: PlatformConfig) -> list[dict[str, Any]]:
     return out
 
 
-def append_audit(cfg: PlatformConfig, action: str, **fields: Any) -> dict[str, Any]:
+def append_audit(cfg: PlatformConfig, action: str, *, seq: bool = False, **fields: Any) -> dict[str, Any]:
+    """Append one record; `seq=True` (only under run/config.lock) gives it the next shared config seq."""
     user, sanitized = os_user()
     rec: dict[str, Any] = {
         "audit_id": f"aud.{wall_us()}.{secrets.token_hex(4)}",
@@ -204,6 +206,10 @@ def append_audit(cfg: PlatformConfig, action: str, **fields: Any) -> dict[str, A
     }
     if sanitized:
         rec["os_user_sanitized"] = True
+    if seq:
+        from qp_cli.commands.config_write import next_seq, read_config_audits
+
+        rec["seq"] = next_seq(cfg.run_dir, read_config_audits(cfg.run_dir))
     rec.update(fields)
     path = audit_path(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -229,8 +235,10 @@ def pending_audits(records: list[dict[str, Any]], sha: str) -> list[dict[str, An
 
 
 def pending_acceptance(cfg: PlatformConfig) -> list[dict[str, Any]]:
-    """Unaccepted onboard/rollback records that produced the loaded config (`cfg.raw_sha256`)."""
-    return pending_audits(read_audits(cfg), cfg.raw_sha256)
+    """Exec-scope changes (onboardings, rollbacks, exec-scope `qp config` writes) the accept gate still waits for."""
+    from qp_cli.commands.config_accept import gate_state
+
+    return gate_state(cfg).pending
 
 
 def describe_pending(sha: str, pending: list[dict[str, Any]]) -> str:
@@ -249,17 +257,21 @@ def describe_pending(sha: str, pending: list[dict[str, Any]]) -> str:
 
 
 def accept_pending(cfg: PlatformConfig, sha: str) -> list[dict[str, Any]] | None:
-    """Record ACCEPT_CONFIG for every unaccepted change that produced `sha` (must be the disk sha); None if none."""
-    with FileLock.acquire(cfg.run_dir / "config.lock", timeout_s=10):
-        disk = sha256_hex(cfg.path.read_bytes())
-        if disk != sha:
-            raise OnboardError(409, "E_CONFLICT", "sha", disk_config_sha256=disk)
-        pending = pending_audits(read_audits(cfg), sha)
-        if not pending:
-            return None
-        ids = [str(r["audit_id"]) for r in pending]
-        append_audit(cfg, ACCEPT_CONFIG, new_config_sha256=sha, accepted_audit_ids=ids)
-        return pending
+    """Terminal acceptance through the unified gate (`qp config accept`); `sha` must be the disk qp.toml sha.
+
+    Returns the accepted changes, or None when nothing was pending.
+    """
+    from qp_cli.commands.config_accept import accept_terminal
+    from qp_cli.commands.config_write import ConfigWriteError
+
+    disk = sha256_hex(cfg.path.read_bytes())
+    if disk != sha:
+        raise OnboardError(409, "E_CONFLICT", "sha", disk_config_sha256=disk)
+    try:
+        before, result = accept_terminal(cfg.path, manual=True)
+    except ConfigWriteError as exc:
+        raise OnboardError(exc.status, exc.code, exc.field, **exc.extra) from None
+    return None if result is None else before.pending
 
 
 def _public_audit(r: dict[str, Any]) -> dict[str, Any]:
@@ -274,7 +286,7 @@ def onboard_state(cfg: PlatformConfig) -> dict[str, Any]:
     disk = sha256_hex(raw)
     disk_cfg = cfg if disk == cfg.raw_sha256 else load_config(cfg.path)
     records = read_audits(cfg)
-    pending = pending_audits(records, disk)
+    pending = pending_acceptance(disk_cfg)
     return {
         "disk_config_sha256": disk,
         # What qp-exec reports as platform_config.config_sha256 once it runs this config (pending_restart compares it).
@@ -565,7 +577,7 @@ def onboard(cfg: PlatformConfig, raw: Any) -> dict[str, Any]:
         }
         # The audit precedes the replace: a crash in between leaves an audit for a sha that is not on disk (inert),
         # never an onboarded config without its audit.
-        rec = append_audit(cfg, ONBOARD_ACCOUNT, **fields)
+        rec = append_audit(cfg, ONBOARD_ACCOUNT, seq=True, **fields)
         _replace_config(cfg, new_bytes)
         return _onboard_result(rec, idempotent=False)
 
@@ -616,6 +628,7 @@ def rollback(cfg: PlatformConfig, to_sha: str) -> dict[str, Any]:
         out = append_audit(
             cfg,
             ROLLBACK_ONBOARD,
+            seq=True,
             account_id=rec.get("account_id"),
             account_type=rec.get("account_type"),
             prev_config_sha256=cur,

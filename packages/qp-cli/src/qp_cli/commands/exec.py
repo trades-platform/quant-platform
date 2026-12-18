@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from qp_cli import exitcodes
+from qp_cli.bootrefusal import archive_boot_refusal, write_boot_refusal
 from qp_cli.config import PlatformConfig
 from qp_cli.deploy.builder import env_python
 from qp_cli.output import note
@@ -437,15 +438,24 @@ async def run_exec(
             return exitcodes.LOCK_HELD
         except OuterJobError as exc:
             note(f"qp-exec refused: {exc}. Start it from the login item or Explorer, not from a Job-wrapping tool.")
+            write_boot_refusal(cfg, "E_OUTER_JOB", str(exc))
             return exitcodes.OUTER_JOB
         except BootRefusedError as exc:
             note(f"qp-exec boot refused: {type(exc).__name__}: {exc}")
+            code = getattr(exc, "code", None)
+            write_boot_refusal(
+                cfg,
+                code if isinstance(code, str) else f"E_{type(exc).__name__}",
+                str(exc),
+                getattr(exc, "details", ()),
+            )
             return exitcodes.BOOT_REFUSED
         except OSError as exc:
             if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", -1)):
                 note("qp-exec refused: qp-ctl port is already in use")
                 return exitcodes.PORT_IN_USE
             raise
+        archive_boot_refusal(cfg.run_dir)
         if on_started is not None:
             on_started(rt)
         stopped = loop.create_task(rt.wait_stopped())
@@ -467,21 +477,25 @@ async def run_exec(
 
 
 def main_run(cfg: PlatformConfig) -> int:
-    from qp_cli.commands.account import describe_pending, pending_acceptance
+    from qp_cli.commands.config_accept import describe, gate_state, public_change
 
     try:
-        pending = pending_acceptance(cfg)
+        gate = gate_state(cfg)
     except OSError as exc:
-        note(f"qp-exec boot refused: cannot read the account onboarding audit: {exc}")
+        note(f"qp-exec boot refused: cannot read the config audit trail: {exc}")
+        write_boot_refusal(cfg, "E_CONFIG_AUDIT_UNREADABLE", str(exc))
         return exitcodes.BOOT_REFUSED
-    if pending:
-        # qp-web has no authentication: a config written by account onboarding boots only after a human accepted it.
-        note("qp-exec boot refused: " + describe_pending(cfg.raw_sha256, pending))
+    if gate.code is not None:
+        # qp-web has no authentication: an exec-scope change made through it boots only after it was accepted.
+        reason = describe(gate)
+        note("qp-exec boot refused: " + reason)
+        write_boot_refusal(cfg, gate.code, reason, [public_change(r) for r in gate.pending])
         return exitcodes.BOOT_REFUSED
     try:
         resolver = exec_secrets(cfg)
     except Exception as exc:
         note(f"qp-exec boot refused: secrets: {exc}")
+        write_boot_refusal(cfg, "E_SECRETS", str(exc))
         return exitcodes.BOOT_REFUSED
     try:
         return asyncio.run(run_exec(cfg, resolver=resolver))

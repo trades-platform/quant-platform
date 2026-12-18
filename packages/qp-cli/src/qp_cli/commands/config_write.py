@@ -36,14 +36,16 @@ from typing import Any
 
 from qp_cli.config import (
     MANAGED_FILE_NAME,
-    MANAGED_KEYS,
     MANAGED_SCHEMA_VER,
     ConfigError,
     LayeredConfig,
+    ManagedKeyRef,
     PlatformConfig,
     check_managed_value,
     config_tree,
+    is_exec_scope_key,
     load_config_layers,
+    managed_key_ref,
     overlay,
     render_managed,
     unflatten,
@@ -52,6 +54,7 @@ from qp_cli.deploy.locks import FileLock
 from qp_cli.runstate import ExecStatusFile, read_json, write_json_atomic
 
 CONFIG_AUDIT_FILE = "config_audit.jsonl"
+ONBOARD_AUDIT_FILE = "onboard_audit.jsonl"  # qp_cli.commands.account.AUDIT_FILE
 SEQ_FILE = "config.seq"
 PENDING_FILE = "config.pending.json"
 LOCK_FILE = "config.lock"
@@ -127,8 +130,12 @@ def lock_path(run_dir: Path) -> Path:
 
 def read_config_audits(run_dir: Path) -> list[dict[str, Any]]:
     """Well-formed audit records, oldest first (missing log: empty; a torn last line is skipped)."""
+    return _read_jsonl(audit_path(run_dir))
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     try:
-        raw = audit_path(run_dir).read_bytes()
+        raw = path.read_bytes()
     except FileNotFoundError:
         return []
     out: list[dict[str, Any]] = []
@@ -167,7 +174,8 @@ def next_seq(run_dir: Path, audits: list[dict[str, Any]]) -> int:
         last = int(text) if DEC_RE.fullmatch(text) else 0
     except (FileNotFoundError, UnicodeDecodeError):
         pass
-    for r in audits:
+    # Account onboarding shares the sequence (run/onboard_audit.jsonl): one watermark orders every exec-scope change.
+    for r in [*audits, *_read_jsonl(run_dir / ONBOARD_AUDIT_FILE)]:
         s = r.get("seq")
         if isinstance(s, int) and not isinstance(s, bool):
             last = max(last, s)
@@ -248,11 +256,15 @@ def fingerprints(cfg: PlatformConfig | None, layers: LayeredConfig | None = None
         "managed_sha256": c.managed_sha256,
         "exec_config_sha256": c.exec_config_sha256 if cfg is not None else None,
         "data_config_sha256": c.data_config_sha256 if cfg is not None else None,
+        "managed_exec_sha256": c.managed_exec_sha256,
     }
 
 
-def restart_hint(cfg: PlatformConfig) -> str:
-    """How a data-scope change becomes live: `data_restart` (separate console step), or nothing to restart."""
+def restart_hint(cfg: PlatformConfig, scope: str = "data") -> str:
+    """How a change becomes live: `data_restart` (separate console step), `exec_accept_restart` (accept, then restart
+    qp-exec), or nothing to restart."""
+    if scope == "exec":
+        return "exec_accept_restart"
     if not cfg.data.enabled:
         return "data_disabled"
     status = ExecStatusFile.load(cfg.status_path)
@@ -261,13 +273,22 @@ def restart_hint(cfg: PlatformConfig) -> str:
     return "data_restart"
 
 
+_EXPANDED_ARRAYS = {"exec.accounts": "account_id", "sim.instruments": "symbol"}
+
+
 def _flat_tree(tree: Mapping[str, Any], prefix: str = "") -> dict[str, Any]:
+    """Leaves of the effective config; account and instrument arrays are expanded by their index key."""
     out: dict[str, Any] = {}
     for k, v in tree.items():
-        if isinstance(v, dict):
-            out.update(_flat_tree(v, f"{prefix}{k}."))
+        path = f"{prefix}{k}"
+        index_key = _EXPANDED_ARRAYS.get(path)
+        if index_key is not None and isinstance(v, list) and all(isinstance(i, dict) for i in v):
+            for item in v:
+                out.update(_flat_tree({f: x for f, x in item.items()}, f"{path}.{item.get(index_key)}."))
+        elif isinstance(v, dict):
+            out.update(_flat_tree(v, f"{path}."))
         else:
-            out[f"{prefix}{k}"] = v
+            out[path] = v
     return out
 
 
@@ -277,7 +298,7 @@ def effective_diff(old: PlatformConfig, new: PlatformConfig) -> dict[str, tuple[
 
 
 def key_scope(key: str) -> str:
-    return "data" if key.startswith("data.") and key != "data.enabled" else "exec"
+    return "exec" if is_exec_scope_key(key) else "data"
 
 
 def request_digest(op: str, raw: Mapping[str, Any]) -> str:
@@ -319,24 +340,29 @@ def parse_request(op: str, raw: Any) -> Request:
     if "scope" in raw:
         if raw["scope"] not in SCOPES:
             raise ConfigWriteError(400, "E_INVALID_PARAMS", "scope")
-        if raw["scope"] != "data":
-            raise ConfigWriteError(400, "E_SCOPE_UNSUPPORTED", "scope", detail="only scope 'data' is web-manageable")
     if "key" in raw and (not isinstance(raw["key"], str) or not KEY_RE.fullmatch(raw["key"])):
         raise ConfigWriteError(400, "E_INVALID_PARAMS", "key")
     return Request(op, raw, rk, request_digest(op, raw))
 
 
-def _api_value(key: str, value: Any, field: str) -> Any:
-    """Wire value (decimal strings for integers, symbol lists) -> TOML value, validated like the overlay loader."""
-    d = MANAGED_KEYS[key]
-    if d.kind == "symbols":
+def _api_value(ref: ManagedKeyRef, value: Any, field: str) -> Any:
+    """Wire value (decimal strings for integers, string lists, booleans, strings) -> TOML value, validated like the
+    overlay loader."""
+    key = ref.key
+    kind = ref.definition.kind
+    if kind in ("symbols", "names", "days"):
         if not isinstance(value, list) or not all(isinstance(s, str) for s in value):
-            raise ConfigWriteError(400, "E_INVALID_PARAMS", field, detail="a list of symbols")
+            raise ConfigWriteError(400, "E_INVALID_PARAMS", field, detail="a list of strings")
         value = list(dict.fromkeys(value))
-    else:
+    elif kind == "int":
         if not isinstance(value, str) or not DEC_RE.fullmatch(value):
             raise ConfigWriteError(400, "E_INVALID_PARAMS", field, detail="a decimal integer string")
         value = int(value)
+    elif kind == "bool":
+        if not isinstance(value, bool):
+            raise ConfigWriteError(400, "E_INVALID_PARAMS", field, detail="a boolean")
+    elif not isinstance(value, str):
+        raise ConfigWriteError(400, "E_INVALID_PARAMS", field, detail="a string")
     try:
         return check_managed_value(key, value)
     except ConfigError as exc:
@@ -400,14 +426,22 @@ def _compose(
 ) -> tuple[bytes, PlatformConfig, list[dict[str, Any]]]:
     """New overlay bytes for `changes` on top of the current overlay, its merged config and the key-level diff."""
     old = _require_merged(layers)
+    refs: list[ManagedKeyRef] = []
     for i, (key, _) in enumerate(changes):
-        cond = MANAGED_KEYS[key].when
+        ref = managed_key_ref(key)
+        assert ref is not None  # noqa: S101 - callers only pass catalogue keys
+        refs.append(ref)
+        cond = ref.definition.when
         if cond is not None:
             got = old.env if cond[0] == "platform.env" else old.data.source
             if got != cond[1]:
                 raise ConfigWriteError(
                     409, "E_CONFIG_KEY_INACTIVE", f"changes[{i}].key", reason=f"{cond[0]} != {cond[1]!r}"
                 )
+        if ref.table is not None and ref.effective_key not in _flat_tree(config_tree(old)):
+            raise ConfigWriteError(
+                409, "E_CONFIG_KEY_INACTIVE", f"changes[{i}].key", reason=f"{ref.index!r} is not in qp.toml"
+            )
     entries = {"schema_ver": MANAGED_SCHEMA_VER, **dict(layers.managed_entries)}
     entries.update(changes)
     try:
@@ -419,13 +453,17 @@ def _compose(
     if merged is None:
         raise ConfigWriteError(422, "E_CONFIG_INVALID", "changes", detail="; ".join(i.message for i in issues)[:300])
     diff = effective_diff(old, merged)
-    for i, (key, _) in enumerate(changes):
-        if key not in diff:
+    for i, ref in enumerate(refs):
+        if ref.effective_key not in diff:
             raise ConfigWriteError(409, "E_NO_CHANGE", f"changes[{i}].value")
-    extra = sorted(set(diff) - {k for k, _ in changes})
-    if extra or merged.exec_config_sha256 != old.exec_config_sha256:
+    extra = sorted(set(diff) - {r.effective_key for r in refs})
+    data_only = all(r.definition.scope == "data" for r in refs)
+    if extra or (data_only and merged.exec_config_sha256 != old.exec_config_sha256):
         raise ConfigWriteError(422, "E_CONFIG_INJECTION", "changes", detail=f"unexpected effective changes: {extra}")
-    out = [{"key": k, "before": _wire(diff[k][0]), "after": _wire(diff[k][1])} for k, _ in changes]
+    out = [
+        {"key": r.key, "before": _wire(diff[r.effective_key][0]), "after": _wire(diff[r.effective_key][1])}
+        for r in refs
+    ]
     return data, merged, out
 
 
@@ -439,11 +477,13 @@ def stage(layers: LayeredConfig, raw: Any) -> dict[str, Any]:
     if not isinstance(items, list) or not 1 <= len(items) <= MAX_CHANGES:
         raise ConfigWriteError(400, "E_INVALID_PARAMS", "changes")
     changes: list[tuple[str, Any]] = []
+    scopes: set[str] = set()
     for i, ch in enumerate(items):
         if not isinstance(ch, dict) or set(ch) != {"key", "value"} or not isinstance(ch["key"], str):
             raise ConfigWriteError(400, "E_INVALID_PARAMS", f"changes[{i}]")
         key = ch["key"]
-        if key not in MANAGED_KEYS:
+        ref = managed_key_ref(key)
+        if ref is None:
             run_dir.mkdir(parents=True, exist_ok=True)
             with FileLock.acquire(lock_path(run_dir), timeout_s=10):
                 append_config_audit(
@@ -459,7 +499,11 @@ def stage(layers: LayeredConfig, raw: Any) -> dict[str, Any]:
             raise ConfigWriteError(400, "E_CONFIG_KEY_FORBIDDEN", f"changes[{i}].key", key=key[:256])
         if any(k == key for k, _ in changes):
             raise ConfigWriteError(400, "E_INVALID_PARAMS", f"changes[{i}].key", detail="duplicate key")
-        changes.append((key, _api_value(key, ch["value"], f"changes[{i}].value")))
+        changes.append((key, _api_value(ref, ch["value"], f"changes[{i}].value")))
+        scopes.add(ref.definition.scope)
+    if len(scopes) != 1:
+        raise ConfigWriteError(400, "E_SCOPE_MIXED", "changes", detail="stage data and exec keys separately")
+    scope = scopes.pop()
     run_dir.mkdir(parents=True, exist_ok=True)
     with FileLock.acquire(lock_path(run_dir), timeout_s=10):
         audits = read_config_audits(run_dir)
@@ -477,7 +521,7 @@ def stage(layers: LayeredConfig, raw: Any) -> dict[str, Any]:
             STAGE,
             request_key=req.request_key,
             request_digest=req.digest,
-            scope="data",
+            scope=scope,
             changes=diff,
             prev=fingerprints(old),
             preview=fingerprints(merged),
@@ -488,7 +532,7 @@ def stage(layers: LayeredConfig, raw: Any) -> dict[str, Any]:
                 "audit_id": rec["audit_id"],
                 "seq": rec["seq"],
                 "request_key": req.request_key,
-                "scope": "data",
+                "scope": scope,
                 "changes": [{"key": k, "value": v} for k, v in changes],
                 "diff": diff,
                 "base_sha256": old.base_sha256,
@@ -542,7 +586,7 @@ def apply(layers: LayeredConfig, raw: Any) -> dict[str, Any]:
         changes: list[tuple[str, Any]] = []
         for i, ch in enumerate(items):
             key = ch.get("key") if isinstance(ch, dict) else None
-            if not isinstance(key, str) or key not in MANAGED_KEYS:
+            if not isinstance(key, str) or managed_key_ref(key) is None:
                 raise ConfigWriteError(409, "E_PENDING_STALE", f"pending.changes[{i}]")
             try:
                 changes.append((key, check_managed_value(key, ch.get("value"))))
@@ -559,7 +603,7 @@ def apply(layers: LayeredConfig, raw: Any) -> dict[str, Any]:
             APPLY,
             request_key=req.request_key,
             request_digest=req.digest,
-            scope="data",
+            scope=req.raw["scope"],
             stage_audit_id=pending["audit_id"],
             changes=diff,
             prev=fingerprints(old),
@@ -602,7 +646,7 @@ def _write_result(
         "managed_sha256": new.get("managed_sha256"),
         "exec_config_sha256": new.get("exec_config_sha256"),
         "data_config_sha256": new.get("data_config_sha256"),
-        "restart_hint": None if now is None else restart_hint(now),
+        "restart_hint": None if now is None else restart_hint(now, str(rec.get("scope") or "data")),
     }
     if layers is not None:
         out["applied"] = layers.base_cfg.managed_sha256 == new.get("managed_sha256")
@@ -811,10 +855,16 @@ def terminal_request(op: str, layers: LayeredConfig, args: Any) -> dict[str, Any
             key, sep, value = item.partition("=")
             if not sep:
                 raise ConfigWriteError(400, "E_INVALID_PARAMS", "set", detail="use --set KEY=VALUE")
-            d = MANAGED_KEYS.get(key)
+            ref = managed_key_ref(key)
             wire: Any = value
-            if d is not None and d.kind == "symbols":
-                wire = [s.strip().upper() for s in re.split(r"[\s,]+", value) if s.strip()]
+            kind = None if ref is None else ref.definition.kind
+            if kind in ("symbols", "names", "days"):
+                parts = [p.strip() for p in re.split(r"[\s,]+", value) if p.strip()]
+                wire = [p.upper() for p in parts] if kind == "symbols" else parts
+            elif kind == "bool":
+                if value.lower() not in ("true", "false"):
+                    raise ConfigWriteError(400, "E_INVALID_PARAMS", "set", detail=f"{key} takes true or false")
+                wire = value.lower() == "true"
             changes.append({"key": key, "value": wire})
         return {"request_key": rk, "expected": expected, "changes": changes}
     if op == "discard":

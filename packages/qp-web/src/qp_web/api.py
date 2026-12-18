@@ -39,6 +39,7 @@ from qp_web.ctlconn import CtlDisconnected
 from qp_web.datafeed import DataFeedBusy, DataFeedError, browser_batch
 from qp_web.intcodec import IntCodecError, from_wire, to_wire
 from qp_web.meta import dec
+from qp_web.offline import read_json
 from qp_web.runtime import (
     DEPLOY_TOOLS,
     TOOL_REFUSED_EXIT,
@@ -64,6 +65,7 @@ CONFIG_WRITE_BODIES: dict[str, set[str]] = {
     "revert": {"ctx", "request_key", "expected", "key"},
     "rollback": {"ctx", "request_key", "expected", "scope"},
 }
+CONFIG_ACCEPT_BODY = {"ctx", "request_key", "expected", "manual", "confirm_text", "gateway_authorized_confirmed"}
 _CONFIG_REQUEST_KEY = re.compile(r"^web\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
@@ -807,6 +809,55 @@ class Api:
             return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
         return tool_answer(out)
 
+    # ---------------- web acceptance of exec-scope changes ([web].config_management = "web_accept" only)
+    async def config_accept(self, request: Request) -> Response:
+        cmd = self.rt.cfg.config_command
+        if cmd is None or self.rt.cfg.config_management != "web_accept":
+            return web_error(404, "E_NOT_FOUND")
+        try:
+            body = await read_json_body(request, limit=64 * 1024)
+        except _BodyError as exc:
+            return web_error(400, str(exc))
+        if not isinstance(body, dict) or set(body) != CONFIG_ACCEPT_BODY:
+            return web_error(400, "E_INVALID_BODY", field="body")
+        rk = body["request_key"]
+        if not isinstance(rk, str) or not _CONFIG_REQUEST_KEY.fullmatch(rk):
+            return web_error(400, "E_INVALID_PARAMS", field="request_key")
+        # Acceptance only while qp-exec is cleanly offline; the CLI re-checks under launch.lock -> config.lock.
+        if body["ctx"] is not None:
+            return web_error(409, "E_STALE_CTX", exec_state=self.rt.exec_link_state())
+        async with self.rt.launcher.lock:
+            state, _, _, reason = self.rt.resolve()
+            if state not in ("stopped_clean", "not_running") or reason is not None:
+                return web_error(409, "E_EXEC_RUNNING", exec_state=state, reason=reason)
+            if self.rt.launcher.in_flight:
+                return web_error(409, "E_START_BLOCKED", reason="LAUNCH_IN_FLIGHT")
+            request_doc = {k: v for k, v in body.items() if k != "ctx"}
+            payload = json.dumps(request_doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            try:
+                async with self.rt.config_lock:
+                    out = await run_tool(
+                        cmd,
+                        ["accept", "--request", "-", "--origin", "web"],
+                        ok_codes=(0, TOOL_REFUSED_EXIT),
+                        timeout_s=60.0,
+                        stdin_data=payload,
+                    )
+            except SubError as exc:
+                return tool_error(exc)
+            except OSError as exc:
+                return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
+        return tool_answer(out)
+
+    async def boot_refusal(self, request: Request) -> Response:
+        """run/boot_refusal.json (why the last qp-exec start was refused) and the archived previous one."""
+        run_dir = self.rt.cfg.run_dir
+        if run_dir is None:
+            return web_error(501, "E_SETTINGS_UNCONFIGURED")
+        current = read_json(run_dir / "boot_refusal.json")
+        last = read_json(run_dir / "boot_refusal.last.json")
+        return jresp({"origin": "web", "refusal": _ints(current), "last": _ints(last)})
+
     # ---------------- Tier 1 qp-web settings (<qp_home>/web/settings.json; never a qp-ctl action)
     def _settings_payload(self, snap: Snapshot) -> dict[str, Any]:
         return {
@@ -931,8 +982,9 @@ class Api:
         rk = body["request_key"]
         if not isinstance(rk, str) or not _CONFIG_REQUEST_KEY.fullmatch(rk):
             return web_error(400, "E_INVALID_PARAMS", field="request_key")
-        # P2 only writes data-scope keys: qp-exec's lifecycle does not gate them, but ctx must still be current.
-        gated = await self._onboard_gate(body["ctx"], lifecycle_lock=False)
+        # Data-scope writes are not gated by qp-exec's lifecycle (ctx must still be current); exec-scope ones are
+        # refused while qp-exec drains or stops, like account onboarding.
+        gated = await self._onboard_gate(body["ctx"], lifecycle_lock=config_write_scope(op, body) == "exec")
         if gated is not None:
             return gated
         request_doc = {k: v for k, v in body.items() if k != "ctx"}
@@ -955,6 +1007,25 @@ def tool_error(exc: SubError) -> Response:
     if exc.detail is not None:
         return web_error(exc.status, exc.code, detail=exc.detail)
     return web_error(exc.status, exc.code)
+
+
+def _exec_scope_key(key: Any) -> bool:
+    # Mirror of qp_cli.config.is_exec_scope_key (qp-web never imports qp_cli).
+    return isinstance(key, str) and (key == "data.enabled" or key.split(".", 1)[0] in ("platform", "exec", "sim"))
+
+
+def config_write_scope(op: str, body: dict[str, Any]) -> str:
+    """The scope a `qp config` write touches; anything that cannot be told counts as exec (the stricter gate)."""
+    if op == "stage":
+        changes = body.get("changes")
+        if isinstance(changes, list) and changes and all(isinstance(c, dict) for c in changes):
+            return "exec" if any(_exec_scope_key(c.get("key")) for c in changes) else "data"
+        return "exec"
+    if op == "revert":
+        return "exec" if _exec_scope_key(body.get("key")) or not isinstance(body.get("key"), str) else "data"
+    if op == "discard":
+        return "data"
+    return "data" if body.get("scope") == "data" else "exec"
 
 
 def tool_answer(out: Any) -> Response:
@@ -1011,6 +1082,8 @@ def routes(api: Api) -> list[Route]:
             return await api.config_write(request, _op)
 
         out.append(Route(f"/api/config/{op}", config_handler, methods=["POST"]))
+    out.append(Route("/api/config/accept", api.config_accept, methods=["POST"]))
+    out.append(Route("/api/config/boot-refusal", api.boot_refusal, methods=["GET", "HEAD"]))
     for wr in WRITE_ROUTES:
 
         async def handler(request: Request, _wr: WriteRoute = wr) -> Response:

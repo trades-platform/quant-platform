@@ -178,6 +178,48 @@ export interface StateKey {
   readonly inactive_reason: string | null;
   readonly managed_status?: ManagedStatus | null;
   readonly web_writable?: boolean;
+  /** Overlay key to stage/revert (keyed overrides: `exec.account_overrides.<id>.capital_cap_e4`, ...). */
+  readonly managed_key?: string | null;
+  readonly managed_kind?: ManagedKindInfo | null;
+}
+
+export interface ManagedKindInfo {
+  readonly kind: 'symbols' | 'int' | 'bool' | 'names' | 'days' | 'hms' | 'day' | 'enum';
+  readonly min: string;
+  readonly max: string;
+  readonly choices: readonly string[];
+  readonly scope: 'data' | 'exec';
+}
+
+export interface AcceptChange {
+  readonly audit_id: string;
+  readonly seq?: string | null;
+  readonly action: string;
+  readonly scope?: string | null;
+  readonly log: string;
+  readonly ts_us?: string;
+  readonly os_user?: string;
+  readonly account_id?: string | null;
+  readonly account_type?: string | null;
+  readonly entity_id?: string | null;
+  readonly capital_cap_e4?: string | null;
+  readonly key?: string | null;
+  readonly changes?: readonly ConfigDiff[] | null;
+}
+
+export interface AcceptState {
+  readonly required: boolean;
+  readonly code: 'E_CONFIG_UNACCEPTED' | 'E_CONFIG_MANAGED_EDITED' | null;
+  readonly upto_seq: string;
+  readonly accepted_upto_seq: string;
+  readonly managed_edited: boolean;
+  readonly managed_exec_sha256: string;
+  readonly accepted_managed_exec_sha256: string;
+  readonly exec_config_sha256: string | null;
+  readonly accepted_exec_config_sha256: string | null;
+  readonly includes_onboarding: boolean;
+  readonly snapshot: { readonly origin: string; readonly kind: string; readonly audit_id: string; readonly ts_us: string } | null;
+  readonly pending: readonly AcceptChange[];
 }
 
 export type ManagedStatus = 'active' | 'inactive' | 'error' | 'unmerged';
@@ -234,6 +276,8 @@ export interface ConfigState {
   readonly managed_entries?: readonly ManagedEntry[];
   readonly pending?: PendingChange | null;
   readonly rollback?: RollbackCandidate | null;
+  readonly rollback_exec?: RollbackCandidate | null;
+  readonly accept?: AcceptState;
   readonly warnings: readonly string[];
   readonly keys: readonly StateKey[];
   readonly running?: {
@@ -384,7 +428,7 @@ export function valueText(spec: DataKeySpec, v: unknown): string {
 }
 
 export type DataChange =
-  | { readonly change: { readonly key: string; readonly value: string | readonly string[] } }
+  | { readonly change: { readonly key: string; readonly value: string | boolean | readonly string[] } }
   | { readonly problem: string }
   | null;
 
@@ -405,4 +449,55 @@ export function dataChange(spec: DataKeySpec, text: string, effective: unknown):
   }
   if (valueText(spec, effective) === t) return null;
   return { change: { key: spec.key, value: t } };
+}
+
+// ------------------------------------------------------------------------------------------- Tier 2-X editor
+
+/** Display / edit text of an overlay value of `kind`. */
+export function kindText(kind: ManagedKindInfo['kind'], v: unknown): string {
+  if (kind === 'symbols' || kind === 'names' || kind === 'days') {
+    return Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string').join('\n') : '';
+  }
+  if (typeof v === 'boolean') return v ? 'true' : 'false';
+  return typeof v === 'string' || typeof v === 'number' ? `${v}` : '';
+}
+
+const NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const DAY_RE = /^[0-9]{8}$/;
+const HMS_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$/;
+
+/** One generic editor field -> a stage change (wire value), a problem, or null when unchanged. */
+export function kindChange(key: string, info: ManagedKindInfo, text: string, effective: unknown): DataChange {
+  const cur = kindText(info.kind, effective);
+  if (info.kind === 'symbols' || info.kind === 'names' || info.kind === 'days') {
+    const items: string[] = [];
+    for (const raw of text.split(/[\s,，]+/)) {
+      const t = info.kind === 'symbols' ? raw.trim().toUpperCase() : raw.trim();
+      if (t && !items.includes(t)) items.push(t);
+    }
+    const re = info.kind === 'symbols' ? SYMBOL_RE : info.kind === 'names' ? NAME_RE : DAY_RE;
+    const bad = items.find((s) => !re.test(s));
+    if (bad !== undefined) return { problem: `${key}：取值不合规 ${bad}` };
+    if (cmpDec(`${items.length}`, info.min) < 0 || cmpDec(`${items.length}`, info.max) > 0) {
+      return { problem: `${key}：需要 ${info.min}–${info.max} 项` };
+    }
+    return items.join('\n') === cur ? null : { change: { key, value: items } };
+  }
+  const t = text.trim();
+  if (info.kind === 'bool') {
+    if (t !== 'true' && t !== 'false') return { problem: `${key}：应为 true 或 false` };
+    return t === cur ? null : { change: { key, value: t === 'true' } };
+  }
+  if (info.kind === 'int') {
+    if (!INT_RE.test(t) || cmpDec(t, info.min) < 0 || cmpDec(t, info.max) > 0) {
+      return { problem: `${key}：应为 ${info.min}–${info.max} 的整数` };
+    }
+  } else if (info.kind === 'hms' && !HMS_RE.test(t)) {
+    return { problem: `${key}：应为 HH:MM:SS` };
+  } else if (info.kind === 'day' && !DAY_RE.test(t)) {
+    return { problem: `${key}：应为 YYYYMMDD` };
+  } else if (info.kind === 'enum' && !info.choices.includes(t)) {
+    return { problem: `${key}：应为 ${info.choices.join(' / ')}` };
+  }
+  return t === cur ? null : { change: { key, value: t } };
 }

@@ -1,6 +1,7 @@
 import { OctagonAlert, Play, RotateCw, Users, WifiOff, type LucideIcon } from 'lucide-react';
 import { useState, type ReactElement } from 'react';
 
+import { BootRefusalNotice, useBootRefusal } from '@/components/domain/BootRefusalNotice';
 import { ConfirmWrite, type ConfirmResult } from '@/components/domain/ConfirmWrite';
 import { Button } from '@/components/ui/Button';
 import { UiIcon } from '@/components/ui/UiIcon';
@@ -244,6 +245,9 @@ export const ConnectionRibbon: (props: { readonly onStart?: () => void }) => Rea
   const link = useLink();
   const [startOpen, setStartOpen] = useState(false);
   const [unconfigured, setUnconfigured] = useState(false);
+  const offline = link.meta?.exec.state === 'not_running' || link.meta?.exec.state === 'stopped_clean';
+  // While qp-exec is down, show why its last start was refused (run/boot_refusal.json), if it was.
+  const refusal = useBootRefusal(offline && !link.writesLocked);
   const items = ribbonItems(link).map((r) =>
     r.action === 'start' && unconfigured
       ? { ...r, action: undefined, text: '未运行 · 本机 qp-web 未配置网页启动：请在本机终端运行 qp up。' }
@@ -269,6 +273,7 @@ export const ConnectionRibbon: (props: { readonly onStart?: () => void }) => Rea
           ) : null}
         </div>
       ))}
+      {offline ? <BootRefusalNotice refusal={refusal} /> : null}
       {startOpen ? (
         <StartPlatformDialog onClose={() => setStartOpen(false)} onUnconfigured={() => setUnconfigured(true)} />
       ) : null}

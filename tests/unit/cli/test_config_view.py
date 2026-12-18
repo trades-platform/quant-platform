@@ -106,17 +106,13 @@ def test_schema_lists_every_section_with_tiers_locks_and_annotations(
         assert keys[name]["not_enforced_by_exec"] is True and keys[name]["tier"] == "3"
         assert keys[name]["lock"]["code"] == "NOT_ENFORCED"
     assert sum(k["not_enforced_by_exec"] for k in keys.values()) == 2
-    writable = {
-        "data.symbols",
-        "data.allowed_lateness_ms",
-        "data.qmt.max_symbols_per_call",
-        "data.tickflow.final_lag_ms",
-    }
+    # every Tier 2 key is web-writable (2-D via qp-data restart, 2-X via the accept gate); Tier 3 never
     for k in keys.values():
-        assert k["web_writable"] is (k["key"] in writable) and k["cli_command"]
+        assert k["web_writable"] is (k["tier"] != "3") and k["cli_command"]
         assert (k["lock"] is not None) == (k["tier"] == "3")
-    assert {m["key"] for m in doc["managed_keys"]} == writable
+    assert len(doc["managed_keys"]) == sum(k["tier"] != "3" for k in keys.values()) == 20
     assert "qp config stage" in keys["data.symbols"]["cli_command"]
+    assert "--accept-config" in keys["exec.accounts.*.capital_cap_e4"]["cli_command"]
     assert keys["web.config_management"]["lock"]["code"] == "WEB_PRIVILEGE"
     assert keys["data.symbols"]["tier"] == "2-D" and keys["data.enabled"]["scope"] == "exec"
     assert keys["exec.accounts.*.capital_cap_e4"]["tier"] == "2-X"
