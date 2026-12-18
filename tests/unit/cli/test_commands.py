@@ -13,12 +13,16 @@ from typing import Any
 import pytest
 
 from qp_cli import exitcodes
+from qp_cli.commands import up as up_cmd
 from qp_cli.commands.admin import AdminUsageError, build_request, check_barrier_target, load_evidence
-from qp_cli.commands.up import ensure_web, request_exec_start, run_down, stop_web, web_running
-from qp_cli.config import load_config
+from qp_cli.commands.up import ensure_web, request_exec_start, run_down, stop_web, web_argv, web_running
+from qp_cli.config import PlatformConfig, load_config
 from qp_cli.procs import is_alive, process_create_us, wait_gone
 from qp_cli.runstate import ExecStatusFile, LaunchRecord, classify_exec, write_json_atomic
 from qp_contracts.model.ctl_views import BarrierRowView, BarriersView
+from qp_web.main import build_parser as build_web_parser
+from qp_web.meta import Expected
+from qp_web.runtime import WebConfig
 
 
 def _ns(**kw: Any) -> argparse.Namespace:
@@ -170,7 +174,8 @@ def test_web_only_starts_once_and_down_web_stops_it(tmp_path: Path, write_sim_co
     cfg = load_config(cfg_path)
     assert ensure_web(cfg, required=True) == exitcodes.OK
     rec = web_running(cfg)
-    assert rec is not None and rec["argv"][-6:] == ["--port", "8780", "--env", "sim", "--execution-group", "g1"]
+    expected_tail = ["--port", "8780", "--env", "sim", "--execution-group", "g1", "--qp-home", str(cfg.home)]
+    assert rec is not None and rec["argv"][-8:] == expected_tail
     assert ensure_web(cfg, required=True) == exitcodes.OK
     assert web_running(cfg)["pid"] == rec["pid"]  # type: ignore[index]
     assert stop_web(cfg)
@@ -178,3 +183,48 @@ def test_web_only_starts_once_and_down_web_stops_it(tmp_path: Path, write_sim_co
     if sys.platform != "win32":
         os.waitpid(rec["pid"], 0)  # reap the zombie of our own (detached) child; Windows has no zombies
     assert web_running(cfg) is None
+
+
+@pytest.mark.parametrize("web_only", [False, True], ids=["up", "web-only"])
+def test_up_launches_web_with_qp_home_so_it_reads_exec_status(
+    tmp_path: Path, write_sim_config: Any, monkeypatch: pytest.MonkeyPatch, web_only: bool
+) -> None:
+    script = [sys.executable, "-c", "import time; time.sleep(60)"]
+    cfg_path = write_sim_config(tmp_path / "home")
+    cfg_path.write_text(cfg_path.read_text().replace('argv = ["/nonexistent/qp-web"]', "argv = " + json.dumps(script)))
+    cfg = load_config(cfg_path)
+    exec_starts: list[PlatformConfig] = []
+
+    def fake_exec_start(c: PlatformConfig, *, wait_s: float) -> int:
+        exec_starts.append(c)
+        return exitcodes.OK
+
+    monkeypatch.setattr(up_cmd, "request_exec_start", fake_exec_start)
+    args = argparse.Namespace(no_web=False, web_only=web_only, wait=0.0)
+    assert up_cmd.run_up(cfg, args) == exitcodes.OK
+    assert len(exec_starts) == (0 if web_only else 1)
+    rec = web_running(cfg)
+    assert rec is not None
+    try:
+        assert rec["argv"] == web_argv(cfg)
+        parsed = build_web_parser().parse_args(rec["argv"][len(script) :])
+        web_cfg = WebConfig(
+            port=parsed.port,
+            expected=Expected(env=parsed.env, execution_group=parsed.execution_group),
+            qp_home=parsed.qp_home,
+        )
+        assert web_cfg.run_dir == cfg.run_dir
+        assert web_cfg.run_dir / "exec.status.json" == cfg.status_path
+    finally:
+        assert stop_web(cfg)
+        assert wait_gone(rec["pid"], rec["proc_create_us"], timeout_s=30)
+        if sys.platform != "win32":
+            os.waitpid(rec["pid"], 0)
+
+
+def test_web_argv_appends_absolute_qp_home_after_configured_argv(tmp_path: Path, write_sim_config: Any) -> None:
+    cfg = load_config(write_sim_config(tmp_path))
+    argv = web_argv(cfg)
+    assert argv[:1] == ["/nonexistent/qp-web"]
+    assert argv[argv.index("--qp-home") + 1] == str(cfg.home)
+    assert Path(argv[argv.index("--qp-home") + 1]).is_absolute()

@@ -49,7 +49,17 @@ def default_web_argv(cfg: PlatformConfig) -> list[str]:
 
 def web_argv(cfg: PlatformConfig) -> list[str]:
     base = list(cfg.web.argv) if cfg.web.argv else default_web_argv(cfg)
-    return [*base, "--port", str(cfg.web.port), "--env", cfg.env, "--execution-group", cfg.execution_group]
+    return [
+        *base,
+        "--port",
+        str(cfg.web.port),
+        "--env",
+        cfg.env,
+        "--execution-group",
+        cfg.execution_group,
+        "--qp-home",
+        str(cfg.home),
+    ]
 
 
 def exec_argv(cfg: PlatformConfig) -> list[str]:
