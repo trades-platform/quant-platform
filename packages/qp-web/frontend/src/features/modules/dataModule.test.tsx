@@ -103,10 +103,9 @@ async function renderAt(path: string, views: Record<string, unknown> = VIEWS, su
 
 const waitReady = (testId: string) => waitFor(() => expect(screen.getByTestId(testId).getAttribute('data-state')).toBe('ready'));
 const h1 = () => screen.getByRole('heading', { level: 1 });
-const PLANNED = '未接入（M1）· 规划中';
 
 describe('/modules/data', () => {
-  it('shows instance, child process, sources, subscribers, explorer, restart, the maintenance log and the planned slots', async () => {
+  it('shows instance, child process, sources, subscribers, explorer, restart, the summary panels and the maintenance log', async () => {
     const { other, globalFetch } = await renderAt('/modules/data');
     await waitReady('data-instance');
     expect(h1().textContent).toBe('qp-data 内部');
@@ -178,12 +177,13 @@ describe('/modules/data/sources/:sourceId', () => {
   });
 
   it.each([
-    ['?tab=history', 'planned-history'],
-    ['?tab=live', 'planned-live'],
-    ['?tab=staging', 'planned-staging'],
-  ])('%s opens %s', async (search, testId) => {
+    ['?tab=history', 'history-series'],
+    ['?tab=live', 'live-series'],
+    ['?tab=staging', 'staging-blocks'],
+  ])('%s opens %s instead of a placeholder', async (search, testId) => {
     await renderAt(`/modules/data/sources/tickflow_cn${search}`);
-    expect(screen.getByTestId(testId).textContent).toContain(PLANNED);
+    await waitFor(() => expect(screen.getByTestId(testId)).toBeTruthy());
+    expect(document.querySelector('[data-testid^="planned-"]')).toBeNull();
   });
 
   it.each(['?tab=bogus', ''])('%s falls back to the overview', async (search) => {
@@ -199,20 +199,28 @@ describe('/modules/data/sources/:sourceId', () => {
     expect(screen.queryByTestId('planned-source-maint')).toBeNull();
   });
 
-  it('switches tabs through ?tab=; tabs issue no request beyond the page summary', async () => {
+  it('switches tabs through ?tab=; each cache tab reads its own cache tier, never a read-through', async () => {
     const { fx, other, globalFetch } = await renderAt('/modules/data/sources/tickflow_cn');
     await waitReady('source-overview');
-    const fetched = [...fx.fetched];
+    const urls = () => globalFetch.mock.calls.map(([url]) => String(url));
+    expect(urls()).toEqual(['/api/data/inspect/summary']);
     for (const [tab, testId] of [
-      ['history', 'planned-history'],
-      ['live', 'planned-live'],
-      ['staging', 'planned-staging'],
+      ['history', 'history-series'],
+      ['live', 'live-series'],
+      ['staging', 'staging-blocks'],
     ] as const) {
       fireEvent.mouseDown(screen.getByTestId(`source-tab-${tab}`), { button: 0 });
       await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(`/modules/data/sources/tickflow_cn?tab=${tab}`));
-      expect(screen.getByTestId(testId).textContent).toContain(PLANNED);
+      await waitFor(() => expect(screen.getByTestId(testId)).toBeTruthy());
     }
-    expect(fx.fetched).toEqual(fetched);
+    await waitFor(() => expect(urls()).toHaveLength(5));
+    expect(urls()).toEqual([
+      '/api/data/inspect/summary',
+      '/api/data/inspect/series?tier=HISTORY&source_id=tickflow_cn&limit=100',
+      '/api/data/inspect/series?tier=LIVE&limit=100',
+      '/api/data/inspect/series?tier=STAGING&source_id=tickflow_cn&limit=100',
+      '/api/data/inspect/series?tier=PREFIX&source_id=tickflow_cn&limit=100',
+    ]);
     fireEvent.mouseDown(screen.getByTestId('source-tab-overview'), { button: 0 });
     await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/modules/data/sources/tickflow_cn'));
     await waitReady('source-overview');
@@ -221,7 +229,6 @@ describe('/modules/data/sources/:sourceId', () => {
     fireEvent.mouseDown(screen.getByTestId('source-tab-ops'), { button: 0 });
     await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/modules/data/sources/tickflow_cn?tab=ops'));
     expect(screen.getByTestId('data-maint-panel')).toBeTruthy();
-    // One summary for the whole page (read on mount), whatever tab is open.
-    expect(globalFetch.mock.calls.map(([url]) => String(url))).toEqual(['/api/data/inspect/summary']);
+    expect(urls()).toHaveLength(5); // the page summary is not re-read per tab
   });
 });

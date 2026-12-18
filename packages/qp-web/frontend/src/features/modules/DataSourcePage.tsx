@@ -1,4 +1,4 @@
-import { ArrowRight, Gauge, History, Layers, Radio, RadioTower } from 'lucide-react';
+import { ArrowRight, Gauge, RadioTower } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router';
 
 import { KeyValueList } from '@/components/domain/KeyValueList';
@@ -12,9 +12,9 @@ import { DATA_MODULE_HREF } from '@/lib/domain';
 import { fmtTsUs } from '@/lib/time';
 import type { RuntimeInfoData } from '@/types/wire';
 
+import { HistoryTab, LiveTab, StagingTab, type DeepLink } from './cacheTabs';
 import { DataMaintLog } from './DataMaintLog';
 import { DataMaintPanel } from './DataMaintPanel';
-import { PlannedSection } from './PlannedSection';
 import { SourceRole, SourceStatus } from './sourceColumns';
 import { SourceCapsRows, summaryLine, SummaryPanel, SummaryRefresh } from './summaryPanels';
 import { SUMMARY_REFRESH_MS, useDataSummary, type DataSummaryState } from './useDataSummary';
@@ -99,11 +99,22 @@ export function DataSourcePage({ sourceId }: { sourceId: string }) {
   const summary = useDataSummary({ autoRefreshMs: SUMMARY_REFRESH_MS });
   const [params, setParams] = useSearchParams();
   const tab = parseTab(params.get('tab'));
-  const onTab = (value: string) => {
-    const next = new URLSearchParams(params);
-    if (value === 'overview') next.delete('tab');
-    else next.set('tab', value);
-    setParams(next, { replace: true });
+  // Switching tabs drops the previous tab's selection (series, day, …).
+  const onTab = (value: string) => setParams(value === 'overview' ? {} : { tab: value }, { replace: true });
+  const deep: DeepLink = {
+    get: (key) => params.get(key),
+    set: (patch) =>
+      setParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          for (const [k, v] of Object.entries(patch)) {
+            if (v === null) next.delete(k);
+            else next.set(k, v);
+          }
+          return next;
+        },
+        { replace: true },
+      ),
   };
   return (
     <section aria-label={`行情源 ${sourceId}`} className="qp-page" data-testid="data-source-page">
@@ -143,18 +154,13 @@ export function DataSourcePage({ sourceId }: { sourceId: string }) {
           </div>
         </TabsContent>
         <TabsContent value="history">
-          <PlannedSection
-            id="history"
-            icon={History}
-            title="历史缓存"
-            detail="按序列查看已缓存与已淘汰的日块和缓存行（不读穿）；手动校验重拉 / 预热见「手动维护」页签"
-          />
+          <HistoryTab sourceId={sourceId} deep={deep} />
         </TabsContent>
         <TabsContent value="live">
-          <PlannedSection id="live" icon={Radio} title="当日实时 Live(D)" detail="当日已封窗口的序列与行（含 publish_seq），只读" />
+          <LiveTab sourceId={sourceId} summary={summary} deep={deep} />
         </TabsContent>
         <TabsContent value="staging">
-          <PlannedSection id="staging" icon={Layers} title="暂存与当日前缀" detail="盘后暂存块与当日前缀，只读" />
+          <StagingTab sourceId={sourceId} deep={deep} />
         </TabsContent>
         <TabsContent value="ops">
           <SourceMaintTab sourceId={sourceId} summary={summary} />

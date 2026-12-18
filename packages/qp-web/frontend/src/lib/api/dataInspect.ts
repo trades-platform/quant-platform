@@ -3,6 +3,7 @@
 // and answers 503 E_VIEW_PENDING to a second one. Never polled on a timer, never retried. Integers arrive as decimal
 // strings. Always sends X-QP-Web: 1 and cache: 'no-store'.
 
+import type { DataBarsBody } from './dataBars';
 import type { FetchLike } from './http';
 
 export const DATA_MAINT_OP_ID_RE = /^dm-[0-9a-f]{24}$/;
@@ -254,5 +255,174 @@ export function getDataMaintResult(
   const path = dataMaintResultPath(opId);
   return serial(() =>
     getInspect<DataMaintResult>(path, (b) => b['op_id'] === opId && Array.isArray(b['days']), signal, fetchImpl),
+  );
+}
+
+// ---------------------------------------------------------------- cache inventory and cached rows
+
+export const INSPECT_TIERS = ['HISTORY', 'LIVE', 'STAGING', 'PREFIX'] as const;
+export type InspectTier = (typeof INSPECT_TIERS)[number];
+export const SERIES_PAGE_MAX = '200';
+export const BLOCKS_PAGE_MAX = '400';
+export const ROWS_DAYS_MAX = 366;
+
+export interface HistorySeriesRow {
+  readonly tier: 'HISTORY';
+  readonly source_id: string;
+  readonly symbol: string;
+  readonly period: string;
+  readonly adjust_mode: string;
+  readonly cached_days: string;
+  readonly evicted_days: string;
+  readonly rows: string;
+  readonly gaps: string;
+  readonly first_day: string | null;
+  readonly last_day: string | null;
+  readonly anchor_day: string | null;
+  /** 0 = next to be evicted; null for a series that only has eviction digests left. */
+  readonly lru_rank: string | null;
+  readonly guard: 'VERIFIED' | 'PROVISIONAL' | null;
+}
+
+export interface LiveSeriesRow {
+  readonly tier: 'LIVE';
+  readonly symbol: string;
+  readonly period: string;
+  readonly rows: string;
+  readonly gaps: string;
+  readonly first_start_us: string | null;
+  readonly last_end_us: string | null;
+  readonly min_publish_seq: string | null;
+  readonly max_publish_seq: string | null;
+  readonly incomplete: string;
+  readonly source_changed: string;
+  readonly sources: readonly string[];
+  readonly takeover_us: string | null;
+}
+
+export interface StagingBlockRow {
+  readonly tier: 'STAGING';
+  readonly source_id: string;
+  readonly symbol: string;
+  readonly period: string;
+  readonly adjust_mode: string;
+  readonly day: string;
+  readonly rows: string;
+  readonly gaps: string;
+  readonly digest_hex: string;
+}
+
+export interface PrefixSeriesRow {
+  readonly tier: 'PREFIX';
+  readonly source_id: string;
+  readonly symbol: string;
+  readonly period: string;
+  readonly day: string;
+  readonly cut_us: string;
+  readonly rows: string;
+  readonly gaps: string;
+}
+
+export interface SeriesRowOf {
+  readonly HISTORY: HistorySeriesRow;
+  readonly LIVE: LiveSeriesRow;
+  readonly STAGING: StagingBlockRow;
+  readonly PREFIX: PrefixSeriesRow;
+}
+
+export interface DataSeriesPage<T extends InspectTier = InspectTier> {
+  readonly tier: T;
+  readonly items: readonly SeriesRowOf[T][];
+  readonly next_cursor: string | null;
+  readonly total_matched: string;
+}
+
+export interface HistoryBlockRow {
+  readonly day: string;
+  readonly state: 'CACHED' | 'EVICTED';
+  readonly rows: string | null;
+  readonly gaps: string | null;
+  readonly digest_hex: string;
+  readonly anchor_day: string | null;
+}
+
+export interface DataBlocksPage {
+  readonly items: readonly HistoryBlockRow[];
+  readonly next_cursor: string | null;
+}
+
+export interface CachedDayMeta {
+  readonly day: string;
+  readonly state: 'CACHED' | 'EVICTED' | 'ABSENT' | 'STAGED';
+  readonly digest_hex: string | null;
+  readonly anchor_day: string | null;
+  readonly rows: string | null;
+  readonly gaps: string | null;
+}
+
+export interface CachedRowsBody {
+  readonly tier: InspectTier;
+  readonly source_id: string | null;
+  readonly symbol: string;
+  readonly period: string;
+  readonly adjust_mode: string;
+  readonly start_day: string | null;
+  readonly end_day: string | null;
+  readonly days: readonly CachedDayMeta[];
+  readonly cut_us: string | null;
+  /** Rows exactly as the cached-bar view shows them (decimal strings). */
+  readonly batch: DataBarsBody['batch'];
+  /** LIVE only: one publish_seq per batch row, same order. */
+  readonly publish_seqs: readonly string[] | null;
+}
+
+/** Query parameters of one inspection read; undefined / '' values are left out. */
+export type InspectParams = Readonly<Record<string, string | undefined>>;
+
+export function dataInspectPath(kind: 'series' | 'blocks' | 'rows', params: InspectParams): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') q.set(k, v);
+  const qs = q.toString();
+  return `/api/data/inspect/${kind}${qs ? `?${qs}` : ''}`;
+}
+
+export function getDataInspectSeries<T extends InspectTier>(
+  tier: T,
+  params: InspectParams,
+  signal?: AbortSignal,
+  fetchImpl: FetchLike = fetch,
+): Promise<DataInspectReply<DataSeriesPage<T>>> {
+  const path = dataInspectPath('series', { tier, ...params });
+  return serial(() =>
+    getInspect<DataSeriesPage<T>>(path, (b) => b['tier'] === tier && Array.isArray(b['items']), signal, fetchImpl),
+  );
+}
+
+export function getDataInspectBlocks(
+  params: InspectParams,
+  signal?: AbortSignal,
+  fetchImpl: FetchLike = fetch,
+): Promise<DataInspectReply<DataBlocksPage>> {
+  const path = dataInspectPath('blocks', params);
+  return serial(() => getInspect<DataBlocksPage>(path, (b) => Array.isArray(b['items']), signal, fetchImpl));
+}
+
+export function getDataInspectRows(
+  tier: InspectTier,
+  params: InspectParams,
+  signal?: AbortSignal,
+  fetchImpl: FetchLike = fetch,
+): Promise<DataInspectReply<CachedRowsBody>> {
+  const path = dataInspectPath('rows', { tier, ...params });
+  return serial(() =>
+    getInspect<CachedRowsBody>(
+      path,
+      (b) => {
+        const batch = b['batch'];
+        return b['tier'] === tier && Array.isArray(b['days']) && batch !== null && typeof batch === 'object' && Array.isArray((batch as Record<string, unknown>)['rows']);
+      },
+      signal,
+      fetchImpl,
+    ),
   );
 }

@@ -323,8 +323,7 @@ def test_inspector_request_types_are_read_only_and_all_served_by_qp_data() -> No
     from qp_data.service.inspect import INSPECT_REQUESTS
     from qp_web import datafeed
 
-    assert datafeed.REQUEST_TYPES == frozenset({"bars_req", "history_req", "inspect_summary_req", "maint_result_req"})
-    assert datafeed.REQUEST_TYPES - {"bars_req", "history_req"} <= INSPECT_REQUESTS
+    assert datafeed.REQUEST_TYPES - {"bars_req", "history_req"} == INSPECT_REQUESTS
     # Never a subscription or anything that changes qp-data state.
     assert not datafeed.REQUEST_TYPES & {"sub_windows_req", "unsub_windows_req", "maint_req", "maint_cancel_req"}
 

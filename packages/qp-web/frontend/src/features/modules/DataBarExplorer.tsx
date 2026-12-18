@@ -63,7 +63,7 @@ function saveRecent(list: readonly string[]): void {
 const flag = (on: boolean, yes: string, no: string) =>
   on ? <StatusPill kind="OK" text={yes} /> : <StatusPill kind="WARN" text={no} />;
 
-const ROW_COLUMNS: ColumnDef<DataBarRow, unknown>[] = [
+export const BAR_ROW_COLUMNS: ColumnDef<DataBarRow, unknown>[] = [
   { id: 'start', header: `开始（${MARKET_TZ_LABEL}）`, enableSorting: false, cell: (c) => <span className="qp-ts">{fmtTsUs(c.row.original.bar_start_us)}</span> },
   { id: 'end', header: '结束', enableSorting: false, cell: (c) => <span className="qp-ts">{fmtTsUs(c.row.original.bar_end_us)}</span> },
   { id: 'open', header: '开', enableSorting: false, meta: { numeric: true }, cell: (c) => <Num kind="e4" value={c.row.original.open_e4} /> },
@@ -307,7 +307,7 @@ export function DataBarExplorer({ fetchImpl, defaults = null }: { fetchImpl?: Fe
             <MetaStrip body={phase.body} />
             <DataTable
               data={phase.body.batch.rows}
-              columns={ROW_COLUMNS}
+              columns={BAR_ROW_COLUMNS}
               getRowId={(r) => r.bar_start_us}
               label="缓存 Bar"
               emptyText={EMPTY_TEXT}
