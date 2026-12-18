@@ -13,6 +13,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { Link } from 'react-router';
 
 import { DataTable } from '@/components/domain/DataTable';
 import { KeyValueList, type KvRow } from '@/components/domain/KeyValueList';
@@ -30,6 +31,7 @@ import { DataBarExplorer } from './DataBarExplorer';
 import { SOURCE_COLUMNS, SubscribersSection } from './sourceColumns';
 import { useLink, useView } from '@/hooks/useRealtime';
 import { useWebSettings } from '@/hooks/useWebSettings';
+import { DATA_MODULE_HREF } from '@/lib/domain';
 import { cmpDec, decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
 import type {
@@ -47,7 +49,8 @@ const ts = (us: string | null | undefined) => <span className="qp-ts">{fmtTsUs(u
 
 /**
  * One observed module. DISABLED/UNOBSERVED (or a field the producer does not send) show why there is nothing to
- * read instead of rows of dashes; STALE keeps the last sample framed as stale.
+ * read instead of rows of dashes; STALE keeps the last sample framed as stale. `headerAction` sits in the title row
+ * and stays visible in every state (a drill-down must not disappear with the quiet body).
  */
 export function ModuleCard({
   title,
@@ -55,6 +58,7 @@ export function ModuleCard({
   obs,
   present = true,
   rows,
+  headerAction,
   children,
 }: {
   title: string;
@@ -62,6 +66,7 @@ export function ModuleCard({
   obs: ObsStatus | null | undefined;
   present?: boolean;
   rows: readonly KvRow[];
+  headerAction?: ReactNode;
   children?: ReactNode;
 }) {
   const state = present ? (obs?.state ?? 'ABSENT') : 'ABSENT';
@@ -73,7 +78,14 @@ export function ModuleCard({
           <UiIcon icon={icon} size={16} />
           <span>{title}</span>
         </h3>
-        <ObsBadge obs={present ? obs : null} withTime />
+        {headerAction ? (
+          <span className="flex flex-wrap items-center gap-3">
+            <ObsBadge obs={present ? obs : null} withTime />
+            {headerAction}
+          </span>
+        ) : (
+          <ObsBadge obs={present ? obs : null} withTime />
+        )}
       </header>
       {quiet ? (
         <p className="qp-module-quiet">
@@ -343,6 +355,11 @@ export function ModulesPage() {
                   title="qp-data"
                   icon={RadioTower}
                   obs={d.data.obs}
+                  headerAction={
+                    <Link to={DATA_MODULE_HREF} className="qp-section-link" data-testid="link-data-module">
+                      查看 qp-data 内部 →
+                    </Link>
+                  }
                   rows={[
                     ['进程', <ProcBadge state={d.data.proc_state} />],
                     ['run_id', d.data.run_id ? <code>{d.data.run_id}</code> : null],

@@ -20,6 +20,8 @@ ROUTES: tuple[tuple[str, str], ...] = (
     ("/accounts", "账户与交易门"),
     ("/accounts/acc_alpha", "acc_alpha"),
     ("/modules", "内部模块"),
+    ("/modules/data", "qp-data 内部"),
+    ("/modules/data/sources/tickflow_cn", "tickflow_cn"),
     ("/control", "运维控制"),
 )
 
