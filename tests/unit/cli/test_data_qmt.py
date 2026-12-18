@@ -228,3 +228,81 @@ def test_restart_race_backoff_retries_until_the_old_session_is_released() -> Non
     sub, src, status = asyncio.run(main())
     assert sub.delays == [0.01, 0.02, 0.03, 0.04, 0.05, 0.05] and src.calls == 7 and sub.attempts == 7
     assert status == "STALE"  # subscribed, but no quote yet
+
+
+class _HookedSource:
+    """Never fails; `during` runs while the subscribe call is in flight (e.g. RESP + BYE in one read)."""
+
+    def __init__(self) -> None:
+        self._inner = _FlakySource(fail=0)
+        self.during: Any = None
+
+    def caps(self) -> Any:
+        return self._inner.caps()
+
+    async def subscribe_quotes(self, symbols: Sequence[str], on_quote: Any) -> Any:
+        if self.during is not None:
+            hook, self.during = self.during, None
+            hook()
+        await asyncio.sleep(0)
+        return await self._inner.subscribe_quotes(symbols, on_quote)
+
+    async def close(self) -> None:
+        return None
+
+
+def _subscriber(backoff_s: tuple[float, ...]) -> tuple[SignalSubscriber, _HookedSource, SourceRouter]:
+    cal = TradingCalendar(market="CN_A", days=(today_exchange_day(),))
+    router = SourceRouter(calendar=cal, clock=_WallClock())
+    src = _HookedSource()
+    router.register_source(src, is_external=False, role="SIGNAL", make_active=True)  # type: ignore[arg-type]
+    return SignalSubscriber(router, SourceId("qmt_qpd"), [SYM], backoff_s=backoff_s), src, router
+
+
+def test_terminal_state_after_a_live_session_still_waits_the_backoff() -> None:
+    async def main() -> tuple[float, SignalSubscriber]:
+        sub, src, _router = _subscriber((0.3, 0.6))
+        src.during = lambda: sub.on_connection("LIVE", False)  # the session turns LIVE during the first call
+        stop = asyncio.Event()
+        task = asyncio.get_running_loop().create_task(sub.run(stop))
+        await _until_true(lambda: sub.successes >= 1)
+        await asyncio.sleep(0.05)
+        attempts = sub.attempts
+        t0 = time.monotonic()
+        sub.on_connection("REPLACED", True)
+        await _until_true(lambda: sub.attempts == attempts + 1)
+        elapsed = time.monotonic() - t0
+        stop.set()
+        await asyncio.wait_for(task, 2)
+        return elapsed, sub
+
+    elapsed, sub = asyncio.run(main())
+    assert elapsed >= 0.25 and sub.delays == [0.3]
+
+
+def test_terminal_state_while_subscribe_is_in_flight_is_not_lost() -> None:
+    async def main() -> tuple[SignalSubscriber, str]:
+        sub, src, router = _subscriber((0.02, 0.05))
+
+        def live_then_replaced() -> None:
+            sub.on_connection("LIVE", False)
+            sub.on_connection("REPLACED", True)
+
+        src.during = live_then_replaced
+        stop = asyncio.Event()
+        task = asyncio.get_running_loop().create_task(sub.run(stop))
+        await _until_true(lambda: sub.attempts == 2)
+        status = router.source_metrics()[0].health.status
+        stop.set()
+        await asyncio.wait_for(task, 2)
+        return sub, status
+
+    sub, status = asyncio.run(main())
+    assert sub.successes == 2 and sub.delays == [0.02] and status == "STALE"
+
+
+async def _until_true(pred: Any, timeout: float = 2.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not pred():
+        assert asyncio.get_running_loop().time() < deadline, "condition not reached"
+        await asyncio.sleep(0.005)
