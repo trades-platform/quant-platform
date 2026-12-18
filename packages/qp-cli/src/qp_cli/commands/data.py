@@ -31,6 +31,8 @@ from qp_contracts.ids import SourceId, Symbol
 from qp_contracts.model.market import TradingCalendar
 from qp_data.service import DataFeedServer, SourceRouter, StdioHealthReporter
 from qp_data.service.inspect import cache_brief
+from qp_data.service.maint import LineSplitter, MaintService
+from qp_data.service.stdio_health import StdioControlWriter
 
 _LOG = logging.getLogger("qp.data")
 
@@ -204,10 +206,13 @@ async def run_data(
     tick_s: float = 1.0,
     config_sha256: str | None = None,
     run_id: str | None = None,
+    start_stdin: Callable[[Callable[[bytes], None]], object] | None = None,
 ) -> int:
     """Serve until `stop`; `config_sha256` (default `cfg.data_config_sha256`) is reported on ready/health frames.
 
     `run_id` is the identity qp-exec gave this child (`--run-id <boot_seq>:<n>`); standalone runs use `<pid>:1`.
+    `start_stdin(on_line)` starts delivering qp-exec's stdin command lines once the maintenance service is up.
+    Every stdout frame (ready, health, maint_ack, maint_result) goes through one `StdioControlWriter`.
     """
     reported_sha = cfg.data_config_sha256 if config_sha256 is None else config_sha256
     clock = _WallClock()
@@ -223,8 +228,12 @@ async def run_data(
     run_id = run_id or f"{os.getpid()}:1"
     instance = f"qpd-{os.getpid()}-{secrets.token_hex(4)}"
     server = DataFeedServer(router=router, clock=clock, feed_instance=instance, run_id=run_id)
+    writer = StdioControlWriter(write_fn)
+    maint = MaintService(router, feed_instance=instance, clock=clock, write=writer.write)
+    server.attach_maint(maint)
     reporter: StdioHealthReporter | None = None
     sub_task: asyncio.Task[None] | None = None
+    maint_task: asyncio.Task[None] | None = None
     try:
         addr = await server.start(port=cfg.data.port)
         reporter = StdioHealthReporter(
@@ -234,11 +243,15 @@ async def run_data(
             clock=clock,
             sources_fn=router.source_metrics,
             subscribers_fn=server.subscribers_snapshot,
-            write_fn=write_fn,
+            write_fn=writer.write,
             config_sha256=reported_sha,
             cache_fn=lambda: cache_brief(router),
+            maint_ops=maint.ops,
         )
         await reporter.start()
+        maint_task = asyncio.get_running_loop().create_task(maint.run(stop), name="qp-data-maint")
+        if start_stdin is not None:
+            start_stdin(maint.submit_line)
         if subscriber is not None:
             sub_task = asyncio.get_running_loop().create_task(subscriber.run(stop), name="qp-data-signal-subscribe")
         while not stop.is_set():
@@ -251,9 +264,10 @@ async def run_data(
                 _LOG.exception("qp-data tick failed")
         return exitcodes.OK
     finally:
-        if sub_task is not None:
-            sub_task.cancel()
-            await asyncio.gather(sub_task, return_exceptions=True)
+        for task in (sub_task, maint_task):
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         if reporter is not None:
             await reporter.stop()
         await server.stop()
@@ -261,16 +275,32 @@ async def run_data(
             await router.close()
 
 
-def _watch_stdin_eof(loop: asyncio.AbstractEventLoop, stop: asyncio.Event) -> None:
-    def watch() -> None:
+def start_stdin_reader(
+    loop: asyncio.AbstractEventLoop,
+    stop: asyncio.Event,
+    on_line: Callable[[bytes], None],
+    *,
+    fd: int = 0,
+) -> threading.Thread:
+    """Read qp-exec's stdin on a thread: split lines (an over-long line is dropped up to its newline), hand each to
+    `on_line` on the event loop without ever blocking the reader, and set `stop` at EOF (the parent closed stdin)."""
+    splitter = LineSplitter()
+
+    def read() -> None:
         try:
-            while os.read(0, 4096):
-                pass
+            while chunk := os.read(fd, 4096):
+                dropped = splitter.dropped
+                for line in splitter.feed(chunk):
+                    loop.call_soon_threadsafe(on_line, line)
+                if splitter.dropped != dropped:
+                    _LOG.warning("qp-data stdin: dropped an over-long command line")
         except OSError:
             pass
         loop.call_soon_threadsafe(stop.set)
 
-    threading.Thread(target=watch, name="qp-data-stdin", daemon=True).start()
+    thread = threading.Thread(target=read, name="qp-data-stdin", daemon=True)
+    thread.start()
+    return thread
 
 
 def main_run(cfg: PlatformConfig, *, run_id: str | None = None) -> int:
@@ -297,8 +327,14 @@ def main_run(cfg: PlatformConfig, *, run_id: str | None = None) -> int:
             for sig in (signal.SIGTERM, signal.SIGINT):
                 with contextlib.suppress(NotImplementedError, RuntimeError):
                     loop.add_signal_handler(sig, stop.set)
-        _watch_stdin_eof(loop, stop)
-        return await run_data(cfg, resolver=resolver, write_fn=write, stop=stop, run_id=run_id)
+        return await run_data(
+            cfg,
+            resolver=resolver,
+            write_fn=write,
+            stop=stop,
+            run_id=run_id,
+            start_stdin=lambda on_line: start_stdin_reader(loop, stop, on_line),
+        )
 
     try:
         return asyncio.run(amain())

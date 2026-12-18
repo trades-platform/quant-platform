@@ -15,7 +15,7 @@ import itertools
 import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Any, Literal, Protocol, cast
 
 import msgspec
 
@@ -25,6 +25,7 @@ from qp_contracts.model.ctl_views import DataCacheBriefView, DataSourceHealthVie
 from qp_contracts.model.data_inspect import (
     BLOCKS_PAGE_MAX,
     DATA_MAINT_OP_ID_PATTERN,
+    MAINT_RECENT_MAX,
     ROWS_DAYS_MAX,
     SERIES_PAGE_MAX,
     SUMMARY_SOURCES_MAX,
@@ -32,6 +33,8 @@ from qp_contracts.model.data_inspect import (
     CachedRowsView,
     DataBlocksPage,
     DataInspectSummary,
+    DataMaintBriefView,
+    DataMaintResultView,
     DataScheduleView,
     DataSeriesPage,
     DataSeriesRow,
@@ -89,6 +92,21 @@ class InspectContext:
     isolated_conns: int
     # The server's clock reading for this answer: the summary's `as_of_us` and the envelope's `as_of_us`.
     now_us: int
+    maint: MaintStatus | None = None
+
+
+class MaintStatus(Protocol):
+    """What inspection reads from the maintenance service (read-only)."""
+
+    @property
+    def ops(self) -> tuple[str, ...]: ...
+
+    @property
+    def active_op_id(self) -> str | None: ...
+
+    def result(self, op_id: str) -> DataMaintResultView | None: ...
+
+    def recent(self, limit: int = 16) -> tuple[DataMaintBriefView, ...]: ...
 
 
 # ---------------------------------------------------------------------------------------------- request parsing
@@ -181,7 +199,10 @@ def handle(ctx: InspectContext, msg_type: str, p: dict[str, Any]) -> tuple[str, 
         result = ("rows", cached_rows(ctx.router, p))
     elif msg_type == "maint_result_req":
         op_id = _req(p, "op_id", lambda v: _OP_ID.fullmatch(v) is not None)
-        raise InspectError("E_NOT_FOUND", f"no maintenance result for {op_id}")
+        found = None if ctx.maint is None else ctx.maint.result(op_id)
+        if found is None:
+            raise InspectError("E_NOT_FOUND", f"no maintenance result for {op_id}")
+        result = ("result", found)
     else:
         raise InspectError("E_UNKNOWN_MSG", f"unknown {msg_type!r}")
     key, dto = result
@@ -279,6 +300,9 @@ def summary(ctx: InspectContext) -> DataInspectSummary:
         observed_symbols=agg.observed_symbols,
         dropped_off_day=router.dropped_off_day,
         isolated_conns=ctx.isolated_conns,
+        maint_ops=() if ctx.maint is None else ctx.maint.ops,
+        maint_active=None if ctx.maint is None else ctx.maint.active_op_id,
+        maint_recent=() if ctx.maint is None else ctx.maint.recent(MAINT_RECENT_MAX),
     )
 
 

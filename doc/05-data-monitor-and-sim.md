@@ -82,6 +82,7 @@ flowchart TB
 - **控制通道**：`qp-data` 不暴露独立管理端口，经与父进程 `qp-exec` 的 stdio 控制通道上报 `ready{feed_addr, run_id}` 及 1 Hz 健康帧（自带 `qp-data` 自身 `sampled_us`、各源 `sources[]` 水位证明能力/按封窗方式计数/迟到条数与分页订阅者指标，qp-exec 原样转存供 `runtime_info` 与 `data_subscribers` 展示）。
 - **实例身份与帧归属**：qp-exec 每次派生 `qp-data` 都在命令行追加 `--run-id <boot_seq>:<n>`，`qp-data` 在 `ready` 与健康帧中原样上报，`runtime_info.data.run_id` 与 `qp-data` 自报的 `run_id` 因此一致（独立运行时缺省 `<pid>:1`）。健康帧只有在其 `feed_instance` 等于该进程 `ready` 宣告的实例时才归属于它（重启可能复用端口，绝不复用实例）。进程退出后，qp-exec 立即清空最近健康帧，然后才退避重启，旧实例的数据不会出现在新实例名下。健康帧另带可选的固定缓存计数 `cache`（历史行数/上限、摘要数/上限、`Live(D)` 序列数、暂存块数、加载器在途）与 `maint_ops`（本实例可执行的维护操作，缺省为空）；未设置时不上线，帧与旧版逐字节相同。
 - **控制帧逐行容错**：qp-exec 的 stdio 解码器逐行处理，单行出错只丢这一行，同一读块里的其余行照常解码。以下情况一律丢弃该行并计入 `stdio_rejected_frames`：非法 UTF-8/JSON、带浮点、已知帧的字段错误、超长（256 KiB；没有换行的超长内容一直丢到下一个换行为止，不在内存里累积）。格式合法但类型未知的帧（来自更新的对端）只跳过，计入 `stdio_unknown_frames`。两个计数都进 `runtime_info.data`，并记警告日志。
+- **双向控制通道**：stdout 上的全部帧（`ready`、1 Hz 健康帧、`maint_ack`、`maint_result`）都经唯一的 `StdioControlWriter` 串行写出，一帧一整行，从不交错。stdin 是 qp-exec 下发维护命令的通道（§2.8）：独立读线程手工按换行切行，单行超过 4 KiB 时一直丢到下一个换行（记警告），每行以非阻塞方式交给事件循环，读线程永不阻塞，因此双向管道不会互相卡死；stdin 关闭（EOF）仍然表示父进程要求退出。健康帧的 `maint_ops` 声明本实例可执行的维护操作（`VERIFY`、`PREFETCH`）。
 - **换源与重启**：M1 `SIGNAL` 数据集静态绑定单一源；换源 = 改配置 + 经 `qp-ctl` 发 `data_restart(run_id)` 让 qp-exec 重启 `qp-data` 子进程（不连带 qp-exec）。重启后 qp-exec 通过 `qp-link` 有序控制帧 `feed_changed{addr, instance}` 通知全部策略宿主切换到新实例（以 **`instance` 变化**为准，即便端口复用亦丢弃旧实例迟到数据、重新订阅 `WindowFeed`、重置累计基线并向策略发 `GAP`，数据源变更另发 `SOURCE_CHANGED`）。
 - **M1 vs M2**：M1 用本机回环 TCP（`127.0.0.1`）+ 内存实时层与历史层（§2.5）+ 静态单源；M2 增加 `qp_data.store` 历史落盘（Parquet + DuckDB，与内存历史层一样只保存数据源给出的价格，平台永不本地计算复权）、ZMQ PUB/SUB 实时总线与带 `failback_stable_ms` 的优先级自动主备切换。
 
@@ -155,7 +156,7 @@ flowchart TB
   - `inspect_series_req{tier: HISTORY|LIVE|STAGING|PREFIX, source_id?, symbol? | symbol_prefix?, period?, adjust_mode?, after?, limit ≤ 200}` → `page`：按键排序的游标分页与 `total_matched`。`HISTORY` 也列出整序列被淘汰、只剩摘要的序列（`cached_days = 0`、无 LRU 名次）；LRU 名次 0 表示最先被淘汰。`LIVE` 不按源分区，忽略 `source_id`/`adjust_mode`；`STAGING` 与 `PREFIX` 只有原价，`adjust_mode` 取 `NONE` 以外的值时没有匹配。
   - `inspect_blocks_req{source_id, symbol, period, adjust_mode, after?, limit ≤ 400}` → `page`：该历史序列按日升序的 `CACHED`（行/缺口/摘要）与 `EVICTED`（仅摘要）；未知序列报 `E_NOT_FOUND`。
   - `inspect_rows_req` → `rows`：直接读缓存层，从不读穿。`HISTORY`/`STAGING` 按日区间（分钟周期必须 `start_day = end_day`；`1d` 至多 366 个自然日），`days[]` 逐日给出 `CACHED`/`EVICTED`/`ABSENT`（暂存为 `STAGED`），`batch` 只合并有数据的日；`LIVE` 带与行等长同序的 `publish_seqs`；`PREFIX` 带 `cut_us`。
-  - `maint_result_req{op_id}` 预留给维护操作结果查询，目前一律 `E_NOT_FOUND`。
+  - `maint_result_req{op_id}` → `result`：某次维护操作的逐日结果（运行中为 `RUNNING` 加已完成的部分），来自最近 32 条的结果环；不在环中（从未收到、已被挤出，或 qp-data 已重启）报 `E_NOT_FOUND`。摘要另带 `maint_ops`、正在执行的 `maint_active` 与最近 16 条 `maint_recent`。
   - **纯观测**：检视只做每个入口必做的 `ensure_day`，从不调用读路径或加载器，不触碰 `HistoryStore` 的 LRU 次序，不登记近期读取集，不查询也不推进锚日守卫。`HistoryStore` 随每次写入、淘汰与清除同步维护按 `(source, period, adjust_mode)` 分组的有序序列索引、逐序列行/缺口/天数统计、仅剩摘要的天，以及 LRU 名次（Fenwick 树）。因此一次检视的开销取决于页大小，而不是缓存规模。
   - DataFeed 不接受任何改写缓存的消息，未知类型一律 `E_UNKNOWN_MSG`。
 - **TickFlow 适配器**（`qp_data.sources.tickflow`）：历史走 REST `GET /v1/klines`，`adjust` 总是显式传（服务端默认是前复权），取值按 `rules.TICKFLOW_SDK_ADJUST_TYPE`。默认能力：`native_bar_periods = {1m, 5m, 15m, 30m, 60m, 1d}`、`rollup_pairs = {("120m", "60m")}`、`supported_adjust_modes = {NONE, FRONT_RATIO}`。历史段与当日前缀默认可读（周期按上述能力）；`FRONT_RATIO` 是否开放只由 `supported_adjust_modes` 决定。该接口不返回定稿标志，适配器按“交易日早于今天，或窗口结束已过 `final_lag_us`（默认 60 秒）”置位；分钟线时间戳是窗口起点、日线是当日 00:00（UTC+8），对不上时段窗口的行整批拒收；答复行数达到 `kline_count` 上限视为可能不完整而拒收；原价必须恰好在 4 位小数以内，复权价按四舍五入转定点，非正价报 `E_ADJUST_RANGE`。
@@ -210,6 +211,22 @@ secret = "secret://exec/qmt_reference_secret"
   2. `qpd-data-<group>`：`can_trade=false`、`observe_all=false`、`allow_download=false`，`allowed_accounts` 只放 `[data.qmt].accounts` 那 1 个账户；
   3. `qpd-data-<group>` 配 `duplicate_session="replace"`，`data_restart` 时新进程直接接管旧会话；平台不依赖此项——会话被拒时同样退避重试，旧会话释放即成功；
   4. `reference_identity_of(cfg)` 条目的 `allowed_accounts` 覆盖全部 `[[exec.accounts]]`。
+
+### 2.8 历史缓存的人工维护（`VERIFY` / `PREFETCH`）
+
+维护命令由 qp-exec 把经审计的 `data_maint` 写动作（02 §9.3）转成一行 stdin 命令下发，DataFeed 端口从不接受任何改写缓存的消息。两种操作都只作用于读锚日 `D` 之前的整日定稿历史，且只针对当前绑定的 `SIGNAL` 源：
+
+| 操作 | 做什么 | 改变什么 |
+|---|---|---|
+| `VERIFY` | 重新向上游拉取，按入库同一套校验组装整日块，逐日用其摘要比对缓存块的摘要或被淘汰块留下的摘要：`MATCH` / `CONFLICT` / `UNCACHED` / `UNAVAILABLE{code}` | 什么都不改：不写缓存、不触碰 LRU 次序、不登记近期读取集、不查询也不推进锚日守卫 |
+| `PREFETCH` | 已缓存的日记 `ALREADY`（不触碰 LRU）；其余日按读穿的规则载入：校验、摘要冲突检查，`FRONT_RATIO` 另走锚日守卫。逐日结论：冲突记 `CONFLICT` 并跳过该日、继续其余日；守卫暂不能核验记 `NOT_CACHED_GUARD`（不写）；否则写入记 `LOADED` | 只补缺失的块，写入的块与策略读穿写入的块逐字节相同；`FRONT_RATIO` 的守卫可能推进为已核验，也可能清除错锚的前复权块，与策略读穿同一区间时完全一致；不登记近期读取集，因此不进入盘后暂存与盘前预热 |
+
+- **命令帧**（stdin，严格 JSON：禁浮点、禁重复键、禁未知字段，单行 ≤ 4 KiB）：`maint{op_id, feed_instance, op, source_id, symbol, period, adjust_mode, start_day, end_day}`、`maint_cancel{op_id}`。`op_id` 为 `dm-` 加 24 位小写 hex。日期区间须为真实公历日，`start_day ≤ end_day`，自然日跨度分钟周期 ≤ 31、`1d` ≤ 366。
+- **应答帧**（stdout）：开始执行时 `maint_ack{op_id, feed_instance, ts_us}`；结束时 `maint_result{op_id, feed_instance, state: SUCCEEDED|FAILED, code?, summary, counts{match, conflict, uncached, loaded, already, not_cached_guard, unavailable}, ts_us}`。冲突是结论，不算失败：有冲突仍报 `SUCCEEDED`。`summary` 形如 `VERIFY d=20 m=18 c=1 u=1 x=0`。
+- **准入**（失败一律以 `FAILED` 应答，不执行）：日历未覆盖今天 `E_CALENDAR`；没有绑定源 `E_NO_SOURCE`；`source_id` 不是绑定源 `E_NOT_BOUND_SOURCE`；复权模式或周期不可得 `E_ADJUST_UNSUPPORTED` / `E_UNSUPPORTED`；`end_day ≥ D` 或按加载器分页规则超过 12 段 `E_BAD_REQUEST`。`heavy_gate` 源（网关 `qpd` 身份）在交易日 09:15–15:30 一律 `E_MAINT_WINDOW`，按 qp-data 自己的时钟与交易日历判定。命令行本身不合法时，若能认出 `op_id` 就以 `E_BAD_REQUEST` 应答，否则只记警告。
+- **执行**：一次只执行一个命令；排队上限 8，队满的命令立即以 `E_BUSY` 应答。各段依次向上游请求，只占加载器的一路并发，策略读穿至少保有其余三路。每段完成后核对读路径的代，中途换日即 `E_SNAPSHOT_EXPIRED`（已完成的逐日结果保留）。`maint_cancel` 只在两段之间生效（`E_CANCELLED`），在途的上游请求绝不取消，因为同键的策略读穿可能正在共享它。`PREFETCH` 遇历史缓存放不下立即 `FAILED(E_CAPACITY)`，遇锚日核对失败立即 `FAILED(E_HISTORY_UNAVAILABLE)`，此前已写入的日保留、明细可见。
+- **结果环与幂等**：最近 32 条结果（含逐日明细）按 `op_id` 保存，供 `maint_result_req` 查询。同一 `op_id` 的命令再到达时绝不重复执行：已结束的重发原结果，执行中的重发 `maint_ack`，排队中的直接忽略。qp-data 重启后结果环清空。
+- **采纳上游修订**：同一 `feed_instance` 内的历史块不可变。`CONFLICT` 只说明供应商回溯修订了数据，要采纳只能经 `data_restart` 换新实例（全部策略收到 `feed_changed` 与 `GAP`）。
 
 ## 3. `qp_monitor`：进程内独立对账器与机外死人开关
 

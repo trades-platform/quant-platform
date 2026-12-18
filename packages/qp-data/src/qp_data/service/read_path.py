@@ -19,11 +19,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Coroutine, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 from qp_contracts.enums import AdjustMode
 from qp_contracts.ids import SourceId, Symbol, TradingDay
 from qp_contracts.model.caps import DataCaps
+from qp_contracts.model.data_inspect import DataMaintDayView
 from qp_contracts.model.market import Bar, BarBatch, TradingCalendar
 from qp_contracts.ports.data_source import MarketDataSource
 from qp_contracts.ports.datafeed import Clock
@@ -91,6 +92,11 @@ class HistoryConfig:
     pre_open_ready_hms: str = "08:45:00"
     front_warm_series: frozenset[tuple[Symbol, str]] = frozenset()
     loader: LoaderLimits = field(default_factory=LoaderLimits)
+
+
+def _already(day: TradingDay, block: DayBlock) -> DataMaintDayView:
+    digest = block.digest().hex()
+    return DataMaintDayView(day=day, outcome="ALREADY", cached_digest=digest, rows=len(block.rows))
 
 
 def _err(code: str, message: str) -> DataSourceError:
@@ -382,6 +388,136 @@ class HistoryService:
             [r for r in block.rows if r.bar_end_us <= cut],
             [g for g in block.gaps if g[1] <= cut],
         )
+
+    # ------------------------------------------------------------------ manual maintenance (one chunk at a time)
+
+    async def verify_days(
+        self,
+        sid: SourceId,
+        source: MarketDataSource,
+        symbol: Symbol,
+        period: str,
+        mode: str,
+        days: Sequence[TradingDay],
+        gen: Generation,
+    ) -> list[DataMaintDayView]:
+        """Re-fetch whole days from upstream and compare each digest with the cached block or the digest an evicted
+        block left behind. Writes nothing: no cache, no LRU touch, no recent-read set, no anchor guard."""
+        anchor = self._view.day if mode in FRONT_MODES else None
+        try:
+            loaded = await self.loader.load_blocks(
+                source, source_id=sid, symbol=symbol, period=period, adjust_mode=mode, days=days, anchor_day=anchor
+            )
+        except DataSourceError as exc:
+            return [DataMaintDayView(day=d, outcome="UNAVAILABLE", code=exc.code) for d in days]
+        self._check_gen(gen)
+        out: list[DataMaintDayView] = []
+        for day in days:
+            block = loaded.get(day)
+            if block is None:
+                out.append(DataMaintDayView(day=day, outcome="UNAVAILABLE", code="E_HISTORY_UNAVAILABLE"))
+                continue
+            upstream = block.digest()
+            known = self.store.digest_of((sid, symbol, period, mode, day))
+            outcome: Literal["MATCH", "CONFLICT", "UNCACHED"]
+            outcome = "UNCACHED" if known is None else ("MATCH" if known == upstream else "CONFLICT")
+            out.append(
+                DataMaintDayView(
+                    day=day,
+                    outcome=outcome,
+                    cached_digest=None if known is None else known.hex(),
+                    upstream_digest=upstream.hex(),
+                    rows=len(block.rows),
+                )
+            )
+        return out
+
+    async def prefetch_days(
+        self,
+        sid: SourceId,
+        source: MarketDataSource,
+        symbol: Symbol,
+        period: str,
+        mode: str,
+        days: Sequence[TradingDay],
+        gen: Generation,
+    ) -> tuple[list[DataMaintDayView], str | None]:
+        """Load the uncached days of one chunk under exactly the read-through rules (validation, digest conflict check
+        and, for FRONT_RATIO, the anchor guard), day by day. Returns the per-day outcomes and, when the operation must
+        stop (store full, wrong anchor), its error code. Never registers the series as recently read and never
+        touches the LRU order of the days already cached."""
+        cached: dict[TradingDay, DayBlock] = {}
+        for day in days:
+            block = self.store.peek((sid, symbol, period, mode, day))
+            if block is not None:
+                cached[day] = block
+        missing = [d for d in days if d not in cached]
+        loaded: dict[TradingDay, DayBlock] = {}
+        if missing:
+            anchor = self._view.day if mode in FRONT_MODES else None
+            try:
+                loaded = await self.loader.load_blocks(
+                    source,
+                    source_id=sid,
+                    symbol=symbol,
+                    period=period,
+                    adjust_mode=mode,
+                    days=missing,
+                    anchor_day=anchor,
+                )
+            except DataSourceError as exc:
+                return [
+                    _already(d, cached[d])
+                    if d in cached
+                    else DataMaintDayView(day=d, outcome="UNAVAILABLE", code=exc.code)
+                    for d in days
+                ], None
+            self._check_gen(gen)
+        cache_ok = True
+        if mode in FRONT_MODES:
+            try:
+                cache_ok = await self._verify_front(sid, source, symbol, period, {**cached, **loaded}, gen)
+            except DataSourceError as exc:
+                if exc.code == "E_SNAPSHOT_EXPIRED":
+                    raise
+                return [], exc.code
+        out: list[DataMaintDayView] = []
+        for day in days:
+            if day in cached:
+                out.append(_already(day, cached[day]))
+                continue
+            block = loaded.get(day)
+            if block is None:
+                out.append(DataMaintDayView(day=day, outcome="UNAVAILABLE", code="E_HISTORY_UNAVAILABLE"))
+                continue
+            upstream = block.digest()
+            known = self.store.digest_of(block.key)
+            if known is not None and known != upstream:
+                out.append(
+                    DataMaintDayView(
+                        day=day,
+                        outcome="CONFLICT",
+                        cached_digest=known.hex(),
+                        upstream_digest=upstream.hex(),
+                        rows=len(block.rows),
+                    )
+                )
+                continue
+            if not cache_ok:
+                out.append(
+                    DataMaintDayView(
+                        day=day, outcome="NOT_CACHED_GUARD", upstream_digest=upstream.hex(), rows=len(block.rows)
+                    )
+                )
+                continue
+            try:
+                self.store.put(block)
+            except StoreError as exc:
+                return out, exc.code
+            out.append(
+                DataMaintDayView(day=day, outcome="LOADED", upstream_digest=upstream.hex(), rows=len(block.rows))
+            )
+        return out, None
 
     # ------------------------------------------------------------------ FRONT_RATIO anchor guard
 
