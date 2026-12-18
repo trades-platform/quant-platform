@@ -167,7 +167,7 @@ def test_missing_proto_minor_decodes_as_one_and_non_default_goes_on_the_wire() -
 
 def test_capability_registry_is_sorted_and_bounded() -> None:
     assert list(CTL_CAPABILITIES) == sorted(set(CTL_CAPABILITIES))
-    assert len(CTL_CAPABILITIES) == 9
+    assert len(CTL_CAPABILITIES) == 10
     assert all(re.fullmatch(SHORT_STR_PATTERN, c) for c in CTL_CAPABILITIES)
     with pytest.raises(msgspec.ValidationError):
         msgspec.msgpack.decode(
@@ -363,6 +363,7 @@ SCOPE_TABLE = {
     "strat_restart": ({"STRATEGY"}, "PARAMS"),
     "withdraw": ({"BOOK"}, "PARAMS"),
     "data_restart": ({"GLOBAL"}, "FIXED_GLOBAL"),
+    "data_maint": ({"GLOBAL"}, "FIXED_GLOBAL"),
     "shutdown": ({"GLOBAL"}, "FIXED_GLOBAL"),
     "shutdown_abort": ({"GLOBAL"}, "FIXED_GLOBAL"),
 }
@@ -673,7 +674,7 @@ def test_preview_registered_as_read_only_actions() -> None:
         spec = ACTIONS[name]
         assert (spec.kind, spec.idempotency, spec.long_op, spec.web_allowed) == ("read", "none", False, True)
         assert spec.params_type is params
-    assert len(ACTIONS) == 41
+    assert len(ACTIONS) == 42
 
 
 # ---------------------------------------------------------------- K-12 audit_receipt

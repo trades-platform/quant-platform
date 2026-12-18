@@ -33,7 +33,7 @@ def _decode_frame(hex_frame: str, cls: type[Any]) -> Any:
 
 def test_actions_golden_lists_scope_columns() -> None:
     actions = _load("actions.json")
-    assert actions["count"] == len(ACTIONS) == 41
+    assert actions["count"] == len(ACTIONS) == 42
     for row in actions["actions"]:
         spec = ACTIONS[row["name"]]
         assert row["scope_kinds"] == sorted(spec.scope_kinds)

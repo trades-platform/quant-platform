@@ -27,6 +27,7 @@ packages/qp-contracts/src/qp_contracts/
     market.py          # Quote, Bar, SourceSegment, BarBatch, TickBatch, InstrumentMeta, DataStatusEvent, TradingCalendar...
     trigger.py         # TriggerPlan, ScheduleSpec, WindowSpec, ScheduleEvent, BarCloseEvent, PeriodSlice, Missing, WindowClose, FeedStatus, TriggerCounters
     ctl_views.py       # qp-ctl/1 单套全量视图 DTO、ObsStatus、LongOperationView 等
+    data_inspect.py    # qp-data 缓存检视与维护结果 DTO（DataInspectSummary、DataSeriesPage、CachedRowsView、DataMaintResultView）
   ports/               # __init__.py 严格零字节（b""），禁止聚合再导出
     broker.py          # BrokerPort, BrokerEventSink
     monitor.py         # MonitorEventPort, MonitorSink
@@ -67,6 +68,7 @@ packages/qp-contracts/src/qp_contracts/
 | `SourceId` | `^[a-z0-9_]{1,32}$` | 数据源标识（如 `qmt_qpd`、`tickflow`） |
 | `Generation` / `TargetId` | `int64`、`≥ 1` | 策略代次 / 目标序号（无代次 0） |
 | `Sha256Hex` | `^[0-9a-f]{64}$` | 规范化小写 hex 摘要 |
+| `Hex16` / `Hex8` | `^[0-9a-f]{32}$` / `^[0-9a-f]{16}$` | 16 字节标识（`db_id`、`exec_boot_id`）/ 8 字节 `qp-data` 历史块摘要 |
 | `RunId` / `SessionGen` | `"<boot_seq>:<n>"` | 进程实例 ID / 券商会话坐标（`boot_seq >= 1`, `n >= 1`） |
 
 **键规则**：book 归因键（目标、子账本、预占、book 配额）统一用 `(strategy_id, book)`；活动单索引为 `(account_id, strategy_id, book, symbol)`；账户级资源（现金、可卖量、互锁、账户撤单桶）以 `account_id` 为键。
@@ -389,7 +391,7 @@ flowchart TB
 - **传输**：仅监听 **`127.0.0.1:<端口>`** 回环 TCP（stdlib asyncio），共用 `qp_contracts.wire` 严格帧。**内部无鉴权，统一提供单套全量视图**；未知 `t` 关闭连接，写动作 `params` 设置 `forbid_unknown_fields=True`。
 - **握手防错接**：`hello{client, proto_minor, expected_env, expected_execution_group, expected_db_id?, capabilities?}` → `welcome{env, execution_group, db_id, boot_seq, exec_boot_id, proto_minor, lifecycle_state, limits, server_us, capabilities?}`；环境、执行组、`db_id` 或主次协议不兼容即 `reject`（防止仿真与实盘误连）。
 - **次版本**：`CTL_PROTO_MINOR = 1`。线上缺 `proto_minor` 一律按固定常量 `CTL_PROTO_MINOR_ABSENT = 1` 解释（两处默认值引用它，而不是 `CTL_PROTO_MINOR`）；发送方总是写 `CTL_PROTO_MINOR`，只有值为 1 时被 `omit_defaults` 省略。服务端对 `hello.proto_minor` 不符回 `reject{E_MISMATCH}`；客户端对 `welcome.proto_minor` 不符同样以 `E_MISMATCH` 关闭。
-- **能力协商**：`CTL_CAPABILITIES` 列出本版契约定义的全部令牌（`audit_receipt`, `bounded_intents`, `current_targets`, `err_detail`, `long_scope`, `pause_cancel_open`, `resume_preview`, `scoped_writes`, `switch_cas`）。每端只声明自己真正实现的子集（`CtlServerIdentity.capabilities`、`CtlClient(capabilities=…)`，默认都为空）；`welcome.capabilities` 是二者交集（排序、忽略未知与重复令牌），按连接保存。客户端收到不属于自己所发集合的令牌即 `E_PROTOCOL` 关闭。**缺失一律按不支持处理**，不得用字段的业务默认值（`()`、`None`、`false`）推断对端能力。能力为空时握手字节与旧版逐字节相同。
+- **能力协商**：`CTL_CAPABILITIES` 列出本版契约定义的全部令牌（`audit_receipt`, `bounded_intents`, `current_targets`, `data_maint`, `err_detail`, `long_scope`, `pause_cancel_open`, `resume_preview`, `scoped_writes`, `switch_cas`）。每端只声明自己真正实现的子集（`CtlServerIdentity.capabilities`、`CtlClient(capabilities=…)`，默认都为空）；`welcome.capabilities` 是二者交集（排序、忽略未知与重复令牌），按连接保存。客户端收到不属于自己所发集合的令牌即 `E_PROTOCOL` 关闭。**缺失一律按不支持处理**，不得用字段的业务默认值（`()`、`None`、`false`）推断对端能力。能力为空时握手字节与旧版逐字节相同。
 - **错误详情**：`CtlResp.detail: CtlErrDetail{reason?, operation_id?} | None`，只在 `status = "ERR"` 时允许（`OK` 带 `detail` 解码即失败）；`E_BUSY` 用 `operation_id` 指向占用者，其余拒绝用固定短码 `reason`（如 `VERSION_MISMATCH`、`REQUEST_KEY_DIGEST_MISMATCH`）。客户端事件 `CtlResponseReceived` 附带应答帧的 `Envelope.ts_us`。
 - **范围（`scope_key`）**：每个动作在注册表里带 `scope_kinds` 与 `scope_source ∈ {FIXED_GLOBAL, PARAMS, CHOSEN, DB}`（表见 §9.3）。服务端在信封校验阶段用 `check_scope` 检查：范围类型不在允许集合、或与参数唯一决定的范围（`expected_scope_key`）不等 → `E_SCOPE{field: "scope_key"}`，不进事务；`DB` 类由 qp-exec 在写事务内对真实行核对。读与 `watch` 只接受 `GLOBAL`。视图与 `audit_tail.scope` 中的范围串类型为 `ScopeKeyStr`（与 `ShortStr` 同形、上限 96 字符，`BOOK:<64>:<16>` 共 86 字符），语法另由 `parse_scope_key` 严验。
 - **保留请求键**：以 `sys:` 开头的 `request_key` 留给 qp-exec 自己的确定性系统审计行；外部写请求与 `audit_receipt` 查询使用这种键一律 `E_INVALID_PARAMS{field: "request_key"}`。
@@ -397,7 +399,7 @@ flowchart TB
   1. **实例上下文 `ctx{env, execution_group, db_id, boot_seq}`**：由发起方（浏览器或 CLI）传入当时所见值，qp-exec 逐项比对，不符返 `E_STALE_CONTEXT`；
   2. **持久请求键 `request_key`**：每次人为确认生成一次；服务端计算规范摘要 `D`（覆盖动作、规范化 `scope_key`、目标标识、期望版本、参数与证据摘要）。先按 `audit_log.request_key` 查重（同键同 `D` 返回首次业务结果，同键异 `D` 返回 `E_CONFLICT`），再做精确版本 CAS；不跨 `boot_seq` 重放；
   3. **生命周期闸门**：`DRAINING` 仅允许针对当前 `(boot_seq, shutdown_attempt)` 的 `shutdown_abort` 与 `freeze`；`STOPPING` 及之后拒绝**全部**写动作；
-  4. **长动作**：`strat_start` / `strat_stop` / `strat_restart` / `strat_switch` / `shutdown` 同步受理返回 `ACCEPTED + operation_id`，受理与终结各记一条 `audit_log`（以 `operation_id` 关联），终态 `SUCCEEDED | FAILED(reason) | TIMED_OUT | INTERRUPTED`；同策略同时至多一个活跃长动作（冲突返 `E_BUSY{operation_id}`）。
+  4. **长动作**：`strat_start` / `strat_stop` / `strat_restart` / `strat_switch` / `shutdown` / `data_maint` 同步受理返回 `ACCEPTED + operation_id`，受理与终结各记一条 `audit_log`（以 `operation_id` 关联），终态 `SUCCEEDED | FAILED(reason) | TIMED_OUT | INTERRUPTED`；同策略同时至多一个活跃长动作，`data_maint` 全局至多一个（冲突返 `E_BUSY{operation_id}`）。
 
 ### 9.2 全量视图与 `watch` 订阅
 
@@ -405,7 +407,7 @@ flowchart TB
 
 | 视图 | 用途与上限 |
 |---|---|
-| `runtime_info` | 固定分段（`env`, `db_id`, `config`, `lifecycle`, `loop`, `journal`, `sessions[]`, `ref`, `recon`, `alert`, `ctl`, `gateway`, `data`）+ 有界数组（`actors[]≤64`, `children[]≤策略上限+2`, `data.sources[]≤16`）；每分段带 `obs{state: DISABLED\|UNOBSERVED\|OK\|STALE, sampled_us}`；编码 ≤ 128 KiB |
+| `runtime_info` | 固定分段（`env`, `db_id`, `config`, `lifecycle`, `loop`, `journal`, `sessions[]`, `ref`, `recon`, `alert`, `ctl`, `gateway`, `data`）+ 有界数组（`actors[]≤64`, `children[]≤策略上限+2`, `data.sources[]≤16`）；`data` 另带可选 `config_sha256`、`feed_instance`、`cache`（`DataCacheBriefView` 固定计数器）与 `maint_ops`（该 qp-data 实例可执行的维护操作），旧版 qp-data 不报即缺省；每分段带 `obs{state: DISABLED\|UNOBSERVED\|OK\|STALE, sampled_us}`；编码 ≤ 128 KiB |
 | `account_gates` / `book_ledger` / `open_intents` | `LedgerReadPort` 交易门、子账本、活动单；`open_intents` 另带 `truncated?`、`total?`（`bounded_intents`：超过 512 条按 `(created_us, cid)` 升序截断；`truncated is None` 表示完整性未知） |
 | `barriers` / `baselines` / `ledger_detail` / `risk_and_queues` | 屏障、水位与回放标记（`trusted_origin` 只给合取结果与原始输入，不做逐项诊断；`WatermarkRowView.observe_all?` 只是当前事实）、基线与未核销异常、全量现金/持仓/预占/互锁、四级暂停与 P0–P3 队列。三种屏障相关行各带 `domain?: ExecDomain`，屏障行另带 `segment?`，对照键为 `(domain, account_id, segment)`，任一缺失不得并排对照。`BarrierRowView.state` 线上保持 `ShortStr`，识别用枚举 `BarrierState`（未知值按未闭合处理） |
 | `strategy_sessions` / `strategy_catalog` / `strategy_generations` | 进程/租约/`link` 背压与可选触发计划摘要/计数（`api_version`, `plan_hash`, `plan_summary`, `triggers`）、`current_targets[]{book, generation, target_id, state, state_ver, blocked}` 与 `loop_lag_ms?`/`data_lag_ms?`（`current_targets`：每个在册策略恰一行，`()` 表示确无活动目标）；三独立状态、`last_run` 与 `book_ver?`（`switch_cas`：`None` 表示还没有 book 行）；代次分页（`limit≤50`） |
@@ -426,6 +428,7 @@ flowchart TB
 | `strat_start`（长） | 版本 CAS | `strategy_id`, `generation`, `expected_desired_ver` | Web + CLI |
 | `strat_stop` / `strat_restart`（长） | 版本 CAS | `strategy_id`, `generation`, `expected_desired_ver`, `run_id` | Web + CLI |
 | `withdraw` / `data_restart` | 版本/实例绑定 | 完整目标键 / `qp-data` `run_id` | Web + CLI |
+| `data_maint`（长） | 实例绑定 | `qp-data` `run_id` + `feed_instance` | CLI（Web 路由随 qp-web 写路径开放） |
 | `pause` / `freeze` | 状态幂等 | —（`pause(cancel_open=true)` 遇无撤单旧暂停必增 `pause_ver` 并撤单；`freeze` 新证据必增 `state_ver`） | Web + CLI |
 | `shutdown`（长） / `shutdown_abort` | 状态幂等 / 轮次绑定 | — / `shutdown_attempt`（仅 `DRAINING` 接受） | Web + CLI |
 | `resume`（`MANUAL`） | 版本 CAS | `pause_id`, `pause_ver`, `require_kind="MANUAL"`（qp-exec 核对库内真实 `kind`） | Web（带预览）+ CLI |
@@ -442,6 +445,8 @@ flowchart TB
 | `unfreeze` | SYMBOL | DB | `SYMBOL:<account_id>:<symbol>`，且屏障为标的级 |
 | `strat_deploy/switch/start/stop/restart` | STRATEGY | PARAMS | `STRATEGY:<strategy_id>` |
 | `withdraw` | BOOK | PARAMS | `BOOK:<strategy_id>:<book>` |
-| `data_restart`, `shutdown`, `shutdown_abort` | GLOBAL | FIXED_GLOBAL | `GLOBAL` |
+| `data_restart`, `data_maint`, `shutdown`, `shutdown_abort` | GLOBAL | FIXED_GLOBAL | `GLOBAL` |
 
-`DB` 类在写事务内按固定次序核对：行不存在 → `E_NOT_FOUND`；范围不等 → `E_SCOPE`；种类/状态不符 → `E_CONFLICT{reason}`；版本不符 → `E_CONFLICT{VERSION_MISMATCH}`。摘要 `D` 覆盖 `(action, scope_key, 完整 params)`，因此同一请求键不得换范围重发；全部 15 个写 Params 与现有黄金摘要不变。
+`DB` 类在写事务内按固定次序核对：行不存在 → `E_NOT_FOUND`；范围不等 → `E_SCOPE`；种类/状态不符 → `E_CONFLICT{reason}`；版本不符 → `E_CONFLICT{VERSION_MISMATCH}`。摘要 `D` 覆盖 `(action, scope_key, 完整 params)`，因此同一请求键不得换范围重发；既有 15 个写 Params 的黄金摘要不变。
+
+**`data_maint`（qp-data 历史缓存维护）**：`DataMaintParams{run_id, feed_instance, op, source_id, symbol, period, adjust_mode, start_day, end_day, reason}`，`op ∈ {VERIFY, PREFETCH}`（`VERIFY` 重拉上游逐日比对缓存或淘汰摘要、不写缓存；`PREFETCH` 按读穿同一规则载入历史整日块），`period` 为七周期之一，`adjust_mode ∈ {NONE, FRONT_RATIO}`。解码即校验日期区间：两端须为真实公历日、`start_day ≤ end_day`，含首尾的自然日跨度 `1d` ≤ 366、分钟周期（含 `120m`）≤ 31，否则 `E_INVALID_PARAMS`；`end_day` 早于读锚日由 qp-data 校验。受理返回 `AcceptedOpResult{operation_id = "dm-" + 24 位小写 hex}`，回执字段为 `accepted`。逐日结果与检视视图（`DataInspectSummary`、`DataSeriesPage`、`DataBlocksPage`、`CachedRowsView`、`DataMaintResultView` 等）定义在 `qp_contracts.model.data_inspect`，由 `qp-data` DataFeed 只读请求提供，不经 `qp-ctl`；其中块摘要字段一律为 `Hex8`。

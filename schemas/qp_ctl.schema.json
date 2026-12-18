@@ -1904,6 +1904,128 @@
       "title": "CurrentTargetRef",
       "type": "object"
     },
+    "DataCacheBriefView": {
+      "description": "Fixed-size qp-data cache counters carried on the 1 Hz health frame (the full inventory is a DataFeed read).",
+      "properties": {
+        "digests": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "history_max_rows": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "history_rows": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "live_series": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "loader_inflight": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_digests": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "staging_blocks": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "history_rows",
+        "history_max_rows",
+        "digests",
+        "max_digests",
+        "live_series",
+        "staging_blocks",
+        "loader_inflight"
+      ],
+      "title": "DataCacheBriefView",
+      "type": "object"
+    },
+    "DataMaintParams": {
+      "additionalProperties": false,
+      "description": "Verify or prefetch whole finalised history days of one series of the bound SIGNAL source.\n\nPinned to the qp-data instance seen in `runtime_info.data` (`run_id` + `feed_instance`). The day range must be\nreal calendar days within the per-period span limit; `end_day < D` is checked by qp-data.",
+      "properties": {
+        "adjust_mode": {
+          "enum": [
+            "FRONT_RATIO",
+            "NONE"
+          ]
+        },
+        "end_day": {
+          "pattern": "^[0-9]{8}$",
+          "type": "string"
+        },
+        "feed_instance": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "PREFETCH",
+            "VERIFY"
+          ]
+        },
+        "period": {
+          "enum": [
+            "120m",
+            "15m",
+            "1d",
+            "1m",
+            "30m",
+            "5m",
+            "60m"
+          ]
+        },
+        "reason": {
+          "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+          "type": "string"
+        },
+        "run_id": {
+          "pattern": "^[1-9][0-9]{0,17}:[1-9][0-9]{0,17}$",
+          "type": "string"
+        },
+        "source_id": {
+          "pattern": "^[a-z0-9_]{1,32}$",
+          "type": "string"
+        },
+        "start_day": {
+          "pattern": "^[0-9]{8}$",
+          "type": "string"
+        },
+        "symbol": {
+          "pattern": "^[0-9]{6}\\.(?:SH|SZ)$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "feed_instance",
+        "op",
+        "source_id",
+        "symbol",
+        "period",
+        "adjust_mode",
+        "start_day",
+        "end_day",
+        "reason"
+      ],
+      "title": "DataMaintParams",
+      "type": "object"
+    },
     "DataRestartParams": {
       "additionalProperties": false,
       "properties": {
@@ -4481,6 +4603,17 @@
     },
     "RuntimeDataView": {
       "properties": {
+        "cache": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DataCacheBriefView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "config_sha256": {
           "anyOf": [
             {
@@ -4504,6 +4637,26 @@
             }
           ],
           "default": null
+        },
+        "feed_instance": {
+          "anyOf": [
+            {
+              "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "maint_ops": {
+          "default": [],
+          "items": {
+            "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+            "type": "string"
+          },
+          "type": "array"
         },
         "obs": {
           "$ref": "#/$defs/ObsStatus"
@@ -6482,6 +6635,9 @@
     },
     "CtlWelcome": {
       "$ref": "#/$defs/CtlWelcome"
+    },
+    "DataMaintParams": {
+      "$ref": "#/$defs/DataMaintParams"
     },
     "DataRestartParams": {
       "$ref": "#/$defs/DataRestartParams"

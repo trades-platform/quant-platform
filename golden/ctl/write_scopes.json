@@ -480,6 +480,36 @@
       "scope_source": "FIXED_GLOBAL"
     },
     {
+      "action": "data_maint",
+      "cases": [
+        {
+          "accepted": true,
+          "scope_key": "GLOBAL"
+        },
+        {
+          "accepted": false,
+          "scope_key": "ACCOUNT:acct_1"
+        }
+      ],
+      "expected_scope_key": "GLOBAL",
+      "params": {
+        "adjust_mode": "NONE",
+        "end_day": "20260410",
+        "feed_instance": "qpd-4242-0a1b2c3d",
+        "op": "VERIFY",
+        "period": "1m",
+        "reason": "verify",
+        "run_id": "3:2",
+        "source_id": "tickflow",
+        "start_day": "20260401",
+        "symbol": "600519.SH"
+      },
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL"
+    },
+    {
       "action": "shutdown",
       "cases": [
         {
