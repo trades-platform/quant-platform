@@ -6,6 +6,7 @@ before any health / `src_gen` state is written.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -32,6 +33,8 @@ from qp_data.service.heavy_gate import HeavyGateConfig, HeavyGateGuard
 from qp_data.service.read_path import Generation, HistoryConfig, HistoryService
 from qp_data.sources.base import DataSourceError, ReferenceRoleForbiddenError
 from qp_data.store.memory import MemoryBarCache, assert_single_source
+
+_LOG = logging.getLogger("qp.data.router")
 
 StatusListener = Callable[[DataStatusEvent], Awaitable[None]]
 # Synchronous, I/O-free hook run inside the day barrier (the feed server allocates epoch_seq(D) there).
@@ -205,9 +208,18 @@ class SourceRouter:
         supports_watermark: bool = False,
         make_active: bool = False,
         is_fallback: bool = False,
+        exclusive_role: bool = False,
     ) -> SourceRegistration:
-        """Register a market data source; refuses any external source claiming REFERENCE at startup."""
+        """Register a market data source; refuses any external source claiming REFERENCE at startup.
+
+        `exclusive_role` additionally requires the source to declare `role` and nothing else (a trusted gateway
+        source serving qp-data as SIGNAL only must never carry REFERENCE).
+        """
         caps = source.caps()
+        if exclusive_role and caps.roles != frozenset({role}):
+            raise DataSourceError(
+                "E_ROLE", f"source {caps.source_id!r} must declare only the {role!r} role, got {sorted(caps.roles)}"
+            )
         if is_external and "REFERENCE" in caps.roles:
             raise ReferenceRoleForbiddenError(
                 caps.source_id,
@@ -258,16 +270,20 @@ class SourceRouter:
         if self._active_signal_id is None:
             raise DataSourceError("E_NO_SOURCE", "no active SIGNAL source registered")
         reg = self._sources[self._active_signal_id]
-        if self._quote_sub is not None:
-            self._quote_sub.close()
-            self._quote_sub = None
         unique = tuple(dict.fromkeys(symbols))
         self.ensure_day()
         self._subscribed_symbols = unique
         self._aggregator.observe(unique, self._clock.now_us())
         reg.subscribed_symbols = len(unique)
+        # Make before break: the previous subscription is closed only once the new one is in place (a resubscribe
+        # after a reconnect never unsubscribes the symbols it keeps); it stays in place if the new one fails.
+        old = self._quote_sub
         if unique:
             self._quote_sub = await reg.source.subscribe_quotes(unique, self._on_source_quote)
+        else:
+            self._quote_sub = None
+        if old is not None:
+            old.close()
 
     async def _on_source_quote(self, quote: Quote) -> None:
         await self.ingest_quote(quote)
@@ -379,6 +395,12 @@ class SourceRouter:
         reg.status = "DOWN"
         reg.last_error = error[:64]
 
+    def mark_source_stale(self, source_id: SourceId, error: str) -> None:
+        """Not (or no longer) delivering: the first non-stale quote turns the source back to OK (`ingest_quote`)."""
+        reg = self.get_registration(source_id)
+        reg.status = "STALE"
+        reg.last_error = error[:64]
+
     def _select_source_id(self, *, use_fallback: bool) -> SourceId | None:
         if use_fallback and self._fallback_source_id is not None:
             return self._fallback_source_id
@@ -480,11 +502,18 @@ class SourceRouter:
         )
 
     async def close(self) -> None:
+        """Close the quote subscription, then every registered source (one failing close never skips the rest)."""
         if self._quote_sub is not None:
-            self._quote_sub.close()
-            self._quote_sub = None
+            sub, self._quote_sub = self._quote_sub, None
+            try:
+                sub.close()
+            except Exception:
+                _LOG.exception("closing the quote subscription failed")
         for reg in self._sources.values():
-            await reg.source.close()
+            try:
+                await reg.source.close()
+            except Exception:
+                _LOG.exception("closing source %s failed", reg.source_id)
 
     async def _broadcast_status(self, events: Sequence[DataStatusEvent]) -> None:
         for ev in events:

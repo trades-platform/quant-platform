@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence, Set
 from datetime import date, timedelta
 from typing import Any, Literal, Protocol
 
@@ -17,7 +18,7 @@ from qmt_gateway.domain import models as gw_models
 from qmt_gateway.domain import nb_wire as w
 from qmt_gateway.errors import GatewayError
 from qmt_gateway.sdk.client import GatewayClient
-from qmt_gateway.sdk.types import ClientHandlers, ClientState
+from qmt_gateway.sdk.types import TERMINAL_STATES, ClientHandlers, ClientState
 
 from qp_broker_qmt.config import QmtDataConfig
 from qp_broker_qmt.mapping import (
@@ -61,6 +62,11 @@ CalendarMarket = Literal["CN_A", "SH", "SZ"]
 _GATEWAY_MARKET: dict[CalendarMarket, str] = {"CN_A": "SH", "SH": "SH", "SZ": "SZ"}
 _CALENDAR_BACK_DAYS = 3660
 _CALENDAR_AHEAD_DAYS = 366
+_LOG = logging.getLogger("qp.broker_qmt.qpd")
+
+# (state, terminal): `state` is the SDK `ClientState` value ("LIVE", "BACKOFF", ...); `terminal` is True for states
+# the client never leaves (REPLACED / FAILED / CLOSED) -- the next call then opens a fresh client.
+ConnectionListener = Callable[[str, bool], None]
 
 
 class QmtDataSourceError(MappingError):
@@ -220,6 +226,8 @@ class QmtMarketDataSource:
         self._subs: dict[int, tuple[frozenset[str], Callable[[Quote], Awaitable[None]]]] = {}
         self._sub_ids = itertools.count(1)
         self._bg: set[asyncio.Task[Any]] = set()
+        self._client_token: object | None = None
+        self._conn_listeners: list[ConnectionListener] = []
         self._calendar_cache: tuple[str, TradingCalendar] | None = None
         self._caps = DataCaps(
             source_id=cfg.source_id,
@@ -248,14 +256,35 @@ class QmtMarketDataSource:
 
     # ------------------------------------------------------------------ session
 
+    def add_connection_listener(self, listener: ConnectionListener) -> None:
+        """Synchronous, fast hook called on every connection state change of the current client."""
+        self._conn_listeners.append(listener)
+
     def _on_connection_state(self, state: ClientState, _detail: str | None) -> None:
         # Every (re)entry into LIVE starts a new source generation: quotes before and after a reconnect never mix.
         if state is ClientState.LIVE and self._last_state is not ClientState.LIVE:
             self._src_gen += 1
         self._last_state = state
+        for listener in tuple(self._conn_listeners):
+            try:
+                listener(state.value, state in TERMINAL_STATES)
+            except Exception:
+                _LOG.exception("qpd connection listener failed")
+
+    def _client_handlers(self) -> ClientHandlers:
+        # State changes of a client that was already replaced or closed are ignored.
+        token = object()
+        self._client_token = token
+
+        def on_state(state: ClientState, detail: str | None) -> None:
+            if self._client_token is token:
+                self._on_connection_state(state, detail)
+
+        return ClientHandlers(on_quote=self._on_quote, on_connection_state=on_state)
 
     async def _on_quote(self, snap: gw_models.QuoteSnapshot) -> None:
-        targets = [cb for symbols, cb in list(self._subs.values()) if snap.symbol in symbols]
+        # Deduplicated: a make-before-break resubscription briefly holds the same callback twice.
+        targets = list(dict.fromkeys(cb for symbols, cb in list(self._subs.values()) if snap.symbol in symbols))
         if not targets:
             return
         quote = map_quote(snap, source=self._cfg.source_id, src_gen=self._src_gen)
@@ -266,20 +295,32 @@ class QmtMarketDataSource:
         await self._ensure_client()
 
     async def _ensure_client(self) -> _DataClient:
+        """The current client; a client in a terminal state (REPLACED / FAILED / CLOSED) is closed and replaced.
+
+        Subscriptions survive in-session reconnects (the SDK re-subscribes its desired set on every new session and
+        `_subs` is kept); after a replacement the owner re-subscribes (qp-data's subscribe loop does).
+        """
         async with self._start_lock:
-            if self._client is None:
-                handlers = ClientHandlers(on_quote=self._on_quote, on_connection_state=self._on_connection_state)
-                client = self._factory(self._cfg, handlers)
+            client = self._client
+            if client is not None and client.state in TERMINAL_STATES:
+                self._client, self._client_token = None, None
+                try:
+                    await client.close()
+                except Exception as exc:
+                    _LOG.warning("closing terminal qpd client failed: %s", type(exc).__name__)
+                client = None
+            if client is None:
+                client = self._factory(self._cfg, self._client_handlers())
                 await client.start()
                 self._client = client
-            return self._client
+            return client
 
     async def close(self) -> None:
         for task in list(self._bg):
             task.cancel()
         await asyncio.gather(*self._bg, return_exceptions=True)
         self._subs.clear()
-        client, self._client = self._client, None
+        client, self._client, self._client_token = self._client, None, None
         if client is not None:
             await client.close()
 
@@ -405,29 +446,43 @@ class QmtMarketDataSource:
         self._subs[sub_id] = (syms, on_quote)
         sub = _QuoteSubscription(self, sub_id)
         failed: dict[str, str] = {}
+        confirmed: set[str] = set()
         try:
             for chunk in _chunks(sorted(syms), self._cfg.max_symbols_per_call):
                 res = await client.subscribe_quotes(chunk)
                 failed.update(res.failed)
+                confirmed.update(s for s in chunk if s not in res.failed)
         except BaseException:
-            sub.close()
+            # Failed first subscription (session possibly down): drop it locally only -- an unsubscribe RPC for
+            # unconfirmed symbols would just leave one more background task per retry.
+            self._drop_subscription(sub_id, unsubscribe=frozenset())
             raise
         if failed:
-            sub.close()
+            self._drop_subscription(sub_id, unsubscribe=frozenset(confirmed))
             raise QmtDataSourceError("E_BAD_REQUEST", f"quote subscription rejected: {sorted(failed)}")
         return sub
 
-    def _drop_subscription(self, sub_id: int) -> None:
+    def _drop_subscription(self, sub_id: int, *, unsubscribe: Set[str] | None = None) -> None:
+        """Remove the local subscription; unsubscribe its no longer wanted symbols (only `unsubscribe` if given)."""
         entry = self._subs.pop(sub_id, None)
         client = self._client
         if entry is None or client is None:
             return
         still = set().union(*(s for s, _ in self._subs.values())) if self._subs else set()
-        orphaned = sorted(entry[0] - still)
+        wanted = entry[0] if unsubscribe is None else entry[0] & unsubscribe
+        orphaned = sorted(wanted - still)
         if orphaned:
-            task = asyncio.get_running_loop().create_task(client.unsubscribe_quotes(orphaned))
+            task = asyncio.get_running_loop().create_task(self._unsubscribe(client, orphaned))
             self._bg.add(task)
             task.add_done_callback(self._bg.discard)
+
+    @staticmethod
+    async def _unsubscribe(client: _DataClient, symbols: list[str]) -> None:
+        try:
+            await client.unsubscribe_quotes(symbols)
+        except Exception as exc:  # best effort: never an unretrieved task exception
+            code = exc.code if isinstance(exc, GatewayError) else type(exc).__name__
+            _LOG.warning("unsubscribe_quotes(%d symbols) failed: %s", len(symbols), code)
 
     # ------------------------------------------------------------------ reference data
 
@@ -522,6 +577,7 @@ __all__ = [
     "QPD_NATIVE_BAR_PERIODS",
     "QPD_ROLLUP_PAIRS",
     "SPAN_CAP_DAYS",
+    "ConnectionListener",
     "DataClientFactory",
     "QmtDataSourceError",
     "QmtMarketDataSource",

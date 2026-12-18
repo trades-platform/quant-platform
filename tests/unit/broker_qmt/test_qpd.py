@@ -52,6 +52,9 @@ class FakeClient:
     started: bool = False
     closed: bool = False
     state: ClientState = ClientState.CONNECTING
+    sub_error: BaseException | None = None
+    sub_failed: dict[str, str] = field(default_factory=dict)
+    unsub_error: BaseException | None = None
 
     async def start(self) -> None:
         self.started = True
@@ -69,10 +72,17 @@ class FakeClient:
 
     async def subscribe_quotes(self, symbols: Sequence[str]) -> w.SubscribeQuotesResultDTO:
         self.calls.append(("subscribe_quotes", {"symbols": list(symbols)}))
-        return w.SubscribeQuotesResultDTO(subscribed=list(symbols), newly_subscribed=list(symbols), failed={})
+        if self.sub_error is not None:
+            raise self.sub_error
+        ok = [s for s in symbols if s not in self.sub_failed]
+        failed = {s: r for s, r in self.sub_failed.items() if s in symbols}
+        return w.SubscribeQuotesResultDTO(subscribed=ok, newly_subscribed=ok, failed=failed)
 
     async def unsubscribe_quotes(self, symbols: Sequence[str]) -> w.UnsubscribeQuotesResultDTO:
         self.calls.append(("unsubscribe_quotes", {"symbols": list(symbols)}))
+        if self.unsub_error is not None:
+            await asyncio.sleep(0)
+            raise self.unsub_error
         return w.UnsubscribeQuotesResultDTO(unsubscribed=list(symbols))
 
     async def get_snapshot(self, **kw: Any) -> w.GetSnapshotResultDTO:
@@ -416,6 +426,107 @@ def test_subscribe_quotes_bumps_src_gen_on_each_reconnect_and_passes_stale() -> 
         assert ("unsubscribe_quotes", {"symbols": [SYM]}) in client.calls
         await src.close()
         assert client.closed
+
+    asyncio.run(main())
+
+
+def _capture_loop_errors() -> list[dict[str, Any]]:
+    errors: list[dict[str, Any]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, ctx: errors.append(ctx))
+    return errors
+
+
+def test_failed_first_subscription_retries_leave_no_background_task_or_unretrieved_error() -> None:
+    async def main() -> list[dict[str, Any]]:
+        errors = _capture_loop_errors()
+        src, made = _source(sub_error=GatewayError("E_SESSION_CLOSED", "no session within the call timeout"))
+
+        async def on_quote(_q: Quote) -> None:
+            return None
+
+        for _ in range(5):
+            with pytest.raises(GatewayError):
+                await src.subscribe_quotes([SYM, "000001.SZ"], on_quote)
+            assert len(src._bg) == 0 and not src._subs
+        client = made[0]
+        assert len(made) == 1 and not [c for c in client.calls if c[0] == "unsubscribe_quotes"]
+        await src.close()
+        assert len(src._bg) == 0 and client.closed
+        return errors
+
+    errors = asyncio.run(main())
+    import gc
+
+    gc.collect()
+    assert errors == []
+
+
+def test_partially_rejected_subscription_unsubscribes_only_confirmed_symbols_and_swallows_failures() -> None:
+    async def main() -> list[dict[str, Any]]:
+        errors = _capture_loop_errors()
+        src, made = _source(sub_failed={"000001.SZ": "E_INVALID_PARAM"}, unsub_error=GatewayError("E_TIMEOUT", "t"))
+
+        async def on_quote(_q: Quote) -> None:
+            return None
+
+        with pytest.raises(QmtDataSourceError):
+            await src.subscribe_quotes([SYM, "000001.SZ"], on_quote)
+        client = made[0]
+        await asyncio.sleep(0.01)  # the background unsubscribe fails and is logged, never left unretrieved
+        assert [kw for name, kw in client.calls if name == "unsubscribe_quotes"] == [{"symbols": [SYM]}]
+        assert len(src._bg) == 0
+        sub = await src.subscribe_quotes([SYM], on_quote)
+        sub.close()
+        assert len(src._bg) == 1
+        await src.close()  # cancels and awaits the pending background unsubscribe
+        assert len(src._bg) == 0
+        return errors
+
+    errors = asyncio.run(main())
+    import gc
+
+    gc.collect()
+    assert errors == []
+
+
+def test_connection_listener_and_terminal_client_replacement_keep_subscriptions() -> None:
+    async def main() -> None:
+        src, made = _source()
+        seen: list[tuple[str, bool]] = []
+        src.add_connection_listener(lambda state, terminal: seen.append((state, terminal)))
+        got: list[Quote] = []
+
+        async def on_quote(q: Quote) -> None:
+            got.append(q)
+
+        sub1 = await src.subscribe_quotes([SYM], on_quote)
+        first = made[0]
+        on_state = first.handlers.on_connection_state
+        assert on_state is not None
+        on_state(ClientState.LIVE, None)
+        on_state(ClientState.BACKOFF, None)
+        on_state(ClientState.LIVE, None)
+        # A reconnect inside the session keeps the local subscription: quotes still reach the callback.
+        assert first.handlers.on_quote is not None
+        await first.handlers.on_quote(_quote(stale=False))
+        assert [q.src_gen for q in got] == [2]
+        first.state = ClientState.FAILED
+        on_state(ClientState.FAILED, "no_progress")
+        # Make-before-break resubscription on a fresh client: the same callback is delivered once per quote.
+        sub2 = await src.subscribe_quotes([SYM], on_quote)
+        sub1.close()
+        assert len(made) == 2 and first.closed and made[1].started
+        on_state(ClientState.LIVE, None)  # stale client: ignored
+        second_state = made[1].handlers.on_connection_state
+        assert second_state is not None
+        second_state(ClientState.LIVE, None)
+        assert made[1].handlers.on_quote is not None
+        await made[1].handlers.on_quote(_quote(stale=False))
+        assert [q.src_gen for q in got] == [2, 3]
+        assert not [c for c in made[1].calls if c[0] == "unsubscribe_quotes"]
+        assert seen == [("LIVE", False), ("BACKOFF", False), ("LIVE", False), ("FAILED", True), ("LIVE", False)]
+        sub2.close()
+        await src.close()
 
     asyncio.run(main())
 

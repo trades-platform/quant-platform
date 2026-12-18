@@ -2,8 +2,10 @@
 
 Binds the loopback DataFeed/WindowFeed server, reports `ready{feed_addr, feed_instance, run_id}` and 1 Hz
 health frames on its stdout control channel to the parent qp-exec, seals windows by deadline and sends feed
-heartbeats. Only the `[data]` section of `secrets.toml` is decrypted (TickFlow token). The process exits when
-its parent closes stdin, or on SIGTERM.
+heartbeats. Only the `[data]` section of `secrets.toml` is decrypted (TickFlow token / QMT `qpd-data-*` secret).
+The SIGNAL quote subscription is never on the startup path: `ready` is reported first and a background loop
+subscribes (and re-subscribes after reconnects) with a 1 s -> 2 s -> 5 s -> 10 s -> 30 s backoff, the source staying
+`STALE` meanwhile. The process exits when its parent closes stdin, or on SIGTERM.
 """
 
 from __future__ import annotations
@@ -17,12 +19,14 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 
 from qp_cli import exitcodes
 from qp_cli.config import PlatformConfig
 from qp_cli.output import note
 from qp_cli.secrets import SecretResolver, SectionedSecrets
+from qp_contracts.ids import SourceId, Symbol
 from qp_contracts.model.market import TradingCalendar
 from qp_data.service import DataFeedServer, SourceRouter, StdioHealthReporter
 
@@ -34,24 +38,142 @@ class _WallClock:
         return time.time_ns() // 1000
 
 
+# (state, terminal) connection hook of a SIGNAL source (`QmtMarketDataSource.add_connection_listener`).
+ConnectionListener = Callable[[str, bool], None]
+SUBSCRIBE_BACKOFF_S: tuple[float, ...] = (1.0, 2.0, 5.0, 10.0, 30.0)
+
+
+def subscribe_backoff_s(failures: int, schedule: Sequence[float] = SUBSCRIBE_BACKOFF_S) -> float:
+    """Delay after the `failures`-th consecutive failure: 1 s, 2 s, 5 s, 10 s, then 30 s (capped)."""
+    return schedule[min(max(failures, 1), len(schedule)) - 1]
+
+
+@dataclass(frozen=True, slots=True)
+class SignalSourceHandle:
+    source_id: SourceId
+    add_connection_listener: Callable[[ConnectionListener], None] | None = None
+
+
 def data_secrets(cfg: PlatformConfig) -> SecretResolver | None:
-    if cfg.data.source != "tickflow":
+    if cfg.data.source not in ("tickflow", "qmt"):
         return None
     return SectionedSecrets(cfg.secrets_path, sections={"data"})
 
 
-def _register_sources(cfg: PlatformConfig, router: SourceRouter, resolver: SecretResolver | None) -> bool:
-    if cfg.data.source != "tickflow":
-        return False
-    from qp_data.sources import TickFlowConfig, TickFlowSource
+def _register_sources(
+    cfg: PlatformConfig, router: SourceRouter, resolver: SecretResolver | None
+) -> SignalSourceHandle | None:
+    if cfg.data.source == "tickflow":
+        from qp_data.sources import TickFlowConfig, TickFlowSource
 
-    if cfg.data.tickflow_token is None or resolver is None:
-        raise ValueError("data.source tickflow requires data.tickflow.token as a secret reference in section data")
-    token = resolver.resolve(cfg.data.tickflow_token)
-    tf_cfg = TickFlowConfig(base_url=cfg.data.tickflow_base_url) if cfg.data.tickflow_base_url else TickFlowConfig()
-    source = TickFlowSource(tf_cfg, token_provider=token.reveal)
-    router.register_source(source, is_external=True, role="SIGNAL", make_active=True)
-    return True
+        if cfg.data.tickflow_token is None or resolver is None:
+            raise ValueError("data.source tickflow requires data.tickflow.token as a secret reference in section data")
+        token = resolver.resolve(cfg.data.tickflow_token)
+        tf_cfg = TickFlowConfig(base_url=cfg.data.tickflow_base_url) if cfg.data.tickflow_base_url else TickFlowConfig()
+        source = TickFlowSource(tf_cfg, token_provider=token.reveal)
+        reg = router.register_source(source, is_external=True, role="SIGNAL", make_active=True)
+        return SignalSourceHandle(reg.source_id)
+    if cfg.data.source == "qmt":
+        from qp_cli.factories.qmt import signal_source
+
+        if cfg.data.qmt is None or resolver is None:
+            raise ValueError("data.source qmt requires [data.qmt] with a secret://data/... secret")
+        qmt = signal_source(cfg, resolver)
+        # Trusted gateway source, SIGNAL only: qp-data never carries the REFERENCE role.
+        reg = router.register_source(qmt, is_external=False, role="SIGNAL", make_active=True, exclusive_role=True)
+        return SignalSourceHandle(reg.source_id, qmt.add_connection_listener)
+    return None
+
+
+def _brief(exc: BaseException) -> str:
+    code = getattr(exc, "code", None)
+    return code if isinstance(code, str) and code else type(exc).__name__
+
+
+class SignalSubscriber:
+    """Background SIGNAL quote subscription: retries with backoff, re-subscribes when the source is LIVE again.
+
+    Never raises out of `run` (except cancellation). Failures and disconnects mark the source `STALE`; it turns `OK`
+    only with its first non-stale quote (`SourceRouter.ingest_quote`), never on a mere successful subscription.
+    """
+
+    def __init__(
+        self,
+        router: SourceRouter,
+        source_id: SourceId,
+        symbols: Sequence[Symbol],
+        *,
+        backoff_s: Sequence[float] | None = None,
+    ) -> None:
+        self._router = router
+        self._sid = source_id
+        self._symbols = tuple(symbols)
+        self._backoff = tuple(SUBSCRIBE_BACKOFF_S if backoff_s is None else backoff_s)
+        self._wake = asyncio.Event()
+        self._wake.set()
+        self._live = asyncio.Event()
+        self._failures = 0
+        self._delay = 0.0
+        self.attempts = 0
+        self.successes = 0
+        self.delays: list[float] = []
+
+    def _fail(self, error: str) -> None:
+        self._failures += 1
+        self._router.mark_source_stale(self._sid, error)
+        self._delay = subscribe_backoff_s(self._failures, self._backoff)
+
+    def on_connection(self, state: str, terminal: bool) -> None:
+        if state == "LIVE":
+            self._live.set()
+            self._wake.set()
+            return
+        if terminal:
+            # The source opens a fresh client on the next call; retry after the backoff.
+            self._fail(f"connection {state}")
+            self._wake.set()
+        else:
+            self._router.mark_source_stale(self._sid, f"connection {state}")
+
+    async def run(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            if not self._wake.is_set():
+                await _wait_any(self._wake, stop)
+                continue
+            self._wake.clear()
+            delay, self._delay = self._delay, 0.0
+            if delay > 0:
+                # The backoff ends early when the source turns LIVE (e.g. the gateway came back meanwhile).
+                self.delays.append(delay)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(_wait_any(stop, self._live), timeout=delay)
+                if stop.is_set():
+                    return
+            self._live.clear()
+            self.attempts += 1
+            try:
+                await self._router.subscribe_signal_quotes(self._symbols)
+            except Exception as exc:
+                self._fail(f"subscribe: {_brief(exc)}")
+                _LOG.warning(
+                    "SIGNAL subscribe failed (%s, attempt %d), retry in %.0fs", _brief(exc), self.attempts, self._delay
+                )
+                self._wake.set()
+            else:
+                self._failures = 0
+                self.successes += 1
+                # This subscription already ran on the current live session.
+                self._wake.clear()
+
+
+async def _wait_any(*events: asyncio.Event) -> None:
+    waits = [asyncio.ensure_future(e.wait()) for e in events]
+    try:
+        await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for w in waits:
+            w.cancel()
+        await asyncio.gather(*waits, return_exceptions=True)
 
 
 async def run_data(
@@ -65,15 +187,20 @@ async def run_data(
     clock = _WallClock()
     calendar = TradingCalendar(market="CN_A", days=tuple(sorted(set(cfg.data.calendar))))
     router = SourceRouter(calendar=calendar, clock=clock, allowed_lateness_us=cfg.data.allowed_lateness_ms * 1000)
-    has_source = _register_sources(cfg, router, resolver)
+    signal_src = _register_sources(cfg, router, resolver)
+    subscriber: SignalSubscriber | None = None
+    if signal_src is not None and cfg.data.symbols:
+        router.mark_source_stale(signal_src.source_id, "awaiting subscription")
+        subscriber = SignalSubscriber(router, signal_src.source_id, cfg.data.symbols)
+        if signal_src.add_connection_listener is not None:
+            signal_src.add_connection_listener(subscriber.on_connection)
     run_id = f"{os.getpid()}:1"
     instance = f"qpd-{os.getpid()}-{secrets.token_hex(4)}"
     server = DataFeedServer(router=router, clock=clock, feed_instance=instance, run_id=run_id)
     reporter: StdioHealthReporter | None = None
+    sub_task: asyncio.Task[None] | None = None
     try:
         addr = await server.start(port=cfg.data.port)
-        if has_source and cfg.data.symbols:
-            await router.subscribe_signal_quotes(cfg.data.symbols)
         reporter = StdioHealthReporter(
             run_id=run_id,
             feed_instance=instance,
@@ -84,6 +211,8 @@ async def run_data(
             write_fn=write_fn,
         )
         await reporter.start()
+        if subscriber is not None:
+            sub_task = asyncio.get_running_loop().create_task(subscriber.run(stop), name="qp-data-signal-subscribe")
         while not stop.is_set():
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=tick_s)
@@ -94,6 +223,9 @@ async def run_data(
                 _LOG.exception("qp-data tick failed")
         return exitcodes.OK
     finally:
+        if sub_task is not None:
+            sub_task.cancel()
+            await asyncio.gather(sub_task, return_exceptions=True)
         if reporter is not None:
             await reporter.stop()
         await server.stop()

@@ -15,6 +15,7 @@ file are refused. Relative paths are resolved against `[platform].home` (itself 
     ctl_port = 0
     broker_factory = "pkg.module:function"     # live only: (PlatformConfig, SecretResolver, boot_seq) -> BrokerPort
     reference_factory = "pkg.module:function"  # live only: (PlatformConfig, SecretResolver) -> MarketDataSource
+                                               # built-in QMT factory: "qp_cli.factories.qmt:reference"
     [[exec.accounts]]
     account_id = "a1"; account_type = "STOCK"; entity_id = "E1"; capital_cap_e4 = 5000000000
     [exec.fees]
@@ -23,6 +24,10 @@ file are refused. Relative paths are resolved against `[platform].home` (itself 
     name = "COMMISSION"; side = "BOTH"; rate_e8 = 25000; min_e4 = 50000
     [exec.alerts]
     webhook_url = "secret://exec/webhook_url"
+    [exec.reference]             # optional; REFERENCE session identity used by every reference factory
+    identity = "qpd-g1"          # default f"qpd-{execution_group}"; must start with qpd- but never qpd-data-
+    url = "tcp://127.0.0.1:9000" # only read by qp_cli.factories.qmt:reference
+    secret = "secret://exec/qmt_reference_secret"
 
     [sim]
     calendar = ["20260401"]
@@ -33,12 +38,17 @@ file are refused. Relative paths are resolved against `[platform].home` (itself 
 
     [data]
     enabled = false              # spawn qp-data as a qp-exec child
-    source = "none"              # "none" | "tickflow"
+    source = "none"              # "none" | "tickflow" | "qmt"
     calendar = ["20260401"]
     symbols = ["600519.SH"]
     [data.tickflow]
     base_url = "https://..."
     token = "secret://data/tickflow_token"
+    [data.qmt]                   # source = "qmt": SIGNAL-only qmt-gateway session of qp-data
+    url = "tcp://127.0.0.1:9000"
+    identity = "qpd-data-g1"     # default f"qpd-data-{execution_group}"; must start with qpd-data-
+    secret = "secret://data/qmt_signal_secret"   # must live in the [data] section of secrets.toml
+    accounts = ["a1"]            # exactly one account
 
     [web]
     port = 8780
@@ -57,7 +67,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from qp_cli.secrets import is_secret_ref
 
@@ -162,6 +172,9 @@ class ExecCfg:
     heartbeat_url: str | None = None
     broker_factory: str | None = None
     reference_factory: str | None = None
+    reference_identity: str | None = None
+    reference_url: str | None = None
+    reference_secret: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,15 +187,51 @@ class SimCfg:
 
 
 @dataclass(frozen=True, slots=True)
+class QmtTlsCfg:
+    ca_file: str = ""
+    cert_file: str = ""
+    key_file: str = ""
+    server_cert_sha256: tuple[str, ...] = ()
+    min_version: str = "TLSv1_3"
+
+
+@dataclass(frozen=True, slots=True)
+class QmtZmqCfg:
+    server_public_key: str | None = None
+    quote_server_public_key: str | None = None
+    client_public_key: str | None = None
+    client_secret_key: str | None = None  # secret://data/... reference
+
+
+@dataclass(frozen=True, slots=True)
+class QmtDataSectionCfg:
+    """`[data.qmt]`: the SIGNAL-only qmt-gateway session of qp-data (identity `qpd-data-<execution_group>`)."""
+
+    url: str
+    gateway_id: str
+    identity: str
+    secret: str
+    accounts: tuple[str, ...]
+    channel_mode: Literal["multiplexed", "split"] = "multiplexed"
+    channel_binding: Literal["required", "allow_none"] = "required"
+    max_symbols_per_call: int = 50
+    stable_final_history: bool = False
+    adjust_modes: tuple[str, ...] = ("NONE",)
+    tls: QmtTlsCfg | None = None
+    zmq: QmtZmqCfg | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class DataCfg:
     enabled: bool = False
-    source: Literal["none", "tickflow"] = "none"
+    source: Literal["none", "tickflow", "qmt"] = "none"
     calendar: tuple[str, ...] = ()
     symbols: tuple[str, ...] = ()
     port: int = 0
     allowed_lateness_ms: int = 3000
     tickflow_base_url: str | None = None
     tickflow_token: str | None = None
+    qmt: QmtDataSectionCfg | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,6 +351,156 @@ def _opt_str(t: Mapping[str, Any], key: str, *, where: str) -> str | None:
     return val
 
 
+REFERENCE_IDENTITY_PREFIX = "qpd-"
+# Reserved for qp-data SIGNAL sessions: no execution group may start with "data-" and no REFERENCE identity with
+# "qpd-data-", so platform-generated REFERENCE and SIGNAL identities never meet on one gateway.
+DATA_SIGNAL_IDENTITY_PREFIX = "qpd-data-"
+_RESERVED_GROUP_PREFIX = "data-"
+_QMT_ADJUST_MODES = ("NONE", "FRONT_RATIO")
+
+
+def _reference_identity(exec_cfg: ExecCfg, execution_group: str) -> str:
+    return exec_cfg.reference_identity or REFERENCE_IDENTITY_PREFIX + execution_group
+
+
+def reference_identity_of(cfg: PlatformConfig) -> str:
+    """The one REFERENCE session identity (`[exec.reference].identity`, default `qpd-<execution_group>`).
+
+    Every reference factory, the built-in `qp_cli.factories.qmt:reference` included, must use this value; the load-time
+    identity collision checks use the same function.
+    """
+    return _reference_identity(cfg.exec, cfg.execution_group)
+
+
+def _bool(t: Mapping[str, Any], key: str, default: bool, *, where: str) -> bool:
+    val = t.get(key, default)
+    if not isinstance(val, bool):
+        raise ConfigError(f"{where}.{key} must be a boolean")
+    return val
+
+
+def _choice(t: Mapping[str, Any], key: str, default: str, choices: tuple[str, ...], *, where: str) -> str:
+    val = _str(t, key, default, where=where)
+    if val not in choices:
+        raise ConfigError(f"{where}.{key} must be one of {', '.join(repr(c) for c in choices)}")
+    return val
+
+
+def _section_secret(t: Mapping[str, Any], key: str, section: str, *, where: str, required: bool) -> str | None:
+    val = _str(t, key, where=where) if required else _opt_str(t, key, where=where)
+    if val is not None and not val.startswith(f"secret://{section}/"):
+        raise ConfigError(f"{where}.{key} must be a secret://{section}/<name> reference")
+    return val
+
+
+def _sub_table(t: Mapping[str, Any], key: str, *, where: str) -> dict[str, Any] | None:
+    if key not in t:
+        return None
+    val = t[key]
+    if not isinstance(val, dict):
+        raise ConfigError(f"[{where}.{key}] must be a table")
+    return val
+
+
+def _qmt_tls(t: Mapping[str, Any], *, where: str, home: Path) -> QmtTlsCfg | None:
+    tls = _sub_table(t, "tls", where=where)
+    if tls is None:
+        return None
+    w = f"{where}.tls"
+
+    def path(key: str) -> str:
+        val = _opt_str(tls, key, where=w)
+        return str(home / val) if val else ""
+
+    return QmtTlsCfg(
+        ca_file=path("ca_file"),
+        cert_file=path("cert_file"),
+        key_file=path("key_file"),
+        server_cert_sha256=_strs(tls, "server_cert_sha256", where=w),
+        min_version=_choice(tls, "min_version", "TLSv1_3", ("TLSv1_3", "TLSv1_2"), where=w),
+    )
+
+
+def _qmt_zmq(t: Mapping[str, Any], *, where: str, section: str) -> QmtZmqCfg | None:
+    zmq = _sub_table(t, "zmq", where=where)
+    if zmq is None:
+        return None
+    w = f"{where}.zmq"
+    return QmtZmqCfg(
+        server_public_key=_opt_str(zmq, "server_public_key", where=w),
+        quote_server_public_key=_opt_str(zmq, "quote_server_public_key", where=w),
+        client_public_key=_opt_str(zmq, "client_public_key", where=w),
+        client_secret_key=_section_secret(zmq, "client_secret_key", section, where=w, required=False),
+    )
+
+
+def _qmt_data(data: Mapping[str, Any], *, group: str, gateway_id: str, home: Path) -> QmtDataSectionCfg:
+    w = "data.qmt"
+    q = _sub_table(data, "qmt", where="data")
+    if q is None:
+        raise ConfigError("data.source 'qmt' needs a [data.qmt] table")
+    identity = _str(q, "identity", DATA_SIGNAL_IDENTITY_PREFIX + group, where=w)
+    if not identity.startswith(DATA_SIGNAL_IDENTITY_PREFIX) or identity == DATA_SIGNAL_IDENTITY_PREFIX:
+        raise ConfigError(f"{w}.identity must be '{DATA_SIGNAL_IDENTITY_PREFIX}<name>', got {identity!r}")
+    accounts = _strs(q, "accounts", where=w)
+    if len(accounts) != 1 or not accounts[0]:
+        raise ConfigError(f"{w}.accounts must list exactly one account")
+    max_symbols = _int(q, "max_symbols_per_call", 50, where=w)
+    if not 1 <= max_symbols <= 500:
+        raise ConfigError(f"{w}.max_symbols_per_call must be within 1..500")
+    modes = tuple(dict.fromkeys(_strs(q, "adjust_modes", where=w) or ("NONE",)))
+    bad = [m for m in modes if m not in _QMT_ADJUST_MODES]
+    if bad or "NONE" not in modes:
+        raise ConfigError(f"{w}.adjust_modes must include 'NONE' and only use {', '.join(_QMT_ADJUST_MODES)}")
+    channel_mode = _choice(q, "channel_mode", "multiplexed", ("multiplexed", "split"), where=w)
+    channel_binding = _choice(q, "channel_binding", "required", ("required", "allow_none"), where=w)
+    return QmtDataSectionCfg(
+        url=_str(q, "url", where=w),
+        gateway_id=_str(q, "gateway_id", gateway_id, where=w),
+        identity=identity,
+        secret=cast(str, _section_secret(q, "secret", "data", where=w, required=True)),
+        accounts=accounts,
+        channel_mode="split" if channel_mode == "split" else "multiplexed",
+        channel_binding="allow_none" if channel_binding == "allow_none" else "required",
+        max_symbols_per_call=max_symbols,
+        stable_final_history=_bool(q, "stable_final_history", False, where=w),
+        adjust_modes=modes,
+        tls=_qmt_tls(q, where=w, home=home),
+        zmq=_qmt_zmq(q, where=w, section="data"),
+    )
+
+
+def _reference_cfg(ex: Mapping[str, Any]) -> tuple[str | None, str | None, str | None]:
+    w = "exec.reference"
+    ref = _sub_table(ex, "reference", where="exec") or {}
+    identity = _opt_str(ref, "identity", where=w)
+    if identity is not None:
+        if not identity.startswith(REFERENCE_IDENTITY_PREFIX) or identity == REFERENCE_IDENTITY_PREFIX:
+            raise ConfigError(f"{w}.identity must be '{REFERENCE_IDENTITY_PREFIX}<name>', got {identity!r}")
+        if identity.startswith(DATA_SIGNAL_IDENTITY_PREFIX):
+            raise ConfigError(
+                f"{w}.identity must not start with '{DATA_SIGNAL_IDENTITY_PREFIX}' (reserved for qp-data)"
+            )
+    url = _opt_str(ref, "url", where=w)
+    secret = _section_secret(ref, "secret", "exec", where=w, required=False)
+    return identity, url, secret
+
+
+def _check_identity_collisions(exec_cfg: ExecCfg, group: str, data_cfg: DataCfg) -> None:
+    named = [
+        ("exec.identity", exec_cfg.identity),
+        ("exec.monitor_identity", exec_cfg.monitor_identity),
+        ("exec.reference.identity", _reference_identity(exec_cfg, group)),
+    ]
+    if data_cfg.qmt is not None:
+        named.append(("data.qmt.identity", data_cfg.qmt.identity))
+    seen: dict[str, str] = {}
+    for name, identity in named:
+        if identity in seen:
+            raise ConfigError(f"{name} {identity!r} collides with {seen[identity]}: gateway identities must differ")
+        seen[identity] = name
+
+
 def load_config(path: Path) -> PlatformConfig:
     import hashlib
 
@@ -321,15 +520,22 @@ def load_config(path: Path) -> PlatformConfig:
     day = plat.get("trading_day") or today_exchange_day()
     if not isinstance(day, str) or len(day) != 8 or not day.isdigit():
         raise ConfigError("platform.trading_day must be YYYYMMDD")
+    group = _str(plat, "execution_group", where="platform")
+    if group.startswith(_RESERVED_GROUP_PREFIX):
+        raise ConfigError(
+            f"platform.execution_group must not start with '{_RESERVED_GROUP_PREFIX}' "
+            f"('{DATA_SIGNAL_IDENTITY_PREFIX}*' identities are reserved for qp-data)"
+        )
     ex = _table(doc, "exec")
     alerts = _table(ex, "alerts")
     fee_id, fee_comps = _fees(ex)
+    ref_identity, ref_url, ref_secret = _reference_cfg(ex)
     exec_cfg = ExecCfg(
         db=home / _str(ex, "db", "data/exec.db", where="exec"),
         broker_id=_str(ex, "broker_id", "sim" if env == "sim" else None, where="exec"),
         gateway_id=_str(ex, "gateway_id", where="exec"),
         identity=_str(ex, "identity", where="exec"),
-        monitor_identity=_str(ex, "monitor_identity", "qpm-" + str(plat.get("execution_group", "g")), where="exec"),
+        monitor_identity=_str(ex, "monitor_identity", "qpm-" + group, where="exec"),
         ctl_port=_int(ex, "ctl_port", 0, where="exec"),
         accounts=_accounts(ex),
         fee_schedule_id=fee_id,
@@ -341,6 +547,9 @@ def load_config(path: Path) -> PlatformConfig:
         heartbeat_url=_opt_str(alerts, "heartbeat_url", where="exec.alerts"),
         broker_factory=_opt_str(ex, "broker_factory", where="exec"),
         reference_factory=_opt_str(ex, "reference_factory", where="exec"),
+        reference_identity=ref_identity,
+        reference_url=ref_url,
+        reference_secret=ref_secret,
     )
     sim_cfg: SimCfg | None = None
     if "sim" in doc or env == "sim":
@@ -355,18 +564,20 @@ def load_config(path: Path) -> PlatformConfig:
     data = _table(doc, "data")
     tick = _table(data, "tickflow")
     source = _str(data, "source", "none", where="data")
-    if source not in ("none", "tickflow"):
-        raise ConfigError("data.source must be 'none' or 'tickflow'")
+    if source not in ("none", "tickflow", "qmt"):
+        raise ConfigError("data.source must be 'none', 'tickflow' or 'qmt'")
     data_cfg = DataCfg(
         enabled=bool(data.get("enabled", False)),
-        source="tickflow" if source == "tickflow" else "none",
+        source="tickflow" if source == "tickflow" else "qmt" if source == "qmt" else "none",
         calendar=_strs(data, "calendar", where="data") or (sim_cfg.calendar if sim_cfg else (day,)),
         symbols=_strs(data, "symbols", where="data"),
         port=_int(data, "port", 0, where="data"),
         allowed_lateness_ms=_int(data, "allowed_lateness_ms", 3000, where="data"),
         tickflow_base_url=_opt_str(tick, "base_url", where="data.tickflow"),
         tickflow_token=_opt_str(tick, "token", where="data.tickflow"),
+        qmt=_qmt_data(data, group=group, gateway_id=exec_cfg.gateway_id, home=home) if source == "qmt" else None,
     )
+    _check_identity_collisions(exec_cfg, group, data_cfg)
     web = _table(doc, "web")
     dep = _table(doc, "deploy")
     mode = _str(dep, "mode", "offline", where="deploy")
@@ -375,7 +586,7 @@ def load_config(path: Path) -> PlatformConfig:
     return PlatformConfig(
         path=path.resolve(),
         env=env,
-        execution_group=_str(plat, "execution_group", where="platform"),
+        execution_group=group,
         home=home,
         trading_day=day,
         exec=exec_cfg,
