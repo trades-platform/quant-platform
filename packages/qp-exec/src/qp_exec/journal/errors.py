@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 # Dedicated "refuse to boot" exit code for B5 (lock conflict / DB damage / identity mismatch).
 # Chosen as sysexits EX_CONFIG so it never collides with Python's 1/2 or signal-derived codes.
 B5_EXIT_CODE = 78
@@ -31,6 +33,19 @@ class DatabaseUnavailableError(BootRefusedError):
 
 class IdentityMismatchError(BootRefusedError):
     """`exec_meta` identity (broker/gateway/exec_identity/db_id) differs from configuration or hello_ack."""
+
+
+class BootPreflightError(BootRefusedError):
+    """A read-only boot preflight refused the start before cold start touched `exec_meta`.
+
+    Raised from `Journal.open(boot_preflight=...)` after identity verification and before any write transaction,
+    so `boot_seq`, `clean_shutdown` and `exec_lifecycle_state` stay exactly as the previous run left them.
+    """
+
+    def __init__(self, code: str, message: str = "", *, details: tuple[Mapping[str, object], ...] = ()) -> None:
+        super().__init__(message or code)
+        self.code = code
+        self.details = details
 
 
 class JournalFaultError(JournalError):

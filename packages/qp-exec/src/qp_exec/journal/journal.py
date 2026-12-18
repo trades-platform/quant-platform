@@ -94,8 +94,13 @@ class Journal:
         on_gate_frozen: GateListener | None = None,
         on_post_commit_error: PostCommitErrorHandler | None = None,
         lock: ExecDbLock | None = None,
+        boot_preflight: Callable[[sqlite3.Connection], None] | None = None,
     ) -> Journal:
-        """Open the DB; `lock` may be pre-acquired by the caller (it is then owned by the journal)."""
+        """Open the DB; `lock` may be pre-acquired by the caller (it is then owned by the journal).
+
+        `boot_preflight` runs read-only on the writer connection after identity verification and before cold
+        start; raising (e.g. `BootPreflightError`) closes the DB and releases the lock with `exec_meta` untouched.
+        """
         lock = ExecDbLock.acquire(db_path) if lock is None else lock
         conn: sqlite3.Connection | None = None
         try:
@@ -104,6 +109,10 @@ class Journal:
             conn = open_writer(db_path)
             schema.verify_schema(conn)
             db_id = meta.verify_identity(conn, identity)
+            if boot_preflight is not None:
+                boot_preflight(conn)
+                if conn.in_transaction:
+                    raise RuntimeError("boot_preflight must not open a transaction")
             tx = TxManager(
                 conn,
                 clock,

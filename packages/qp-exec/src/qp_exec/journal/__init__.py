@@ -7,6 +7,7 @@ Pure standard library (`sqlite3` + OS file locks); the lowest layer of `qp_exec`
 from qp_exec.journal.audit import AuditOutcome, WriteBody, WriteRequest, WriteResult
 from qp_exec.journal.errors import (
     B5_EXIT_CODE,
+    BootPreflightError,
     BootRefusedError,
     BusyError,
     ConflictError,
@@ -33,6 +34,7 @@ __all__ = [
     "EXPECTED_TRIGGERS",
     "SCHEMA_VERSION",
     "AuditOutcome",
+    "BootPreflightError",
     "BootRefusedError",
     "BusyError",
     "ColdStartReport",

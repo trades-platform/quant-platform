@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sqlite3
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -75,8 +76,19 @@ from qp_exec.ctl import (
     TopicBus,
 )
 from qp_exec.ctl.service import STRATEGY_LONG_ACTIONS
-from qp_exec.journal import DrainCheck, Journal, JournalIdentity, barriers, lifecycle, meta, orders, pauses, streams
-from qp_exec.journal.errors import IdentityMismatchError
+from qp_exec.journal import (
+    DrainCheck,
+    Journal,
+    JournalIdentity,
+    barriers,
+    lifecycle,
+    meta,
+    orders,
+    pauses,
+    strategies,
+    streams,
+)
+from qp_exec.journal.errors import BootPreflightError, IdentityMismatchError
 from qp_exec.journal.journal import wall_clock_us
 from qp_exec.journal.lock import ExecDbLock
 from qp_exec.journal.model import DRAINING, RUNNING, STOPPED_CLEAN, STOPPING
@@ -226,13 +238,13 @@ class ExecRuntime:
     async def start(self) -> None:
         cfg = self.config
         try:
-            # The lock comes first: STARTING is never written by an instance that does not hold exec.db.lock.
+            # The lock comes first, and STARTING is only written by an instance that holds exec.db.lock and has
+            # passed the read-only boot preflight: a refused start leaves exec.status.json and exec_meta untouched.
             lock: ExecDbLock | None = ExecDbLock.acquire(cfg.db_path)
         except BaseException:
             await self.close()
             raise
         try:
-            self.status.publish(lifecycle_state=STARTING)
             self._job = JobGuard.establish(refuse_outer=cfg.refuse_outer_job)
             owned, lock = lock, None
             self._journal = Journal.open(
@@ -243,7 +255,9 @@ class ExecRuntime:
                 on_gate_frozen=self._on_gate_frozen,
                 on_post_commit_error=self._on_post_commit_error,
                 lock=owned,
+                boot_preflight=self._boot_preflight,
             )
+            self.status.publish(lifecycle_state=STARTING)
             await self._assemble()
             # `start()` returning means discoverable: the status file on disk already advertises ctl_addr.
             await asyncio.to_thread(self.status.flush)
@@ -252,6 +266,17 @@ class ExecRuntime:
                 lock.release()
             await self.close()
             raise
+
+    def _boot_preflight(self, conn: sqlite3.Connection) -> None:
+        """Refuse to boot when the activated strategies' routes no longer fit the configured capital caps."""
+        caps = {spec.account_id: spec.capital_cap_e4 for spec in self.config.accounts}
+        conflicts = strategies.boot_allocation_conflicts(conn, caps)
+        if conflicts:
+            raise BootPreflightError(
+                "E_CAPITAL_CAP_BELOW_ALLOCATION",
+                "; ".join(c.reason for c in conflicts),
+                details=tuple(c.as_detail() for c in conflicts),
+            )
 
     async def _assemble(self) -> None:
         cfg, ports, j = self.config, self.ports, self.journal

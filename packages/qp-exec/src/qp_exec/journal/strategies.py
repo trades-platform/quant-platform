@@ -290,25 +290,70 @@ def _version_conflicts(conn: sqlite3.Connection, req: ActivationRequest) -> list
     return conflicts
 
 
+def _active_allocations(
+    conn: sqlite3.Connection, *, exclude: str | None = None
+) -> dict[str, tuple[int, tuple[str, ...]]]:
+    """Per-account sum of `allocation_e4` over the routes of every activated strategy (optionally minus one)."""
+    rows = fetch_all(conn, "SELECT strategy_id, active_generation FROM strategy_active_gen ORDER BY strategy_id")
+    totals: dict[str, int] = {}
+    holders: dict[str, list[str]] = {}
+    for sid_raw, gen_raw in rows:
+        sid = as_str(sid_raw)
+        if sid == exclude:
+            continue
+        for route in book_config_for(conn, sid, as_int(gen_raw)).routes:
+            totals[route.account_id] = totals.get(route.account_id, 0) + route.allocation_e4
+            holders.setdefault(route.account_id, []).append(sid)
+    return {a: (totals[a], tuple(holders[a])) for a in totals}
+
+
+def _cap_conflict(account_id: str, total: int, cap: int | None) -> str | None:
+    if cap is None:
+        return f"account {account_id} has no configured allocation cap"
+    if total > cap:
+        return f"account {account_id} shared allocation {total} exceeds cap {cap}"
+    return None
+
+
 def _allocation_conflicts(conn: sqlite3.Connection, req: ActivationRequest, new_cfg: BookConfigView) -> list[str]:
     """Shared per-account allocation: every *other* activated strategy plus this target config (old gen excluded)."""
     totals: dict[str, int] = {r.account_id: r.allocation_e4 for r in new_cfg.routes}
-    others = fetch_all(
-        conn,
-        "SELECT strategy_id, active_generation FROM strategy_active_gen WHERE strategy_id != ?",
-        (req.strategy_id,),
-    )
-    for other_id, other_gen in others:
-        for route in book_config_for(conn, as_str(other_id), as_int(other_gen)).routes:
-            if route.account_id in totals:
-                totals[route.account_id] += route.allocation_e4
+    others = _active_allocations(conn, exclude=req.strategy_id)
     conflicts: list[str] = []
-    for account_id, total in sorted(totals.items()):
-        cap = req.account_caps_e4.get(account_id)
-        if cap is None:
-            conflicts.append(f"account {account_id} has no configured allocation cap")
-        elif total > cap:
-            conflicts.append(f"account {account_id} shared allocation {total} exceeds cap {cap}")
+    for account_id, own in sorted(totals.items()):
+        total = own + others.get(account_id, (0, ()))[0]
+        msg = _cap_conflict(account_id, total, req.account_caps_e4.get(account_id))
+        if msg is not None:
+            conflicts.append(msg)
+    return conflicts
+
+
+@dataclass(frozen=True, slots=True)
+class AllocationConflict:
+    account_id: str
+    total_allocation_e4: int
+    capital_cap_e4: int | None
+    strategies: tuple[str, ...]
+    reason: str
+
+    def as_detail(self) -> dict[str, object]:
+        return {
+            "account_id": self.account_id,
+            "total_allocation_e4": self.total_allocation_e4,
+            "capital_cap_e4": self.capital_cap_e4,
+            "strategies": list(self.strategies),
+        }
+
+
+def boot_allocation_conflicts(conn: sqlite3.Connection, caps: Mapping[str, int]) -> list[AllocationConflict]:
+    """Read-only boot check: all activated routes per account must fit `caps` (an account absent from `caps`
+    with an activated route is a conflict too). Same aggregation as the activation re-check; only SELECTs."""
+    conflicts: list[AllocationConflict] = []
+    for account_id, (total, holders) in sorted(_active_allocations(conn).items()):
+        cap = caps.get(account_id)
+        msg = _cap_conflict(account_id, total, cap)
+        if msg is not None:
+            conflicts.append(AllocationConflict(account_id, total, cap, holders, msg))
     return conflicts
 
 
