@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import { EM_DASH } from '@/lib/num';
 import {
+  AGE_SLOT_CH,
   ageMsBetween,
   diffUsToMs,
   fmtAgeDec,
   fmtAgeMs,
+  fmtAgeMsSlot,
   fmtStopwatchMs,
   fmtTsUs,
   MonotonicClock,
@@ -37,6 +39,19 @@ describe('lib/time', () => {
     expect(fmtStopwatchMs(null)).toBe(EM_DASH);
     expect(parseRetryAfterMs('3')).toBe(3000);
     expect(parseRetryAfterMs('bad', 1500)).toBe(1500);
+  });
+
+  it('pads the top-bar age to a constant width so digit-length changes never shift the header', () => {
+    const FIG = '\u2007';
+    const samples = [null, 0, 812, 9_999, 10_000, 59_999, 60_000, 185_000, 3_599_999, 7_260_000, 359_999_999];
+    for (const ms of samples) expect(fmtAgeMsSlot(ms)).toHaveLength(AGE_SLOT_CH);
+    expect(fmtAgeMsSlot(9_900)).toBe(`${FIG.repeat(3)}9.9s`);
+    expect(fmtAgeMsSlot(10_000)).toBe(`${FIG.repeat(4)}10s`);
+    expect(fmtAgeMsSlot(65_000)).toBe(`${FIG}1m 05s`);
+    expect(fmtAgeMsSlot(359_999_999)).toBe('99h 59m');
+    // 100h+ would overflow the slot: it collapses instead of growing.
+    expect(fmtAgeMsSlot(360_000_000)).toBe(`${FIG.repeat(3)}>99h`);
+    expect(fmtAgeMsSlot(null)).toBe(`${FIG.repeat(6)}${EM_DASH}`);
   });
 
   it('MonotonicClock estimates webNowUs from server anchor + monotonic delta and fails closed on backwards clock', () => {

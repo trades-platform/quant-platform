@@ -98,7 +98,10 @@ export function ReceiptDock({ feed = receiptFeed, onCheck, inline = false }: Rec
   const items = all.slice().reverse();
   const open = items.filter((r) => r.state === 'PENDING' || (r.state === 'UNKNOWN' && !receiptResolved(r))).length;
   const unknown = items.filter((r) => r.state === 'UNKNOWN' && !receiptResolved(r)).length;
-  const expanded = userExpanded ?? (inline || unknown > 0);
+  // A voided receipt (instance changed before its outcome was known) stays listed and keeps the dock open until the
+  // operator dismisses it: the original write may still have taken effect.
+  const voided = items.filter((r) => r.state === 'VOID').length;
+  const expanded = userExpanded ?? (inline || unknown > 0 || voided > 0);
   const check = onCheck ?? ((r: ReceiptRecord) => void feed.check(r));
   const settled = items.some(receiptResolved);
 
@@ -118,6 +121,11 @@ export function ReceiptDock({ feed = receiptFeed, onCheck, inline = false }: Rec
               {`有 ${unknown} 条写操作结果未知：可能已送达或已生效，请查回执`}
             </span>
           ) : null}
+          {voided > 0 ? (
+            <span className="sr-only" role="status" data-testid="receipt-void-status">
+              {`有 ${voided} 条回执已作废：控制台或执行实例已变化，原写操作结果无法再核实，请核对当前状态`}
+            </span>
+          ) : null}
           <button
             type="button"
             className="qp-dock-bar"
@@ -127,6 +135,11 @@ export function ReceiptDock({ feed = receiptFeed, onCheck, inline = false }: Rec
             <UiIcon icon={ScrollText} size={16} />
             <span>回执 {items.length}</span>
             {open > 0 ? <span className="qp-dock-open">未决 {open}</span> : null}
+            {voided > 0 ? (
+              <span className="qp-dock-open" data-tone="stale" data-testid="receipt-void-count">
+                作废 {voided}
+              </span>
+            ) : null}
             <UiIcon icon={expanded ? ChevronDown : ChevronUp} size={16} />
           </button>
           {expanded ? (
@@ -170,6 +183,11 @@ export function ReceiptDock({ feed = receiptFeed, onCheck, inline = false }: Rec
                       ) : null}
                       {r.note && (!r.audit_outcome || r.audit_outcome === 'NOT_FOUND') ? (
                         <span className="qp-dock-note">{r.note}</span>
+                      ) : null}
+                      {r.state === 'VOID' ? (
+                        <span className="qp-dock-note" data-testid="receipt-void-note">
+                          结果未核实前实例已变化，此回执无法再查询；原写操作可能已生效，请在对应页面核对当前状态后再决定是否重新操作
+                        </span>
                       ) : null}
                       <code className="qp-dock-key">{r.request_key}</code>
                       <RecoveryLine r={r} feed={feed} onCheck={check} />

@@ -10,10 +10,11 @@ import {
 } from '@tanstack/react-table';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowDownUp, ArrowUp } from 'lucide-react';
-import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { UiIcon } from '@/components/ui/UiIcon';
 import { reconcileRows } from '@/lib/domain';
+import { withDecNullsLast } from '@/lib/num';
 
 declare module '@tanstack/react-table' {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -91,6 +92,8 @@ export function DataTable<T>({
 }: DataTableProps<T>) {
   const rows = useReconciled(data, getRowId);
   const [sorting, setSorting] = useState<SortingState>(initialSorting ?? []);
+  // Decimal columns keep null/invalid values at the bottom in both sort directions.
+  const sortColumns = useMemo(() => withDecNullsLast(columns, sorting), [columns, sorting]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const firstIdRef = useRef<string | null>(null);
   const [newAbove, setNewAbove] = useState(0);
@@ -98,7 +101,7 @@ export function DataTable<T>({
   // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable<T>({
     data: rows as T[],
-    columns: columns as ColumnDef<T, unknown>[],
+    columns: sortColumns as ColumnDef<T, unknown>[],
     getRowId: (row) => getRowId(row),
     state: { sorting },
     onSortingChange: setSorting,

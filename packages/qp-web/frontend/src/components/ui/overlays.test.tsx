@@ -123,6 +123,24 @@ describe('ui/Dialog (native <dialog>)', () => {
     expect(screen.getByText('正在等待执行响应…')).toBeTruthy();
   });
 
+  it('reopens itself when the browser force-closes it while a write is in flight (repeated Esc)', async () => {
+    const onClose = vi.fn();
+    render(<DialogHarness inFlight onClose={onClose} />);
+    const trigger = await openDialog();
+    const input = screen.getByLabelText('原因');
+    for (let i = 0; i < 4; i += 1) {
+      fireEvent.keyDown(input, { key: 'Escape' });
+      // Chromium closes a modal natively after a few refused cancels: emulate that UA close.
+      dialogEl().close();
+      await tick();
+      expect(dialogEl().open).toBe(true);
+      expect(dialogEl().matches(':modal')).toBe(true);
+    }
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(trigger);
+    expect(screen.getByText('正在等待执行响应…')).toBeTruthy();
+  });
+
   it('does not close on a backdrop click', async () => {
     const onClose = vi.fn();
     render(<DialogHarness onClose={onClose} />);

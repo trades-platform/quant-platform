@@ -6,8 +6,10 @@ import { classifyApiError, getJson, validateMeta, type FetchLike } from '@/lib/a
 import type { VerStr } from '@/lib/num';
 import type {
   ExecLifecycleState,
+  ExecLinkState,
   HelloEvent,
   JobEvent,
+  LinkEvent,
   MetaDoc,
   RuntimeInfoData,
   SseEventMap,
@@ -32,6 +34,14 @@ import {
 
 const SETTLED_QUIET_MS = 500;
 const INITIAL_ERROR_READY_THRESHOLD = 3;
+const LINK_STATES: ReadonlySet<string> = new Set<ExecLinkState>([
+  'connecting',
+  'live',
+  'unresponsive',
+  'lost',
+  'stopped_clean',
+  'not_running',
+]);
 
 export type IntervalId = ReturnType<typeof setInterval>;
 export type SetIntervalFn = (fn: () => void, ms: number) => IntervalId;
@@ -74,6 +84,11 @@ export class RealtimeEngine {
   private meta: MetaDoc | null = null;
   private metaOk: boolean | null = null;
   private metaDone = false;
+  /** Order guard for concurrent /api/meta polls: only a reply newer than the last applied one may apply. */
+  private metaIssuedSeq = 0;
+  private metaAppliedSeq = 0;
+  /** Bumped per SSE `link` event; a meta reply requested before the latest link event is older than it. */
+  private linkEventSeq = 0;
   private hello: HelloEvent | null = null;
   private lifecycle: ExecLifecycleState | null = null;
   private fatalHostError: string | null = null;
@@ -253,6 +268,9 @@ export class RealtimeEngine {
   }
 
   async pollMeta(): Promise<void> {
+    this.metaIssuedSeq += 1;
+    const seq = this.metaIssuedSeq;
+    const linkAtIssue = this.linkEventSeq;
     const res = await getJson<unknown>('/api/meta', undefined, this.fetchImpl);
     if (!this.started) return;
     if (res.http === 421) {
@@ -261,6 +279,9 @@ export class RealtimeEngine {
       this.handleFatalHost(classifyApiError(421, null).message);
       return;
     }
+    // A slower reply to an older poll (or one requested before the latest link event) must not overwrite newer state.
+    if (seq <= this.metaAppliedSeq || linkAtIssue !== this.linkEventSeq) return;
+    this.metaAppliedSeq = seq;
     this.metaDone = true;
     const valid = res.http === 200 ? validateMeta(res.body) : null;
     if (valid !== null) {
@@ -325,6 +346,8 @@ export class RealtimeEngine {
     }
 
     if (name === 'link') {
+      this.linkEventSeq += 1;
+      this.applyLinkEvent(data as LinkEvent);
       void this.pollMeta();
       this.syncProjections();
       return;
@@ -403,6 +426,28 @@ export class RealtimeEngine {
       this.openSse();
     }
     this.refetch();
+  }
+
+  /**
+   * Apply an SSE `link` event to the cached meta right away instead of waiting for the follow-up /api/meta poll.
+   * The connected context is kept only while the link stays up on the same boot_seq; otherwise it is dropped until
+   * the poll brings the authoritative document (fail closed for writes).
+   */
+  private applyLinkEvent(ev: LinkEvent): void {
+    if (this.meta === null || !LINK_STATES.has(ev.state)) return;
+    const prev = this.meta.exec;
+    const up = ev.state === 'live' || ev.state === 'unresponsive';
+    const keepConnected = up && prev.connected !== null && ev.boot_seq !== null && prev.connected.boot_seq === ev.boot_seq;
+    this.meta = {
+      ...this.meta,
+      exec: {
+        ...prev,
+        state: ev.state,
+        cache_epoch: ev.cache_epoch,
+        exec_fresh_us: ev.exec_fresh_us,
+        connected: keepConnected ? prev.connected : null,
+      },
+    };
   }
 
   private onRuntimeInfo(data: RuntimeInfoData): void {

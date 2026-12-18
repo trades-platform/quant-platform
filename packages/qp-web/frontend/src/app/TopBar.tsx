@@ -7,7 +7,7 @@ import { UiIcon } from '@/components/ui/UiIcon';
 import { useClock, useLink, useView } from '@/hooks/useRealtime';
 import { cmpDec, sumDec } from '@/lib/num';
 import { applyTheme, readStoredTheme, subscribeThemeStorage, type ThemeId } from '@/lib/theme';
-import { ageMsBetween, fmtAgeMs, fmtStopwatchMs } from '@/lib/time';
+import { ageMsBetween, fmtAgeMsSlot, fmtStopwatchMs } from '@/lib/time';
 import type { BarriersData, RiskAndQueuesData, RuntimeInfoData } from '@/types/wire';
 
 export const LIVE_REASON_LABELS: Readonly<Record<string, string>> = {
@@ -34,7 +34,7 @@ export function FreshnessTicker() {
   return (
     <span className="qp-fresh" title="最近一次收到执行根数据距今" data-testid="freshness">
       <UiIcon icon={Activity} size={14} />
-      <span className="qp-fresh-value">{fmtAgeMs(clock.execAgeMs)}</span>
+      <span className="qp-fresh-value">{fmtAgeMsSlot(clock.execAgeMs)}</span>
     </span>
   );
 }

@@ -534,6 +534,121 @@ describe('lib/realtime RealtimeEngine integration', () => {
     engine.stop();
   });
 
+  it('retries a subscription POST that failed without a known code instead of sticking until the next hello', async () => {
+    vi.useFakeTimers();
+    const sources: FakeEventSource[] = [];
+    let subCalls = 0;
+    const fetchMock = vi.fn<FetchLike>(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/meta') return new Response(JSON.stringify(makeMeta()), { status: 200 });
+      if (url === '/api/subscriptions') {
+        subCalls += 1;
+        if (subCalls === 1) return new Response('upstream exploded', { status: 500 });
+        if (subCalls === 2) throw new Error('network down');
+        const body = JSON.parse(String(init?.body)) as { rev: string; keys: string[] };
+        return new Response(JSON.stringify({ rev: body.rev, keys_accepted: String(body.keys.length) }), { status: 200 });
+      }
+      return new Response(JSON.stringify(makeEnv('1', false, { key: 'runtime_info' })), { status: 200 });
+    });
+    const engine = new RealtimeEngine({
+      fetchImpl: fetchMock,
+      eventSourceFactory: () => {
+        const es = new FakeEventSource();
+        sources.push(es);
+        return es;
+      },
+      documentRef: makeFakeDoc() as unknown as Document,
+      scheduleRaf: null,
+      subDebounceMs: 10,
+    });
+    engine.retain('runtime_info');
+    engine.start();
+    await vi.advanceTimersByTimeAsync(0);
+    sources[0]?.emit('hello', makeHello());
+    await vi.advanceTimersByTimeAsync(20);
+    expect(subCalls).toBe(1);
+    expect(engine.getLinkSnapshot().subsAccepted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1_000); // first backoff step
+    expect(subCalls).toBe(2);
+    expect(engine.getLinkSnapshot().subsAccepted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(2_000); // second backoff step
+    expect(subCalls).toBe(3);
+    expect(engine.getLinkSnapshot().subsAccepted).toBe(true);
+    expect(engine.getViewSnapshot('runtime_info').subscription).toBe('accepted');
+
+    await vi.advanceTimersByTimeAsync(60_000); // accepted: no further retries
+    expect(subCalls).toBe(3);
+    engine.stop();
+  });
+
+  it('applies an SSE link state at once and never lets an older /api/meta reply overwrite a newer one', async () => {
+    vi.useFakeTimers();
+    const sources: FakeEventSource[] = [];
+    const metaReplies: ((r: Response) => void)[] = [];
+    const fetchMock = vi.fn<FetchLike>(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/meta') return new Promise<Response>((resolve) => metaReplies.push(resolve));
+      if (url === '/api/subscriptions') {
+        const body = JSON.parse(String(init?.body)) as { rev: string; keys: string[] };
+        return new Response(JSON.stringify({ rev: body.rev, keys_accepted: String(body.keys.length) }), { status: 200 });
+      }
+      return new Response(JSON.stringify(makeEnv('1', false, { key: 'runtime_info' })), { status: 200 });
+    });
+    const engine = new RealtimeEngine({
+      fetchImpl: fetchMock,
+      eventSourceFactory: () => {
+        const es = new FakeEventSource();
+        sources.push(es);
+        return es;
+      },
+      documentRef: makeFakeDoc() as unknown as Document,
+      scheduleRaf: null,
+    });
+    const live = () => new Response(JSON.stringify(makeMeta()), { status: 200 });
+    const lost = () =>
+      new Response(JSON.stringify(makeMeta({ exec: { ...makeMeta().exec, state: 'lost', connected: null } })), {
+        status: 200,
+      });
+    const link = (state: string) => ({ state, cache_epoch: '1', boot_seq: '7', exec_fresh_us: '999500000' });
+
+    engine.start();
+    await vi.advanceTimersByTimeAsync(0);
+    metaReplies[0]?.(live());
+    await vi.advanceTimersByTimeAsync(0);
+    sources[0]?.emit('hello', makeHello());
+    expect(engine.getLinkSnapshot().execState).toBe('live');
+
+    // The link event applies before its own /api/meta poll (#2) answers; the connected context is dropped.
+    sources[0]?.emit('link', link('lost'));
+    expect(engine.getLinkSnapshot().execState).toBe('lost');
+    expect(engine.getLinkSnapshot().meta?.exec.connected).toBeNull();
+
+    // Back up: state applies at once, but writes wait for the authoritative meta (connected stays null).
+    sources[0]?.emit('link', link('live'));
+    expect(engine.getLinkSnapshot().execState).toBe('live');
+    expect(engine.getLinkSnapshot().meta?.exec.connected).toBeNull();
+
+    // Poll #3 (after the newest link) answers first; the slower poll #2 then answers with the older "lost" doc.
+    metaReplies[2]?.(live());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(engine.getLinkSnapshot().meta?.exec.connected?.boot_seq).toBe('7');
+    metaReplies[1]?.(lost());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(engine.getLinkSnapshot().execState).toBe('live');
+    expect(engine.getLinkSnapshot().meta?.exec.connected).not.toBeNull();
+
+    // Concurrent plain polls: the older reply arriving last is dropped as well.
+    const first = engine.pollMeta();
+    const second = engine.pollMeta();
+    metaReplies[4]?.(live());
+    metaReplies[3]?.(lost());
+    await Promise.all([first, second]);
+    expect(engine.getLinkSnapshot().execState).toBe('live');
+    engine.stop();
+  });
+
   it('closes SSE after hidden > 30s and reconnects + refetches on visible', async () => {
     vi.useFakeTimers();
     const sources: FakeEventSource[] = [];

@@ -10,6 +10,7 @@ import type { BarriersData, RiskAndQueuesData } from '@/types/wire';
 
 import { ConnectionRibbon } from './ConnectionRibbon';
 import { ErrorBoundary } from './ErrorBoundary';
+import { FatalHostScreen } from './FatalHostScreen';
 import { NavDrawer, SideRail } from './SideRail';
 import { SkipLink } from './SkipLink';
 import { TopBar } from './TopBar';
@@ -35,8 +36,13 @@ function GlobalMarkers() {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const loc = useLocation();
+  const link = useLink();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [titleSlot, setTitleSlot] = useState<HTMLElement | null>(null);
+
+  if (link.fatalHostError !== null) {
+    return <FatalHostScreen message={link.fatalHostError} />;
+  }
 
   return (
     <TooltipProvider delayDuration={300}>

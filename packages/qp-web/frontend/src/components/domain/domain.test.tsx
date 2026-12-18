@@ -93,6 +93,25 @@ describe('domain/DataTable', () => {
     expect(screen.getByRole('columnheader', { name: /数量/ }).getAttribute('aria-sort')).toBe('ascending');
   });
 
+  it('keeps null decimals at the bottom when sorted descending too', () => {
+    const data: Row[] = [
+      { id: 'a', qty: '5', note: '' },
+      { id: 'b', qty: null, note: '' },
+      { id: 'c', qty: '9007199254740993', note: '' },
+      { id: 'n', qty: 'not-a-number', note: '' },
+      { id: 'd', qty: '-1', note: '' },
+    ];
+    const { container } = render(<DataTable data={data} columns={COLUMNS} getRowId={(r) => r.id} label="t" />);
+    const sortBtn = screen.getByRole('button', { name: /数量/ });
+    fireEvent.click(sortBtn);
+    expect(renderedIds(container).slice(0, 3)).toEqual(['d', 'a', 'c']);
+    expect(renderedIds(container).slice(3).sort()).toEqual(['b', 'n']);
+    fireEvent.click(sortBtn);
+    expect(screen.getByRole('columnheader', { name: /数量/ }).getAttribute('aria-sort')).toBe('descending');
+    expect(renderedIds(container).slice(0, 3)).toEqual(['c', 'a', 'd']);
+    expect(renderedIds(container).slice(3).sort()).toEqual(['b', 'n']);
+  });
+
   it('flips LIVE↔STALE without unmounting the <table>', () => {
     const { container, rerender } = render(<DataTable data={rowsOf(3)} columns={COLUMNS} getRowId={(r) => r.id} label="t" />);
     const table = container.querySelector('table');

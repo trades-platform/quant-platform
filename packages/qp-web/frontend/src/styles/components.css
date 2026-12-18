@@ -300,6 +300,14 @@
     padding: 18px var(--page-gutter) 48px;
   }
 
+  /* Wide screens (208px rail + 1520px): let the content column fill the space next to the rail instead of
+     centring a 1520px block between two empty gutters (2560/3840px viewports). Narrower layouts are unchanged. */
+  @media (min-width: 1729px) {
+    .qp-main {
+      max-width: none;
+    }
+  }
+
   /* Route title: the current page's h1 sits in the top bar (filled through a portal). */
   .qp-route-title {
     display: inline-flex;
@@ -582,6 +590,33 @@
       color: var(--brand-hover);
       text-decoration: underline;
       text-underline-offset: 4px;
+    }
+  }
+
+  /* Inline row link (account ids in overview rails); touch layouts give it a 44px hit area below. */
+  .qp-rail-link {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--fg);
+    text-decoration: none;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .qp-rail-link:hover {
+      color: var(--brand);
+    }
+  }
+
+  /* Touch pointers at any width: section and inline row links get a 44px hit area without changing their text. */
+  @media (pointer: coarse) {
+    .qp-section-link,
+    .qp-rail-link {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      min-width: 44px;
     }
   }
 
@@ -2151,6 +2186,53 @@
     font-size: 12px;
   }
 
+  .qp-dock-open[data-tone="stale"] {
+    color: var(--stale-fg);
+    border-style: dashed;
+  }
+
+  /* Fatal host rejection (421): replaces the whole console. */
+  .qp-fatal {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: grid;
+    place-items: center;
+    padding: var(--page-gutter);
+    background: var(--danger-bg);
+    color: var(--fg);
+  }
+
+  .qp-fatal-card {
+    max-width: 640px;
+    padding: 24px 28px;
+    border: 1px solid var(--danger);
+    border-left-width: 3px;
+    border-radius: 4px;
+    background: var(--surface);
+  }
+
+  .qp-fatal-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 12px;
+    font-size: 18px;
+    color: var(--danger);
+  }
+
+  .qp-fatal-msg {
+    margin: 0 0 8px;
+    font-family: var(--font-mono);
+    font-size: 14px;
+  }
+
+  .qp-fatal-hint {
+    margin: 0;
+    font-size: 13px;
+    color: var(--fg-2);
+  }
+
   .qp-dock-panel {
     max-height: min(50dvh, 420px);
     overflow-y: auto;
@@ -2722,9 +2804,16 @@
     .qp-select select,
     .qp-input,
     .qp-section-link,
+    .qp-rail-link,
     .qp-dt-sort {
       min-height: 44px;
       min-width: 44px;
+    }
+    .qp-section-link,
+    .qp-rail-link {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
     }
   }
 

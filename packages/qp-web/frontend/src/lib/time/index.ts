@@ -1,9 +1,11 @@
 export { MonotonicClock, type MonoNow } from './clock';
 export {
+  AGE_SLOT_CH,
   ageMsBetween,
   diffUsToMs,
   fmtAgeDec,
   fmtAgeMs,
+  fmtAgeMsSlot,
   fmtStopwatchMs,
   fmtTsUs,
   MARKET_TZ,

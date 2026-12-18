@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -224,6 +227,26 @@ function writeEntry(testId: string): { enabled: boolean; why: string | null } {
 
 const untilEntry = (testId: string, enabled: boolean) =>
   waitFor(() => expect(writeEntry(testId).enabled).toBe(enabled));
+
+describe('/ overview', () => {
+  it('inline account links use the 44px touch-target class; section links get a 44px hit area on touch', async () => {
+    await renderAt('/');
+    const acctLink = await waitFor(() => {
+      const a = document.querySelector<HTMLAnchorElement>('a[href="/accounts/acc1"].qp-rail-link');
+      expect(a).not.toBeNull();
+      return a as HTMLAnchorElement;
+    });
+    expect(acctLink.textContent).toBe('acc1');
+    const css = readFileSync(resolve(process.cwd(), 'src/styles/components.css'), 'utf8').replace(/\s+/g, ' ');
+    const coarse = /@media \(pointer: coarse\) \{ \.qp-section-link, \.qp-rail-link \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(coarse).toContain('min-height: 44px');
+    expect(coarse).toContain('min-width: 44px');
+    expect(coarse).toContain('display: inline-flex');
+    const narrow = /\.qp-section-link, \.qp-rail-link, \.qp-dt-sort \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(narrow).toContain('min-height: 44px');
+    expect(/\.qp-section-link, \.qp-rail-link \{ display: inline-flex;/.test(css)).toBe(true);
+  });
+});
 
 describe('/orders', () => {
   it('renders per-account open intents with exact >2^53 quantities and aligned prices', async () => {

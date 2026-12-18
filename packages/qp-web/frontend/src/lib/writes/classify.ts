@@ -17,9 +17,23 @@ const TYPED_REJECTIONS = new Set([
   'E_BACKPRESSURE',
 ]);
 
+// GuardMiddleware refuses these before any routing ({origin: 'web', code}, no `forwarded` key): never sent to qp-exec.
+const GUARD_REJECTIONS: ReadonlyMap<number, ReadonlySet<string>> = new Map([
+  [403, new Set(['E_BAD_ORIGIN', 'E_MISSING_HEADER'])],
+  [415, new Set(['E_CONTENT_TYPE'])],
+  [421, new Set(['E_BAD_HOST'])],
+]);
+
+function isGuardRejection(httpStatus: number | null, body: Readonly<Record<string, unknown>>): boolean {
+  if (httpStatus === null || body['origin'] !== 'web') return false;
+  const code = body['code'];
+  return typeof code === 'string' && (GUARD_REJECTIONS.get(httpStatus)?.has(code) ?? false);
+}
+
 /**
  * EXECUTED: origin exec + status OK + HTTP 200.
- * REJECTED: web forwarded === false, or typed qp-exec rejection.
+ * REJECTED: web forwarded === false, a GuardMiddleware refusal (403/415/421 with its code), or a typed qp-exec
+ * rejection.
  * UNKNOWN: everything else (no answer, 502 E_DELIVERY_UNKNOWN, E_INTERNAL, unparseable 5xx) —
  * the write may have taken effect.
  */
@@ -28,6 +42,9 @@ export function classify(httpStatus: number | null, body: ApiEnvelope | Readonly
     return 'EXECUTED';
   }
   if (body && body['origin'] === 'web' && body['forwarded'] === false) {
+    return 'REJECTED';
+  }
+  if (body && isGuardRejection(httpStatus, body)) {
     return 'REJECTED';
   }
   if (
@@ -57,6 +74,10 @@ export const ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
   E_EXEC_UNAVAILABLE: 'qp-exec 不可达，未发送。',
   E_DELIVERY_UNKNOWN: '请求可能已送达、可能已生效：结果未知。不要用同一操作重发，请查询回执。',
   E_INTERNAL: 'qp-exec 内部错误：结果未知，请查询回执。',
+  E_BAD_HOST: '请通过本机回环地址访问控制台；请求已被控制台拒绝，未发送。',
+  E_BAD_ORIGIN: '请求来源不符，已被控制台拒绝，未发送。',
+  E_MISSING_HEADER: '请求缺少必需的请求头，已被控制台拒绝，未发送。',
+  E_CONTENT_TYPE: '请求内容类型不符，已被控制台拒绝，未发送。',
 });
 
 export function errorText(code: string | null | undefined): string {

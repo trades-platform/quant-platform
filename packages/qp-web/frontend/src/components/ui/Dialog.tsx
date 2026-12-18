@@ -77,12 +77,14 @@ export function Dialog({
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   const inFlightRef = useRef(inFlight);
+  const openRef = useRef(open);
   const titleId = useId();
   const descId = useId();
 
   useLayoutEffect(() => {
     onCloseRef.current = onClose;
     inFlightRef.current = inFlight;
+    openRef.current = open;
   });
 
   useLayoutEffect(() => {
@@ -106,7 +108,15 @@ export function Dialog({
       evt.preventDefault();
       if (!inFlightRef.current) onCloseRef.current('cancel');
     };
-    const onNativeClose = () => restoreFocus(returnFocusRef.current);
+    const onNativeClose = () => {
+      // The UA may still close a modal on its own (Chromium does on a repeated Esc after cancel was refused).
+      // While the owner keeps it open, above all with a write in flight, reopen it so the wait state stays visible.
+      if (openRef.current) {
+        if (el.isConnected && !el.open) el.showModal();
+        return;
+      }
+      restoreFocus(returnFocusRef.current);
+    };
     el.addEventListener('cancel', onCancel);
     el.addEventListener('close', onNativeClose);
     return () => {

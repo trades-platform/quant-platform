@@ -18,12 +18,18 @@ const CSP_SYNTAX = [
 ];
 
 // §4.2 Numeric fence: only allowed in src/lib/{num,time,json}/** and src/lib/realtime/watchdog.ts.
+// Global-object forms (globalThis/window/self.Number(), .parseFloat(), .Number.parseInt(), .Math.round(), ...) are
+// fenced too, so the fence cannot be bypassed by qualifying the name.
+const GLOBAL_OBJECT = '/^(globalThis|window|self)$/';
 const NUMERIC_SYNTAX = [
   { selector: "CallExpression[callee.name='Number']", message: 'Numeric fence: Number() is only allowed in src/lib/{num,time,json} or watchdog.ts.' },
   { selector: "CallExpression[callee.name=/^(parseInt|parseFloat|BigInt)$/]", message: 'Numeric fence: parseInt/parseFloat/BigInt are only allowed in src/lib/{num,time,json} or watchdog.ts.' },
   { selector: "CallExpression[callee.object.name='Number'][callee.property.name=/^(parseInt|parseFloat)$/]", message: 'Numeric fence: Number.parseInt/parseFloat are only allowed in src/lib/{num,time,json} or watchdog.ts.' },
   { selector: "UnaryExpression[operator='+']", message: 'Numeric fence: unary + coercion is forbidden outside src/lib/{num,time,json} or watchdog.ts.' },
   { selector: "CallExpression[callee.object.name='Math'][callee.property.name=/^(round|floor|trunc|ceil)$/]", message: 'Numeric fence: Math.{round,floor,trunc,ceil} are only allowed in src/lib/{num,time,json} or watchdog.ts.' },
+  { selector: `CallExpression[callee.object.name=${GLOBAL_OBJECT}][callee.property.name=/^(Number|parseInt|parseFloat|BigInt)$/]`, message: 'Numeric fence: globalThis/window Number()/parseInt/parseFloat/BigInt are only allowed in src/lib/{num,time,json} or watchdog.ts.' },
+  { selector: `CallExpression[callee.object.object.name=${GLOBAL_OBJECT}][callee.object.property.name='Number'][callee.property.name=/^(parseInt|parseFloat)$/]`, message: 'Numeric fence: globalThis/window Number.parseInt/parseFloat are only allowed in src/lib/{num,time,json} or watchdog.ts.' },
+  { selector: `CallExpression[callee.object.object.name=${GLOBAL_OBJECT}][callee.object.property.name='Math'][callee.property.name=/^(round|floor|trunc|ceil)$/]`, message: 'Numeric fence: globalThis/window Math.{round,floor,trunc,ceil} are only allowed in src/lib/{num,time,json} or watchdog.ts.' },
 ];
 
 // §4.2 JSON.parse fence: only allowed in src/lib/{api,json}/**.
@@ -48,6 +54,21 @@ const BASE_RESTRICTED_PATTERNS = [
   },
 ];
 
+// The layer fences below match the `@/` alias. A parent-relative import ("../components/...", "../domain/...",
+// "../other-feature/...") would bypass them, so outside src/lib every cross-directory import goes through `@/`.
+const RELATIVE_PARENT_PATTERN = {
+  regex: '^\\.\\./',
+  message: 'Import across directories through the @/ alias so the layer fences apply (no ../ imports).',
+};
+
+// Inside src/lib, ../ stays allowed between lib modules (lib/time -> ../num) but may never climb out of the layer.
+const LIB_RELATIVE_ESCAPE_PATTERN = {
+  regex: '^(\\.\\./)+(components|features|hooks|app)(/|$)',
+  message: 'Layer fence: src/lib cannot import components, hooks, features, or app (relative path).',
+};
+
+const LAYERED_PATTERNS = [...BASE_RESTRICTED_PATTERNS, RELATIVE_PARENT_PATTERN];
+
 export default tseslint.config(
   { ignores: ['node_modules/**', 'coverage/**', 'test-results/**'] },
   {
@@ -69,7 +90,7 @@ export default tseslint.config(
       ],
       'no-restricted-imports': [
         'error',
-        { paths: BASE_RESTRICTED_PATHS, patterns: BASE_RESTRICTED_PATTERNS },
+        { paths: BASE_RESTRICTED_PATHS, patterns: LAYERED_PATTERNS },
       ],
     },
   },
@@ -116,6 +137,7 @@ export default tseslint.config(
           ],
           patterns: [
             ...BASE_RESTRICTED_PATTERNS,
+            LIB_RELATIVE_ESCAPE_PATTERN,
             {
               group: ['@/components/**', '@/features/**', '@/hooks/**', '@/app/**'],
               message: 'Layer fence: src/lib cannot import components, hooks, features, or app.',
@@ -134,7 +156,7 @@ export default tseslint.config(
         {
           paths: BASE_RESTRICTED_PATHS,
           patterns: [
-            ...BASE_RESTRICTED_PATTERNS,
+            ...LAYERED_PATTERNS,
             {
               group: ['@/components/**', '@/features/**', '@/app/**'],
               message: 'Layer fence: src/hooks may only import from src/lib and src/types.',
@@ -153,7 +175,7 @@ export default tseslint.config(
         {
           paths: BASE_RESTRICTED_PATHS,
           patterns: [
-            ...BASE_RESTRICTED_PATTERNS,
+            ...LAYERED_PATTERNS,
             {
               group: ['@/components/domain/**', '@/features/**', '@/hooks/**', '@/app/**'],
               message: 'Layer fence: components/ui cannot import domain components, hooks, features, or app.',
@@ -172,7 +194,7 @@ export default tseslint.config(
         {
           paths: BASE_RESTRICTED_PATHS,
           patterns: [
-            ...BASE_RESTRICTED_PATTERNS,
+            ...LAYERED_PATTERNS,
             {
               group: ['@/features/**', '@/app/**'],
               message: 'Layer fence: components/domain cannot import features or app.',
@@ -191,7 +213,7 @@ export default tseslint.config(
         {
           paths: BASE_RESTRICTED_PATHS,
           patterns: [
-            ...BASE_RESTRICTED_PATTERNS,
+            ...LAYERED_PATTERNS,
             {
               group: ['@/app/**'],
               message: 'Layer fence: features cannot import from app.',
