@@ -256,3 +256,17 @@ def test_load_lock_requires_sibling_lock_file(tmp_path: Path, make_wheel: Any) -
     w = make_wheel(tmp_path, "x", "1.0", {"x/__init__.py": ""}, lock=None)
     with pytest.raises(LockError, match="missing"):
         load_lock(w)
+
+
+def test_online_build_is_refused_when_deploy_mode_is_offline(tmp_path: Path, write_sim_config: Any) -> None:
+    from qp_cli import exitcodes
+    from qp_cli.main import main
+
+    cfg = write_sim_config(tmp_path)  # [deploy].mode defaults to "offline"
+    argv = ["deploy", "--config", str(cfg), "build-env", "--wheel", "x.whl", "--job-id", "j-online"]
+    assert main([*argv, "--mode", "online"]) == exitcodes.REFUSED
+    job = read_job(tmp_path, "j-online")
+    assert job is not None and job["state"] == "FAILED" and job["error"].startswith("E_DEPLOY_MODE_LOCKED: ")
+    # Not the mode lock: an explicit offline build (or the configured default) proceeds to the build itself.
+    assert main([*argv[:-1], "j-offline", "--mode", "offline"]) == exitcodes.FAILED
+    assert read_job(tmp_path, "j-offline") is None

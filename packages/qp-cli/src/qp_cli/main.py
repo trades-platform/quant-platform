@@ -137,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         note(f"config error: {exc}")
         return exitcodes.USAGE
+    for warning in cfg.warnings:
+        note(f"config warning: {warning}")
 
     if args.cmd == "up":
         from qp_cli.commands.up import run_up

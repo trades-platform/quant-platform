@@ -37,7 +37,7 @@ sequenceDiagram
   - `qp up --web-only`（开机启动项 `HKCU\...\Run` 或“启动”文件夹）：**只确保 `qp-web` 运行，绝不请求启动 qp-exec**；
   - `qp up`（人工命令行）或页面“启动平台”按钮：确保 `qp-web` 运行后，显式请求拉起 qp-exec。`qp.toml` 若来自尚未被接受的账户托管/回滚（§4.1），`qp up` 先展示配置 sha 变化与新增账户并要求 `qp up --accept-config`；页面“启动平台”拉起的 `qp exec run` 会以 `BOOT_REFUSED` 拒绝。
 - **启动防误触发**：`POST /api/platform/start` 携带 `{launch_key, observed_boot_seq}`（从未见过为 `null`）；与 `qp-web` 当前已知 `boot_seq` 不符则拒收要求刷新；进行中的启动尝试合并，不排队补发；尝试记录落 `<qp_home>/run/launch.json`。最终唯一裁定者永远是 qp-exec 开库前获取的 `<exec_db>.lock`，绝无强杀或删锁路径。
-- **对等故障语义**：`qp-web` 崩溃对交易零影响（qp-exec 在 60s 后发 Webhook）；`qp-exec` 崩溃或停机时 `qp-web` 保持存活并展示离线语义；交易时段可从新版本目录 `<qp_home>/app/<new_ver>/` 热重启升级 `qp-web`。`qp down` 仅停 qp-exec，`qp down --web` 才连 Web 一并停。
+- **对等故障语义**：`qp-web` 崩溃对交易零影响（qp-exec 在 60s 后发 Webhook）；`qp-exec` 崩溃或停机时 `qp-web` 保持存活并展示离线语义；交易时段可从新版本目录 `<qp_home>/app/<new_ver>/` 热重启升级 `qp-web`。`qp down` 仅停 qp-exec，`qp down --web` 才连 Web 一并停，`qp down --web-only` 只停 `qp-web`（绝不请求 qp-exec 停机，用于以新参数重启 Web）。
 
 ### 1.2 qp-exec 不在时的离线显示语义（`<qp_home>/run/exec.status.json`）
 

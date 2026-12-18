@@ -895,6 +895,40 @@ def test_deploy_jobs_follow_the_tool_owned_job_dir(tmp_path: Path) -> None:
     run(body())
 
 
+_OFFLINE_DEPLOY_TOML = """
+[platform]
+env = "sim"
+execution_group = "g1"
+trading_day = "20260401"
+[exec]
+gateway_id = "gw1"
+identity = "qpx-g1"
+[[exec.accounts]]
+account_id = "a1"
+entity_id = "E1"
+capital_cap_e4 = 5000000000
+[deploy]
+mode = "offline"
+"""
+
+
+def test_deploy_mode_lock_reaches_the_web_job_verbatim(tmp_path: Path) -> None:
+    (tmp_path / "qp.toml").write_text(_OFFLINE_DEPLOY_TOML, encoding="utf-8")
+    real_qp = (sys.executable, "-m", "qp_cli", "deploy", "--config", str(tmp_path / "qp.toml"))
+
+    async def body() -> None:
+        app = make_app(None, qp_home=tmp_path, deploy_command=real_qp)
+        req = {"kind": "build-env", "request": {"wheel": "x.whl", "mode": "online"}}
+        r = await asgi(app, "POST", "/api/deploy/jobs", body=req)
+        assert r.status == 202, r.json()
+        job_id = r.json()["job"]["job_id"]
+        _wait_detached()
+        got = (await asgi(app, "GET", f"/api/deploy/jobs/{job_id}")).json()["job"]
+        assert got["state"] == "FAILED" and got["error"].startswith("E_DEPLOY_MODE_LOCKED: "), got
+
+    run(body())
+
+
 def test_deploy_tools_run_real_subcommands_and_parse_their_output(tmp_path: Path) -> None:
     async def body() -> None:
         app = make_app(None, qp_home=tmp_path, deploy_command=_fake_deploy(tmp_path))
