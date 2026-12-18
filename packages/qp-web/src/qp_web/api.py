@@ -4,11 +4,12 @@ Tier 2-D writes (delegated to `qp config`; restarting qp-data stays a separate `
 
 from __future__ import annotations
 
+import datetime
 import json
 import re
 import secrets
 from dataclasses import dataclass
-from typing import Any, get_args
+from typing import Any, TypeGuard, get_args
 from urllib.parse import parse_qsl
 
 import msgspec
@@ -33,9 +34,19 @@ from qp_contracts.ctl.canonical import ctl_params_digest, resume_preview_digest
 from qp_contracts.ctl.client import CtlRequestMeta
 from qp_contracts.ctl.scope import parse_scope_key
 from qp_contracts.enums import M1_ADJUST_MODES, AdjustMode, BarPeriod, ExecLifecycleState, FreezeReason, PauseKind
-from qp_contracts.ids import REQUEST_KEY_PATTERN, SYMBOL_PATTERN
+from qp_contracts.ids import REQUEST_KEY_PATTERN, SHORT_STR_PATTERN, SOURCE_ID_PATTERN, SYMBOL_PATTERN
 from qp_contracts.model.ctl_views import PlatformConfigView, ResumePreviewView, RuntimeInfoView
-from qp_contracts.model.data_inspect import DATA_MAINT_OP_ID_PATTERN, DataInspectSummary, DataMaintResultView
+from qp_contracts.model.data_inspect import (
+    BLOCKS_PAGE_MAX,
+    DATA_MAINT_OP_ID_PATTERN,
+    ROWS_DAYS_MAX,
+    SERIES_PAGE_MAX,
+    CachedRowsView,
+    DataBlocksPage,
+    DataInspectSummary,
+    DataMaintResultView,
+    DataSeriesPage,
+)
 from qp_web.ctlconn import CtlDisconnected
 from qp_web.datafeed import DataFeedBusy, DataFeedError, browser_batch
 from qp_web.intcodec import IntCodecError, from_wire, to_wire
@@ -309,8 +320,148 @@ def data_error(code: str, detail: Any, table: dict[str, tuple[int, int | None]] 
     return jresp({"origin": "data", "code": code, "detail": text}, status, headers)
 
 
-def _is_int(v: Any) -> bool:
+def _is_int(v: Any) -> TypeGuard[int]:
     return isinstance(v, int) and not isinstance(v, bool)
+
+
+@dataclass(frozen=True, slots=True)
+class _Read:
+    """One validated inspection answer and the instance / generation it came from."""
+
+    body: Any
+    raw: Any
+    feed_instance: str
+    run_id: str | None
+    as_of_us: int
+    day: str | None
+    rolls: int
+
+    def envelope(self, request: dict[str, str], body: Any) -> Response:
+        return jresp(
+            {
+                "origin": "data",
+                "feed_instance": self.feed_instance,
+                "run_id": self.run_id,
+                "as_of_us": str(self.as_of_us),
+                "generation": {"day": self.day, "rolls": str(self.rolls)},
+                "request": request,
+                "body": body,
+            }
+        )
+
+
+# Inspection query strings: one whitelist per request (and per tier); anything else is 400 E_INVALID_PARAMS{field}.
+_SOURCE_ID = re.compile(SOURCE_ID_PATTERN)
+_SYMBOL_PREFIX = re.compile(r"^[0-9]{1,6}(?:\.(?:SH|SZ))?$")
+_CURSOR = re.compile(SHORT_STR_PATTERN)
+_LIMIT = re.compile(r"^[1-9][0-9]{0,2}$")
+INSPECT_TIERS: tuple[str, ...] = ("HISTORY", "LIVE", "STAGING", "PREFIX")
+_FILTERS = frozenset({"symbol", "symbol_prefix", "period", "after", "limit"})
+_SERIES_KEYS: dict[str, frozenset[str]] = {
+    "HISTORY": _FILTERS | {"tier", "source_id", "adjust_mode"},
+    "LIVE": _FILTERS | {"tier"},  # Live(D) is not partitioned by source or adjust mode
+    "STAGING": _FILTERS | {"tier", "source_id", "adjust_mode"},
+    "PREFIX": _FILTERS | {"tier", "source_id"},  # day prefixes are unadjusted
+}
+_SERIES_REQUIRED = frozenset({"source_id", "symbol", "period"})
+_BLOCKS_KEYS = _SERIES_REQUIRED | {"adjust_mode", "after", "limit"}
+_RANGED_REQUIRED = _SERIES_REQUIRED | {"start_day", "end_day"}
+_ROWS_KEYS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "HISTORY": (_RANGED_REQUIRED | {"tier", "adjust_mode"}, _RANGED_REQUIRED),
+    "STAGING": (_RANGED_REQUIRED | {"tier", "adjust_mode"}, _RANGED_REQUIRED),
+    "LIVE": (frozenset({"tier", "symbol", "period"}), frozenset({"symbol", "period"})),
+    "PREFIX": (_SERIES_REQUIRED | {"tier"}, _SERIES_REQUIRED),
+}
+
+
+def _calendar_day(v: str) -> datetime.date | None:
+    if not re.fullmatch(r"[0-9]{8}", v):
+        return None
+    try:
+        return datetime.date(int(v[:4]), int(v[4:6]), int(v[6:8]))
+    except ValueError:
+        return None
+
+
+def _field_ok(name: str, v: str, kind: str) -> bool:
+    if name == "tier":
+        return v in INSPECT_TIERS
+    if name == "source_id":
+        return _SOURCE_ID.fullmatch(v) is not None
+    if name == "symbol":
+        return _SYMBOL.fullmatch(v) is not None
+    if name == "symbol_prefix":
+        return _SYMBOL_PREFIX.fullmatch(v) is not None
+    if name == "period":
+        return v in BAR_PERIODS
+    if name == "adjust_mode":
+        return v in ADJUST_MODES
+    if name == "after":
+        return _calendar_day(v) is not None if kind == "blocks" else _CURSOR.fullmatch(v) is not None
+    if name == "limit":
+        ceiling = BLOCKS_PAGE_MAX if kind == "blocks" else SERIES_PAGE_MAX
+        return _LIMIT.fullmatch(v) is not None and int(v) <= ceiling
+    if name in ("start_day", "end_day"):
+        return _calendar_day(v) is not None
+    return False
+
+
+def parse_inspect_query(kind: str, raw_q: str) -> tuple[dict[str, Any], dict[str, str]]:
+    """Whitelist one inspection query string (`series` / `blocks` / `rows`): `(payload for qp-data, echo)`.
+
+    Nothing outside the whitelist ever reaches qp-data; `limit` goes out as an integer, everything else as given.
+    """
+    try:
+        pairs = parse_qsl(raw_q, keep_blank_values=True, strict_parsing=bool(raw_q), max_num_fields=12)
+    except ValueError as exc:
+        raise DataParamError(400, "E_INVALID_PARAMS", "query") from exc
+    q: dict[str, str] = {}
+    for k, v in pairs:
+        if k in q:
+            raise DataParamError(400, "E_INVALID_PARAMS", k)
+        q[k] = v
+    if kind == "blocks":
+        allowed, required = _BLOCKS_KEYS, _SERIES_REQUIRED
+    else:
+        tier = q.get("tier", "")
+        if tier not in INSPECT_TIERS:
+            raise DataParamError(400, "E_INVALID_PARAMS", "tier")
+        if kind == "series":
+            allowed, required = _SERIES_KEYS[tier], frozenset()
+        else:
+            allowed, required = _ROWS_KEYS[tier]
+    extra = sorted(set(q) - allowed)
+    if extra:
+        raise DataParamError(400, "E_INVALID_PARAMS", extra[0])
+    missing = sorted(required - set(q))
+    if missing:
+        raise DataParamError(400, "E_INVALID_PARAMS", missing[0])
+    for name in sorted(q):
+        if not _field_ok(name, q[name], kind):
+            raise DataParamError(400, "E_INVALID_PARAMS", name)
+    if "symbol" in q and "symbol_prefix" in q:
+        raise DataParamError(400, "E_INVALID_PARAMS", "symbol_prefix")
+    if kind == "rows" and "start_day" in q:
+        start, end = _calendar_day(q["start_day"]), _calendar_day(q["end_day"])
+        assert start is not None and end is not None  # noqa: S101 - checked above
+        if start > end:
+            raise DataParamError(400, "E_INVALID_PARAMS", "end_day")
+        if q["period"] != "1d" and start != end:
+            raise DataParamError(400, "E_INVALID_PARAMS", "end_day")  # minute periods: one day at a time
+        if (end - start).days + 1 > ROWS_DAYS_MAX:
+            raise DataParamError(400, "E_INVALID_PARAMS", "end_day")
+    payload: dict[str, Any] = {k: (int(v) if k == "limit" else v) for k, v in q.items()}
+    return payload, q
+
+
+def _rows_echo_ok(view: CachedRowsView, q: dict[str, str]) -> bool:
+    if (view.tier, view.symbol, view.period) != (q["tier"], q["symbol"], q["period"]):
+        return False
+    if view.adjust_mode != q.get("adjust_mode", "NONE"):
+        return False
+    if "source_id" in q and view.source_id != q["source_id"]:
+        return False
+    return (view.start_day, view.end_day) == (q.get("start_day"), q.get("end_day"))
 
 
 class Api:
@@ -406,24 +557,71 @@ class Api:
 
     # ---------------- qp-data inspection (read-only, cache direct; same short-connection channel as data_bars)
     async def data_inspect_summary(self, request: Request) -> Response:
-        return await self._inspect(request, "inspect_summary_req", {}, "summary", DataInspectSummary, {})
+        return await self._inspect_simple(request, "inspect_summary_req", {}, "summary", DataInspectSummary, {})
 
     async def data_inspect_maint(self, request: Request) -> Response:
         op_id = request.path_params["op_id"]
         if not _OP_ID.fullmatch(op_id):
             return web_error(400, "E_INVALID_PARAMS", field="op_id")
-        return await self._inspect(
+        return await self._inspect_simple(
             request, "maint_result_req", {"op_id": op_id}, "result", DataMaintResultView, {"op_id": op_id}
         )
 
-    async def _inspect(
+    async def data_inspect_series(self, request: Request) -> Response:
+        return await self._inspect_query(request, "series", "inspect_series_req", "page", DataSeriesPage)
+
+    async def data_inspect_blocks(self, request: Request) -> Response:
+        return await self._inspect_query(request, "blocks", "inspect_blocks_req", "page", DataBlocksPage)
+
+    async def data_inspect_rows(self, request: Request) -> Response:
+        return await self._inspect_query(request, "rows", "inspect_rows_req", "rows", CachedRowsView)
+
+    async def _inspect_simple(
         self, request: Request, req_type: str, payload: dict[str, Any], key: str, dto: type[Any], echo: dict[str, str]
     ) -> Response:
+        """Summary / maintenance result: no query parameters at all."""
         if request.headers.getlist("x-qp-web") != ["1"]:
             return web_error(403, "E_MISSING_HEADER")
-        raw_q = request.scope.get("query_string", b"").decode("latin-1")
-        if raw_q:
+        if request.scope.get("query_string", b""):
             return web_error(400, "E_INVALID_PARAMS", field="query")
+        got = await self._inspect_read(req_type, payload, key, dto)
+        if isinstance(got, Response):
+            return got
+        body = got.body
+        if isinstance(body, DataInspectSummary) and body.feed_instance != got.feed_instance:
+            return web_error(502, "E_DATA_PROTOCOL")
+        if any(getattr(body, k) != v for k, v in echo.items()):
+            return web_error(502, "E_DATA_PROTOCOL")
+        return got.envelope(echo, to_wire(body))
+
+    async def _inspect_query(self, request: Request, kind: str, req_type: str, key: str, dto: type[Any]) -> Response:
+        """Series / blocks / rows: a whitelisted query string, then the answer is checked against what was asked."""
+        if request.headers.getlist("x-qp-web") != ["1"]:
+            return web_error(403, "E_MISSING_HEADER")
+        try:
+            payload, echo = parse_inspect_query(kind, request.scope.get("query_string", b"").decode("latin-1"))
+        except DataParamError as exc:
+            return web_error(exc.status, exc.code, **({} if exc.field is None else {"field": exc.field}))
+        got = await self._inspect_read(req_type, payload, key, dto)
+        if isinstance(got, Response):
+            return got
+        body = got.body
+        if isinstance(body, DataSeriesPage):
+            if body.tier != echo["tier"]:
+                return web_error(502, "E_DATA_PROTOCOL")
+            return got.envelope(echo, to_wire(body))
+        if isinstance(body, CachedRowsView):
+            if not _rows_echo_ok(body, echo):
+                return web_error(502, "E_DATA_PROTOCOL")
+            raw_batch = got.raw.get("batch") if isinstance(got.raw, dict) else None
+            try:
+                batch = browser_batch(raw_batch, symbol=body.symbol, period=body.period, adjust_mode=body.adjust_mode)
+            except DataFeedError as exc:
+                return web_error(exc.status, exc.code)
+            return got.envelope(echo, {**to_wire(body), "batch": batch})
+        return got.envelope(echo, to_wire(body))
+
+    async def _inspect_read(self, req_type: str, payload: dict[str, Any], key: str, dto: type[Any]) -> Response | _Read:
         rt = self.rt
         if rt.inspector.busy or not rt.inspect_bucket.take():
             return web_error(503, "E_VIEW_PENDING", retry_after=1)
@@ -451,25 +649,12 @@ class Api:
         day, rolls = gen.get("day"), gen.get("rolls")
         if (day is not None and not isinstance(day, str)) or not _is_int(rolls):
             return web_error(502, "E_DATA_PROTOCOL")
+        raw = p.get(key)
         try:
-            body = msgspec.convert(p.get(key), dto, strict=True)
+            body = msgspec.convert(raw, dto, strict=True)
         except (msgspec.ValidationError, TypeError, ValueError):
             return web_error(502, "E_DATA_PROTOCOL")
-        if isinstance(body, DataInspectSummary) and body.feed_instance != answer.feed_instance:
-            return web_error(502, "E_DATA_PROTOCOL")
-        if any(getattr(body, k) != v for k, v in echo.items()):
-            return web_error(502, "E_DATA_PROTOCOL")
-        return jresp(
-            {
-                "origin": "data",
-                "feed_instance": answer.feed_instance,
-                "run_id": target.run_id,
-                "as_of_us": str(as_of),
-                "generation": {"day": day, "rolls": str(rolls)},
-                "request": echo,
-                "body": to_wire(body),
-            }
-        )
+        return _Read(body, raw, answer.feed_instance, target.run_id, as_of, day, rolls)
 
     # ---------------- subscriptions & events
     async def subscriptions(self, request: Request) -> Response:
@@ -1143,6 +1328,9 @@ def routes(api: Api) -> list[Route]:
         Route("/api/data/bars", api.data_bars, methods=["GET", "HEAD"]),
         Route("/api/data/inspect/summary", api.data_inspect_summary, methods=["GET", "HEAD"]),
         Route("/api/data/inspect/maint/{op_id}", api.data_inspect_maint, methods=["GET", "HEAD"]),
+        Route("/api/data/inspect/series", api.data_inspect_series, methods=["GET", "HEAD"]),
+        Route("/api/data/inspect/blocks", api.data_inspect_blocks, methods=["GET", "HEAD"]),
+        Route("/api/data/inspect/rows", api.data_inspect_rows, methods=["GET", "HEAD"]),
         Route("/api/subscriptions", api.subscriptions, methods=["POST"]),
         Route("/api/receipts/{request_key}", api.receipt, methods=["GET"]),
         Route("/api/actions/audit-receipt", api.audit_receipt, methods=["POST"]),

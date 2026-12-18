@@ -67,7 +67,7 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
 | `/strategies/new`、`/strategies/:id/deploy`（别名 `/strategies/@<id>/deploy`） | 8 步创建与新代次向导（§5.1） | 备环境、校验、登记、激活、启动（独立确认） |
 | `/accounts`、`/accounts/<id>` | 交易门、屏障（回放标记的 `trusted_origin` 合取结果与原始输入，另栏标明“当前”水位与屏障；仅在 `(domain, account_id, segment)` 三者都已知且相等时并排对照，缺任一项单列）、子账本与 `UNALLOCATED`（柜台物理资产「未接入（M1）」，绝不反推）、预占、互锁、标的冻结、策略分配额（激活代次 `routes[].allocation_e4`）与上限 | 冻结账户/标的；关屏障与解冻生成带参数的 CLI 命令 |
 | `/orders` | 活动单（含完整归属）、P0–P3 队列与令牌桶、最近成交与目标（游标分页） | 无（撤单走停止/撤回/暂停） |
-| `/modules` 内部状态 | qp-exec 事件循环、每账户 Actor、Journal（`synchronous`、WAL 大小、提交分位）、`qpx`/`qpm` 会话、`RefCache`、对账器、告警与机外心跳、`qp-ctl`、`qp-data`（自带 `sampled_us`，TickFlow 与 `qpd` 独立成行，外源故障标注“仅影响信号不冻账户”）及分页订阅者、各策略宿主进程、Gateway 已知事实（未知标 `UNOBSERVED`）、`qp-web` 自身、部署任务；只读“缓存 Bar 查询”子区（§2.1）。子页 `/modules/data`（qp-data 内部：实例与子进程（含 `run_id`、`feed_instance`、`config_sha256` 前 12 位，完整值在悬停提示里）、读锚与序号、行情源与其能力和封窗统计、订阅者（qp-web 检视连接标「Web 检视」）、读穿查询、缓存总览、定时任务（§2.3）；维护记录（全部 `data_maint` 长动作与逐日明细，§2.2））与 `/modules/data/sources/:sourceId`（单个行情源健康、源能力与封窗统计及「手动维护」页签，`sourceId` 须匹配 `^[a-z0-9_]{1,32}$`，否则 404；未上报的合法源显示“未报告”提示；历史缓存、当日实时、暂存与前缀页签为占位）；从 `qp-data` 卡片与行情源表的 `source_id` 下钻 | 重启 `qp-data`（子页同）；仅在当前绑定 SIGNAL 源的详情页对整日历史块「校验重拉 / 预热」（`data_maint`，Tier B，§2.2） |
+| `/modules` 内部状态 | qp-exec 事件循环、每账户 Actor、Journal（`synchronous`、WAL 大小、提交分位）、`qpx`/`qpm` 会话、`RefCache`、对账器、告警与机外心跳、`qp-ctl`、`qp-data`（自带 `sampled_us`，TickFlow 与 `qpd` 独立成行，外源故障标注“仅影响信号不冻账户”）及分页订阅者、各策略宿主进程、Gateway 已知事实（未知标 `UNOBSERVED`）、`qp-web` 自身、部署任务；只读“缓存 Bar 查询”子区（§2.1）。子页 `/modules/data`（qp-data 内部：实例与子进程（含 `run_id`、`feed_instance`、`config_sha256` 前 12 位，完整值在悬停提示里）、读锚与序号、行情源与其能力和封窗统计、订阅者（qp-web 检视连接标「Web 检视」）、读穿查询、缓存总览、定时任务（§2.3）；维护记录（全部 `data_maint` 长动作与逐日明细，§2.2））与 `/modules/data/sources/:sourceId`（单个行情源健康、源能力与封窗统计及「手动维护」页签，`sourceId` 须匹配 `^[a-z0-9_]{1,32}$`，否则 404；未上报的合法源显示“未报告”提示；「历史缓存」「当日实时」「暂存与前缀」页签为缓存直读清单与缓存行（§2.4），选择保存在 URL 中可直接链接）；从 `qp-data` 卡片与行情源表的 `source_id` 下钻 | 重启 `qp-data`（子页同）；仅在当前绑定 SIGNAL 源的详情页对整日历史块「校验重拉 / 预热」（`data_maint`，Tier B，§2.2） |
 | `/control` 运维 | 四级暂停、停机轮次与剩余挂单、长动作、审计尾部、wheelhouse/环境引用（`env_refs`）与构建日志 | 暂停、解除 `MANUAL` 暂停、停机、中止停机（仅 `DRAINING`）；`SHUTDOWN`/`EMERGENCY` 解除生成 CLI 命令 |
 | `/settings` 平台配置 | ① qp-web 自有设置（Tier 1，§4.2）；② Tier 2-D 数据配置（`qp.managed.toml`）：暂存 → 应用 → 单独一步「重启 qp-data 使其生效」，恢复基线、丢弃、回滚与覆盖文件错误修复，qp-data `BOOT_REFUSED` 标红并一键回滚；③ `qp.toml` 全部分节与键的总览：基线值、覆盖值、生效值、运行值、Tier 徽标、作用域、未生效标注；Tier 3 键带锁标与“在哪里改”CLI 命令卡；`exec.max_strategies` 与 `exec.accounts.*.enabled_biz` 标注「qp-exec 未强制」；秘钥只显示引用名 | 保存 qp-web 设置（CAS）；`qp config stage/apply/discard/revert/rollback`；重启 qp-data（`data_restart`，独立确认与回执）；其余配置项只读，复制修改命令 |
 
@@ -117,6 +117,20 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
 - **缓存总览**：HistoryStore 行与上限、淘汰摘要与上限、序列（其中仅剩摘要者）、日块、单读上限；`Live(D)` 序列 / 行 / 缺口 / 每序列上限；暂存块、当日前缀序列、锚日守卫 `VERIFIED` / `PROVISIONAL` 与失败次数、转正 / 拒转；历史加载器并发 / 在途 / 上游调用。
 - **定时任务**：盘后暂存与盘前预热完成日（本实例尚未执行时注明）、`history_warm_days`、`post_close_delay`、`pre_open_ready_hms`、`front_warm_series` 条数。
 - **订阅者表**：qp-web 自己的检视短连接（`client_id` 以 `qp-web-` 开头）如实列出并打「Web 检视」标签，不隐藏。
+
+### 2.4 行情源缓存清单与缓存行（`GET /api/data/inspect/{series,blocks,rows}`）
+
+行情源详情页的三个缓存页签只读 qp-data 缓存（**缓存直读，从不读穿上游、不触 LRU、不登记近期集、不碰锚日守卫**），每张表都是标注「时点快照 · as_of」的按需读取：只在打开页签、查询、翻页、打开序列/行或点「刷新」时读一次，从不轮询、不进 SSE。
+
+- **端点**（防护与 §2.2 相同：仅 `GET`/`HEAD`、`no-store`、必须 `X-QP-Web: 1`、`data_inspect` 令牌桶 4 次/秒突发 8、同一 inspector 短连接）。查询参数按端点（及 `tier`）白名单，重复、多余、缺失或格式错误一律 `400 E_INVALID_PARAMS{field}`，不连接 qp-data：
+  - `series?tier=HISTORY|LIVE|STAGING|PREFIX`：可选 `symbol`（精确）或 `symbol_prefix`（`^[0-9]{1,6}(\.(SH|SZ))?$`，二者互斥）、`period`（七周期）、`after`（上一页的 `next_cursor`）、`limit`（1–200）；`HISTORY`/`STAGING` 另可 `source_id`、`adjust_mode`，`PREFIX` 可 `source_id`，`LIVE` 两者都不接受（Live(D) 不按源与复权分区）。
+  - `blocks?source_id&symbol&period[&adjust_mode][&after=<日>][&limit=1–400]`：一个历史序列的逐日块（`CACHED` 与仅剩摘要的 `EVICTED` 按日升序）。
+  - `rows?tier=…`：`HISTORY`/`STAGING` 须 `source_id, symbol, period, start_day, end_day`（可选 `adjust_mode`；真实公历日、`start ≤ end`，分钟周期须同一日，`1d` 跨度 ≤ 366 个自然日）；`LIVE` 须 `symbol, period`；`PREFIX` 须 `source_id, symbol, period`。
+- **应答自检**：严格转换为契约 DTO（`DataSeriesPage` 标签联合、`DataBlocksPage`、`CachedRowsView`，后者校验 LIVE `publish_seqs` 与行等长、PREFIX 带 `cut_us` 等）；`series` 回显 `tier`，`rows` 回显 `tier/source_id/symbol/period/adjust_mode/start_day/end_day`，否则 `502 E_DATA_PROTOCOL`；`rows` 的 `batch` 按 §2.1 同一规则转成逐行十进制串。错误映射同 §2.2（data `E_BAD_REQUEST` 400、`E_NOT_FOUND` 404、`E_INSTANCE_MISMATCH` 503 + `Retry-After: 1`、`E_CAPACITY`（应答超过 512 KiB）503 + `Retry-After: 5`、`E_CALENDAR` 503、旧 qp-data `E_UNKNOWN_MSG → 501 E_DATA_INSPECT_UNSUPPORTED`）。包络同 §2.2，整数一律十进制字符串。
+- **「历史缓存」**：筛选（标的精确/前缀、周期、复权，点「查询」才生效）+ 游标分页（每页 100，`next_cursor` 存在时标「部分（已截断）」）。列：标的、周期、复权、缓存天数、已淘汰天数、行数、缺口、首日、末日、`anchor_day`、LRU 名次（只剩摘要的序列显示「—（仅剩摘要）」）、锚日守卫状态。翻页期间 `generation{day, rolls}` 变化时标出“已换日，请回到第一页重查”。打开序列 → 逐日块（每页 ≤ 400 天：日期、`CACHED`/`EVICTED（仅摘要）`、行、缺口、16 位 hex 块摘要、`anchor_day`）；「查看行」= 缓存直读该日（分钟周期一次一日）；`1d` 另有起止日表单（≤ 366 天）。行面板列出逐日 `CACHED`/`EVICTED`/`ABSENT` 状态与缓存日合并后的行（`EVICTED`/`ABSENT` 日没有行）。
+- **「当日实时」**：仅当前绑定的 SIGNAL 源页显示（其它源页说明原因并链接到绑定源）；序列（行、缺口、首末窗、`publish_seq` 区间、不完整、换源、来源、接管时刻）与行（每行 `publish_seq` 与逐行来源）。只读，无任何操作按钮。
+- **「暂存与前缀」**：盘后暂存块（日期、序列、行、缺口、块摘要）与当日前缀（序列、日期、前缀截止时刻、行、缺口）两张分页表，均可查看行。只读。
+- **深链**：`?tab=history&symbol=&period=&adjust=[&start=&end=]`、`?tab=live&symbol=&period=`、`?tab=staging&kind=STAGING|PREFIX&symbol=&period=[&adjust=&day=]` 直接打开对应序列 / 行；切换页签清除上一页签的选择，参数不合法时忽略。
 
 ## 3. 实时更新模型（缓存 + SSE + 大整数）
 

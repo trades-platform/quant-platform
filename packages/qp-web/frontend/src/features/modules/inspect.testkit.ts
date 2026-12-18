@@ -79,3 +79,85 @@ export function summaryEnvelope(over: Record<string, unknown> = {}) {
     body: summaryBody(over),
   };
 }
+
+/** Any inspection answer as qp-web wraps it. */
+export function inspectEnvelope(body: unknown, over: { request?: Record<string, string>; day?: string; rolls?: string; as_of_us?: string } = {}) {
+  return {
+    origin: 'data',
+    feed_instance: 'qpd-1',
+    run_id: '7:3',
+    as_of_us: over.as_of_us ?? '1765951234567000',
+    generation: { day: over.day ?? '20261218', rolls: over.rolls ?? '1' },
+    request: over.request ?? {},
+    body,
+  };
+}
+
+export function historyRow(symbol: string, over: Record<string, unknown> = {}) {
+  return {
+    tier: 'HISTORY',
+    source_id: 'tickflow_cn',
+    symbol,
+    period: '5m',
+    adjust_mode: 'NONE',
+    cached_days: '3',
+    evicted_days: '1',
+    rows: '144',
+    gaps: '0',
+    first_day: '20261212',
+    last_day: '20261217',
+    anchor_day: null,
+    lru_rank: '0',
+    guard: null,
+    ...over,
+  };
+}
+
+export function seriesPage(tier: string, items: unknown[], over: Record<string, unknown> = {}) {
+  return { tier, items, next_cursor: null, total_matched: String(items.length), ...over };
+}
+
+export function barRow(start: string, over: Record<string, unknown> = {}) {
+  return {
+    bar_start_us: start,
+    bar_end_us: start,
+    open_e4: '100000',
+    high_e4: '101000',
+    low_e4: '99000',
+    close_e4: '100500',
+    volume: '200',
+    amount_e4: '20000000',
+    final: true,
+    complete: true,
+    source_changed: false,
+    source: 'tickflow_cn',
+    derivation: 'NATIVE',
+    ...over,
+  };
+}
+
+export function rowsView(tier: string, rows: unknown[], over: Record<string, unknown> = {}) {
+  return {
+    tier,
+    source_id: tier === 'LIVE' ? null : 'tickflow_cn',
+    symbol: '600519.SH',
+    period: '5m',
+    adjust_mode: 'NONE',
+    start_day: null,
+    end_day: null,
+    days: [],
+    cut_us: null,
+    publish_seqs: null,
+    ...over,
+    batch: {
+      symbol: '600519.SH',
+      period: '5m',
+      adjust_mode: 'NONE',
+      anchor_day: null,
+      rows,
+      segments: [],
+      gaps: [],
+      ...((over['batch'] as Record<string, unknown> | undefined) ?? {}),
+    },
+  };
+}

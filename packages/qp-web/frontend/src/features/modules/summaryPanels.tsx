@@ -3,7 +3,7 @@
 // snapshot when the latest read failed.
 
 import type { ColumnDef } from '@tanstack/react-table';
-import { CircleAlert, RefreshCw, RotateCw, type LucideIcon } from 'lucide-react';
+import { CircleAlert, Inbox, RefreshCw, RotateCw, type LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { DataTable } from '@/components/domain/DataTable';
@@ -32,12 +32,17 @@ const yesNo = (v: boolean) => (v ? '是' : '否');
 
 export const HEAVY_GATE_NOTE = '交易日 09:15–15:30 禁止离线重拉与手动维护';
 
-const UNAVAILABLE_TEXT: Readonly<Record<string, string>> = {
+export const UNAVAILABLE_TEXT: Readonly<Record<string, string>> = {
   E_DATA_UNAVAILABLE: 'qp-data 未运行或不可达',
   E_DATA_INSPECT_UNSUPPORTED: '运行中的 qp-data 版本不支持检视',
   E_VIEW_PENDING: '检视通道忙，稍后重试',
   E_DATA_PROTOCOL: 'qp-data 应答不符合契约',
   E_EXEC_UNAVAILABLE: 'qp-exec 不可达，无法确定 qp-data 地址',
+  E_NOT_FOUND: 'qp-data 缓存中没有该对象（可能已换日或重启）',
+  E_INSTANCE_MISMATCH: 'qp-data 已换实例，请重查',
+  E_CAPACITY: '应答超过 512 KiB 上限，请缩小范围',
+  E_CALENDAR: '交易日历未覆盖今日，无读锚日',
+  E_NETWORK: '无法连接 qp-web',
 };
 
 /** `检视摘要 · 时点快照 …` plus the manual refresh; lives in the page masthead. */
@@ -53,6 +58,77 @@ export function SummaryRefresh({ summary }: { summary: DataSummaryState }) {
 export function summaryLine(summary: DataSummaryState): string {
   const at = summary.asOfUs ? `时点快照 ${fmtTsUs(summary.asOfUs)}` : '尚无快照';
   return `qp-data 检视摘要 · ${at} · 页面可见时每 10 秒刷新`;
+}
+
+export type ShellState = 'loading' | 'error' | 'ready' | 'stale' | 'empty';
+
+/**
+ * The frame every inspection panel shares: loading skeleton, unavailable (code, reason, retry), the snapshot with its
+ * as_of, and the last snapshot framed STALE when a later read failed.
+ */
+export function InspectShell({
+  testId,
+  title,
+  icon,
+  state,
+  errorCode,
+  detail = null,
+  asOfUs,
+  onRetry,
+  badge,
+  actions,
+  emptyText,
+  children,
+}: {
+  testId: string;
+  title: string;
+  icon: LucideIcon;
+  state: ShellState;
+  errorCode: string | null;
+  detail?: string | null;
+  asOfUs: string | null;
+  onRetry: () => void;
+  badge?: ReactNode;
+  actions?: ReactNode;
+  emptyText?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <section className="qp-panel-quiet qp-subsection" aria-label={title} data-testid={testId} data-state={state} aria-busy={state === 'loading' ? true : undefined}>
+      <StaleBoundary stale={state === 'stale'} sampleUs={asOfUs} reason={errorCode}>
+        <div className="qp-section-head">
+          <h2 className="qp-section-title">
+            <UiIcon icon={icon} size={16} />
+            <span>{title}</span>
+            {asOfUs && state !== 'error' ? <span className="qp-section-count">时点快照 · {fmtTsUs(asOfUs)}</span> : null}
+            {badge}
+          </h2>
+          {actions}
+        </div>
+        {state === 'loading' ? <Skeleton rows={3} /> : null}
+        {state === 'error' ? (
+          <div className="qp-frame-line" data-tone="danger" role="alert">
+            <UiIcon icon={CircleAlert} size={16} />
+            <span>
+              读取失败 · <code>{errorCode}</code>
+              {errorCode && UNAVAILABLE_TEXT[errorCode] ? ` · ${UNAVAILABLE_TEXT[errorCode]}` : detail ? ` · ${detail}` : ''}
+            </span>
+            <Button size="sm" onClick={onRetry}>
+              <UiIcon icon={RotateCw} size={14} />
+              <span>重试</span>
+            </Button>
+          </div>
+        ) : null}
+        {state === 'empty' ? (
+          <div className="qp-frame-line" data-tone="muted" role="status">
+            <UiIcon icon={Inbox} size={16} />
+            <span>{emptyText ?? '没有记录'}</span>
+          </div>
+        ) : null}
+        {state === 'ready' || state === 'stale' || state === 'empty' ? children : null}
+      </StaleBoundary>
+    </section>
+  );
 }
 
 /** One summary-fed panel with the shared loading / unavailable / snapshot / stale states. */
@@ -72,35 +148,20 @@ export function SummaryPanel({
   children: (body: DataInspectSummaryBody) => ReactNode;
 }) {
   const body = summary.body;
-  const state = body === null ? (summary.errorCode === null ? 'loading' : 'error') : summary.errorCode === null ? 'ready' : 'stale';
+  const state: ShellState = body === null ? (summary.errorCode === null ? 'loading' : 'error') : summary.errorCode === null ? 'ready' : 'stale';
   return (
-    <section className="qp-panel-quiet qp-subsection" aria-label={title} data-testid={testId} data-state={state} aria-busy={state === 'loading' ? true : undefined}>
-      <StaleBoundary stale={state === 'stale'} sampleUs={summary.asOfUs} reason={summary.errorCode}>
-        <div className="qp-section-head">
-          <h2 className="qp-section-title">
-            <UiIcon icon={icon} size={16} />
-            <span>{title}</span>
-            {body ? <span className="qp-section-count">时点快照 · {fmtTsUs(body.as_of_us)}</span> : null}
-            {body && badge ? badge(body) : null}
-          </h2>
-        </div>
-        {state === 'loading' ? <Skeleton rows={3} /> : null}
-        {state === 'error' ? (
-          <div className="qp-frame-line" data-tone="danger" role="alert">
-            <UiIcon icon={CircleAlert} size={16} />
-            <span>
-              检视摘要不可用 · <code>{summary.errorCode}</code>
-              {summary.errorCode && UNAVAILABLE_TEXT[summary.errorCode] ? ` · ${UNAVAILABLE_TEXT[summary.errorCode]}` : ''}
-            </span>
-            <Button size="sm" onClick={summary.refresh}>
-              <UiIcon icon={RotateCw} size={14} />
-              <span>重试</span>
-            </Button>
-          </div>
-        ) : null}
-        {body ? children(body) : null}
-      </StaleBoundary>
-    </section>
+    <InspectShell
+      testId={testId}
+      title={title}
+      icon={icon}
+      state={state}
+      errorCode={summary.errorCode}
+      asOfUs={body?.as_of_us ?? null}
+      onRetry={summary.refresh}
+      badge={body && badge ? badge(body) : null}
+    >
+      {body ? children(body) : null}
+    </InspectShell>
   );
 }
 
