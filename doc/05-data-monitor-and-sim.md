@@ -148,6 +148,14 @@ flowchart TB
 - **线协议次版本 `DATA_PROTO_MINOR = 1`**：`bars_req` / `history_req` 带 `adjust_mode`（缺省按 `NONE`，五项以外拒绝），`BarBatch` 带 `adjust_mode` 与 `anchor_day`；周期按七周期词表校验。
 - **客户端核对回显**：`adjust_mode` 与请求不符，或前复权批次的 `anchor_day` 不等于客户端用自己的日历算出的读锚日，按协议错误（`E_PROTOCOL`）处理，数据不交给策略；`tick` 答复了非 `NONE` 请求同样拒绝。这样即使对端是不认识 `adjust_mode` 的旧服务端，原价也不会被当成等比前复权价。
 - **`SourceRouter.dividend_factors`** 是只读直通，不落本地缓存；直通的 `history` 同样按 02 §6.4 门控，回显模式不符报 `E_BAD_DATA`。
+- **缓存检视（只读，`inspect_*`）**：DataFeed 另提供五个只读请求，供 qp-web 检视缓存（策略客户端 `qp_data.client` 不暴露它们）。每个请求都必须带 `feed_instance`，与当前实例不符报 `E_INSTANCE_MISMATCH`，缺失报 `E_BAD_REQUEST`；应答 DTO 定义在 `qp_contracts.model.data_inspect`，块摘要一律为 8 字节 `Hex8`；任何应答超过 512 KiB 报 `E_CAPACITY`，不截断。每个成功应答在 DTO 之外另带 `as_of_us`（服务端此刻的时钟读数，`summary.as_of_us` 与之相同）与 `generation{day, rolls}`（读路径的代；换日后 `rolls` 加 1，分页途中它变了即说明跨了交易日，应从头重翻）。
+  - `inspect_summary_req` → `summary`：实例（`feed_instance`、`run_id`、读锚日、换日次数、`epoch_seq`、当前序号、`T(s)`）、各源健康与能力、`HistoryStore`（行/摘要/序列/仅剩摘要的序列/块及上限）、`Live(D)`、暂存、当日前缀、锚日守卫计数、加载器并发/在途/上游调用累计、盘后与盘前任务状态。
+  - `inspect_series_req{tier: HISTORY|LIVE|STAGING|PREFIX, source_id?, symbol? | symbol_prefix?, period?, adjust_mode?, after?, limit ≤ 200}` → `page`：按键排序的游标分页与 `total_matched`。`HISTORY` 也列出整序列被淘汰、只剩摘要的序列（`cached_days = 0`、无 LRU 名次）；LRU 名次 0 表示最先被淘汰。`LIVE` 不按源分区，忽略 `source_id`/`adjust_mode`；`STAGING` 与 `PREFIX` 只有原价，`adjust_mode` 取 `NONE` 以外的值时没有匹配。
+  - `inspect_blocks_req{source_id, symbol, period, adjust_mode, after?, limit ≤ 400}` → `page`：该历史序列按日升序的 `CACHED`（行/缺口/摘要）与 `EVICTED`（仅摘要）；未知序列报 `E_NOT_FOUND`。
+  - `inspect_rows_req` → `rows`：直接读缓存层，从不读穿。`HISTORY`/`STAGING` 按日区间（分钟周期必须 `start_day = end_day`；`1d` 至多 366 个自然日），`days[]` 逐日给出 `CACHED`/`EVICTED`/`ABSENT`（暂存为 `STAGED`），`batch` 只合并有数据的日；`LIVE` 带与行等长同序的 `publish_seqs`；`PREFIX` 带 `cut_us`。
+  - `maint_result_req{op_id}` 预留给维护操作结果查询，目前一律 `E_NOT_FOUND`。
+  - **纯观测**：检视只做每个入口必做的 `ensure_day`，从不调用读路径或加载器，不触碰 `HistoryStore` 的 LRU 次序，不登记近期读取集，不查询也不推进锚日守卫。`HistoryStore` 随每次写入、淘汰与清除同步维护按 `(source, period, adjust_mode)` 分组的有序序列索引、逐序列行/缺口/天数统计、仅剩摘要的天，以及 LRU 名次（Fenwick 树）。因此一次检视的开销取决于页大小，而不是缓存规模。
+  - DataFeed 不接受任何改写缓存的消息，未知类型一律 `E_UNKNOWN_MSG`。
 - **TickFlow 适配器**（`qp_data.sources.tickflow`）：历史走 REST `GET /v1/klines`，`adjust` 总是显式传（服务端默认是前复权），取值按 `rules.TICKFLOW_SDK_ADJUST_TYPE`。默认能力：`native_bar_periods = {1m, 5m, 15m, 30m, 60m, 1d}`、`rollup_pairs = {("120m", "60m")}`、`supported_adjust_modes = {NONE, FRONT_RATIO}`。历史段与当日前缀默认可读（周期按上述能力）；`FRONT_RATIO` 是否开放只由 `supported_adjust_modes` 决定。该接口不返回定稿标志，适配器按“交易日早于今天，或窗口结束已过 `final_lag_us`（默认 60 秒）”置位；分钟线时间戳是窗口起点、日线是当日 00:00（UTC+8），对不上时段窗口的行整批拒收；答复行数达到 `kline_count` 上限视为可能不完整而拒收；原价必须恰好在 4 位小数以内，复权价按四舍五入转定点，非正价报 `E_ADJUST_RANGE`。
 - **TickFlow 部署配置 `[data.tickflow]`**（`qp_cli` 透传给 `TickFlowConfig`，均为可选）：
   - `final_lag_ms`（默认 `60000`，须 `>= 0`）：映射为 `final_lag_us = final_lag_ms * 1000`，即当日 Bar 窗口结束后多久视为定稿。

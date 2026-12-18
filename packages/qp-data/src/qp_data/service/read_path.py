@@ -142,6 +142,29 @@ class HistoryService:
     def staged(self) -> dict[BlockKey, DayBlock]:
         return dict(self._staging)
 
+    # ------------------------------------------------------------------ read-only inspection (never mutates)
+
+    def staged_block(self, key: BlockKey) -> DayBlock | None:
+        return self._staging.get(key)
+
+    def prefix_entries(self) -> dict[SeriesRef, tuple[DayBlock, int]]:
+        """Copy of the cached day prefixes: `(source, symbol, period) -> (block, cut_us)`."""
+        return dict(self._prefix)
+
+    def guard_state(self, source_id: SourceId, symbol: Symbol) -> str | None:
+        """FRONT_RATIO anchor guard of a symbol: `VERIFIED`, `PROVISIONAL`, or None (not checked yet)."""
+        return self._guard.get((source_id, symbol))
+
+    def guard_counts(self) -> tuple[int, int]:
+        """`(verified, provisional)` symbols of the anchor guard."""
+        states = list(self._guard.values())
+        return states.count("VERIFIED"), states.count("PROVISIONAL")
+
+    @property
+    def schedule_days(self) -> tuple[TradingDay | None, TradingDay | None]:
+        """Trading days on which the post-close staging and the pre-open warm-up last ran."""
+        return self._post_done, self._pre_done
+
     def _stale(self, gen: Generation) -> bool:
         """Barrier first, then the generation comparison (an async task may resume after midnight)."""
         self._view.ensure_day()

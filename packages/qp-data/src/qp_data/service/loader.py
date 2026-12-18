@@ -217,6 +217,15 @@ class HistoryLoader:
         self._inflight: dict[LoadKey, asyncio.Future[BarBatch]] = {}
         self.upstream_calls = 0
 
+    @property
+    def limits(self) -> LoaderLimits:
+        return self._limits
+
+    @property
+    def inflight(self) -> int:
+        """Distinct upstream history calls in flight."""
+        return len(self._inflight)
+
     async def fetch(self, source: MarketDataSource, source_id: SourceId, req: HistoryRequest) -> BarBatch:
         """One upstream call per distinct `(source, symbol, period, adjust_mode, span)`; concurrent askers share it."""
         key: LoadKey = (source_id, req.symbols[0], req.period, req.adjust_mode, req.start_us, req.end_us)

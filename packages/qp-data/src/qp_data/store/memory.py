@@ -11,10 +11,11 @@ qp-data never caches, converts or applies dividend factors: adjusted prices come
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from qp_contracts.enums import AdjustMode, Derivation
@@ -187,6 +188,35 @@ class LiveDayStore:
         self._series.clear()
         self._gaps.clear()
 
+    # ---------------------------------------------------------------- read-only inspection (never mutates)
+
+    @property
+    def max_bars_per_series(self) -> int:
+        return self._max_bars
+
+    def inventory(self) -> list[tuple[str, str]]:
+        """Every `(symbol, period)` holding a row or a gap, sorted."""
+        return sorted(set(self._series) | set(self._gaps))
+
+    def totals(self) -> tuple[int, int, int]:
+        """`(series, rows, gaps)` over the whole store."""
+        series = len(set(self._series) | set(self._gaps))
+        return series, sum(len(b) for b in self._series.values()), sum(len(g) for g in self._gaps.values())
+
+    def peek_rows(self, symbol: Symbol, period: str) -> tuple[list[Bar], list[int], list[tuple[int, int]]]:
+        """All rows of a series in time order, the `publish_seq` of each row (same length, same order) and its gaps."""
+        bucket = self._series.get((symbol, period), {})
+        ordered = [bucket[k] for k in sorted(bucket)]
+        gaps = sorted(self._gaps.get((symbol, period), {}))
+        return [e.bar for e in ordered], [e.publish_seq for e in ordered], gaps
+
+    def gap_count(self, symbol: Symbol, period: str) -> int:
+        return len(self._gaps.get((symbol, period), ()))
+
+    def series_entries(self, symbol: Symbol, period: str) -> list[tuple[int, Bar]]:
+        """`(publish_seq, bar)` of every row of a series (unordered)."""
+        return [(e.publish_seq, e.bar) for e in self._series.get((symbol, period), {}).values()]
+
     def visible(self, symbol: Symbol, period: str, max_seq: int | None) -> tuple[list[Bar], list[tuple[int, int]]]:
         """Rows and gaps published at or before `max_seq` (all when None), in time order."""
         return self._visible_rows(symbol, period, max_seq), self._visible_gaps(symbol, period, max_seq)
@@ -299,6 +329,7 @@ class DayBlock:
     gaps: tuple[tuple[int, int], ...]
     anchor_day: TradingDay | None = None
     child_digest: bytes = b""
+    _digest: bytes | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def key(self) -> BlockKey:
@@ -309,7 +340,88 @@ class DayBlock:
         return (self.source_id, self.symbol, self.period, self.adjust_mode)
 
     def digest(self) -> bytes:
-        return block_digest(self.rows, self.gaps, self.child_digest)
+        """Canonical digest of the (immutable) block, computed once."""
+        cached = self._digest
+        if cached is None:
+            cached = block_digest(self.rows, self.gaps, self.child_digest)
+            object.__setattr__(self, "_digest", cached)
+        return cached
+
+
+class _LruRanks:
+    """Order statistics of the LRU sequence: the rank of a cached series is how many were used less recently.
+
+    Every touch stamps the series with a new increasing clock value in a Fenwick tree, so a touch and a rank query
+    both cost O(log n). Repeated touches of the most recent series are free, and when the clock reaches the tree's
+    capacity the stamps are reassigned in LRU order in linear time.
+    """
+
+    def __init__(self) -> None:
+        self._stamp: dict[SeriesKey, int] = {}
+        self._clock = 0
+        self._cap = 1024
+        self._tree = [0] * (self._cap + 1)
+
+    def touch(self, series: SeriesKey, order: OrderedDict[SeriesKey, set[TradingDay]]) -> None:
+        """Record `series` as the most recent one; `order` must already end with it."""
+        old = self._stamp.get(series)
+        if old is not None and old == self._clock:
+            return
+        if self._clock >= self._cap:
+            self._rebuild(order)
+            return
+        if old is not None:
+            self._add(old, -1)
+        self._clock += 1
+        self._stamp[series] = self._clock
+        self._add(self._clock, 1)
+
+    def remove(self, series: SeriesKey) -> None:
+        old = self._stamp.pop(series, None)
+        if old is not None:
+            self._add(old, -1)
+
+    def rank(self, series: SeriesKey) -> int | None:
+        stamp = self._stamp.get(series)
+        if stamp is None:
+            return None
+        total, i = 0, stamp - 1
+        while i > 0:
+            total += self._tree[i]
+            i -= i & -i
+        return total
+
+    def _add(self, i: int, delta: int) -> None:
+        while i <= self._cap:
+            self._tree[i] += delta
+            i += i & -i
+
+    def _rebuild(self, order: OrderedDict[SeriesKey, set[TradingDay]]) -> None:
+        n = len(order)
+        self._cap = max(1024, 4 * n)
+        tree = [0] * (self._cap + 1)
+        self._stamp = {}
+        for i, series in enumerate(order, start=1):
+            self._stamp[series] = i
+            tree[i] = 1
+        for i in range(1, self._cap + 1):
+            j = i + (i & -i)
+            if j <= self._cap:
+                tree[j] += tree[i]
+        self._tree = tree
+        self._clock = n
+
+
+@dataclass(frozen=True, slots=True)
+class SeriesStats:
+    """Inventory of one history series: cached rows/gaps/days and the days that only left a digest behind."""
+
+    rows: int
+    gaps: int
+    cached_days: int
+    evicted_days: int
+    first_day: TradingDay | None
+    last_day: TradingDay | None
 
 
 class HistoryStore:
@@ -320,6 +432,10 @@ class HistoryStore:
       `E_HISTORY_CONFLICT`. The digest table never evicts: when it is full nothing more is evicted and loads that
       need room raise `E_CAPACITY`.
     - `clear_front()` (day barrier) drops every FRONT / FRONT_RATIO block and digest; NONE survives.
+
+    Inspection keeps per-series indexes in step with every mutation so that listing a page never scans the whole
+    store: a sorted index of every known series (cached or digest-only), per-series row/gap counts and known-day span,
+    the digest-only days of each series, and the digest of every cached block.
     """
 
     def __init__(self, *, max_rows: int = 4_000_000, max_digests: int = 1_000_000) -> None:
@@ -328,44 +444,83 @@ class HistoryStore:
         self._max_rows = max_rows
         self._max_digests = max_digests
         self._blocks: dict[BlockKey, DayBlock] = {}
+        self._block_digests: dict[BlockKey, bytes] = {}
         self._series: OrderedDict[SeriesKey, set[TradingDay]] = OrderedDict()
         self._digests: dict[BlockKey, bytes] = {}
         self._rows = 0
+        self._series_rows: dict[SeriesKey, int] = {}
+        self._series_gaps: dict[SeriesKey, int] = {}
+        self._evicted_days: dict[SeriesKey, set[TradingDay]] = {}
+        self._span: dict[SeriesKey, tuple[TradingDay, TradingDay]] = {}
+        self._lru = _LruRanks()
+        self._indexed: set[SeriesKey] = set()
+        self._by_triple: dict[tuple[SourceId, str, str], list[SeriesKey]] = {}
 
     @property
     def rows(self) -> int:
         return self._rows
 
     @property
+    def max_rows(self) -> int:
+        return self._max_rows
+
+    @property
+    def max_digests(self) -> int:
+        return self._max_digests
+
+    @property
     def digest_count(self) -> int:
         return len(self._digests)
+
+    @property
+    def block_count(self) -> int:
+        return len(self._blocks)
 
     def get(self, key: BlockKey) -> DayBlock | None:
         block = self._blocks.get(key)
         if block is not None:
-            self._series.move_to_end(block.series)
+            self._touch(block.series)
         return block
+
+    def _touch(self, series: SeriesKey) -> None:
+        self._series.move_to_end(series)
+        self._lru.touch(series, self._series)
 
     def check(self, block: DayBlock) -> None:
         """Raise `E_HISTORY_CONFLICT` if the block differs from the one stored or evicted under its key."""
-        known = self._blocks.get(block.key)
-        expected = known.digest() if known is not None else self._digests.get(block.key)
-        if expected is not None and expected != block.digest():
-            raise StoreError("E_HISTORY_CONFLICT", f"history block {block.key} changed since it was first loaded")
+        self._check_digest(block.key, block.digest())
+
+    def _check_digest(self, key: BlockKey, digest: bytes) -> None:
+        expected = self._block_digests.get(key)
+        if expected is None:
+            expected = self._digests.get(key)
+        if expected is not None and expected != digest:
+            raise StoreError("E_HISTORY_CONFLICT", f"history block {key} changed since it was first loaded")
 
     def put(self, block: DayBlock) -> DayBlock:
         """Insert (or confirm) a block; returns the stored block."""
-        self.check(block)
+        digest = block.digest()
+        self._check_digest(block.key, digest)
         existing = self._blocks.get(block.key)
         if existing is not None:
-            self._series.move_to_end(block.series)
+            self._touch(block.series)
             return existing
-        self._make_room(len(block.rows), keep=block.series)
+        series = block.series
+        self._make_room(len(block.rows), keep=series)
         self._blocks[block.key] = block
-        self._series.setdefault(block.series, set()).add(block.day)
-        self._series.move_to_end(block.series)
-        self._digests.pop(block.key, None)
+        self._block_digests[block.key] = digest
+        self._series.setdefault(series, set()).add(block.day)
+        self._touch(series)
+        self._series_rows[series] = self._series_rows.get(series, 0) + len(block.rows)
+        self._series_gaps[series] = self._series_gaps.get(series, 0) + len(block.gaps)
+        if self._digests.pop(block.key, None) is not None:
+            self._discard_evicted(series, block.day)
+        span = self._span.get(series)
+        self._span[series] = (
+            (block.day, block.day) if span is None else (min(span[0], block.day), max(span[1], block.day))
+        )
         self._rows += len(block.rows)
+        self._sync_index(series)
         return block
 
     def _make_room(self, need: int, *, keep: SeriesKey) -> None:
@@ -380,29 +535,73 @@ class HistoryStore:
             if series == keep:
                 continue
             victims.append(series)
-            rows -= sum(len(self._blocks[(*series, d)].rows) for d in days)
+            rows -= self._series_rows.get(series, 0)
             digests += len(days)
         if rows + need > self._max_rows:
             raise StoreError("E_CAPACITY", f"history store cannot hold {need} more rows")
         if digests > self._max_digests:
             raise StoreError("E_CAPACITY", "history digest table is full: no further eviction")
         for series in victims:
+            evicted = self._evicted_days.setdefault(series, set())
+            self._lru.remove(series)
             for day in self._series.pop(series):
-                block = self._blocks.pop((*series, day))
-                self._digests[block.key] = block.digest()
+                key = (*series, day)
+                block = self._blocks.pop(key)
+                self._digests[key] = self._block_digests.pop(key)
+                evicted.add(day)
                 self._rows -= len(block.rows)
+            self._series_rows.pop(series, None)
+            self._series_gaps.pop(series, None)
+
+    def _discard_evicted(self, series: SeriesKey, day: TradingDay) -> None:
+        days = self._evicted_days.get(series)
+        if days is not None:
+            days.discard(day)
+            if not days:
+                del self._evicted_days[series]
+
+    def _sync_index(self, series: SeriesKey) -> None:
+        present = series in self._series or series in self._evicted_days
+        triple = (series[0], series[2], series[3])
+        if present and series not in self._indexed:
+            self._indexed.add(series)
+            bisect.insort(self._by_triple.setdefault(triple, []), series)
+        elif not present and series in self._indexed:
+            self._indexed.discard(series)
+            bucket = self._by_triple[triple]
+            del bucket[bisect.bisect_left(bucket, series)]
+            if not bucket:
+                del self._by_triple[triple]
+            self._span.pop(series, None)
 
     def _drop(self, pred: Callable[[BlockKey], bool]) -> None:
+        touched: set[SeriesKey] = set()
         for key in [k for k in self._blocks if pred(k)]:
             block = self._blocks.pop(key)
+            self._block_digests.pop(key, None)
+            series = block.series
+            touched.add(series)
             self._rows -= len(block.rows)
-            days = self._series.get(block.series)
+            self._series_rows[series] -= len(block.rows)
+            self._series_gaps[series] -= len(block.gaps)
+            days = self._series.get(series)
             if days is not None:
                 days.discard(block.day)
                 if not days:
-                    del self._series[block.series]
+                    del self._series[series]
+                    self._lru.remove(series)
+                    del self._series_rows[series]
+                    del self._series_gaps[series]
         for key in [k for k in self._digests if pred(k)]:
             del self._digests[key]
+            series = key[:4]
+            touched.add(series)
+            self._discard_evicted(series, key[4])
+        for series in touched:
+            known = self._series.get(series, set()) | self._evicted_days.get(series, set())
+            if known:
+                self._span[series] = (min(known), max(known))
+            self._sync_index(series)
 
     def clear_front(self) -> None:
         self._drop(lambda key: key[3] in FRONT_MODES)
@@ -415,6 +614,56 @@ class HistoryStore:
 
     def front_blocks(self, source_id: SourceId, symbol: Symbol) -> list[DayBlock]:
         return [b for k, b in self._blocks.items() if k[0] == source_id and k[1] == symbol and k[3] in FRONT_MODES]
+
+    # ---------------------------------------------------------------- read-only inspection (never mutates)
+
+    def peek(self, key: BlockKey) -> DayBlock | None:
+        """The cached block under `key` without touching the LRU order."""
+        return self._blocks.get(key)
+
+    def digest_of(self, key: BlockKey) -> bytes | None:
+        """Digest of the cached block, or of the block evicted from `key`; None for a day never loaded."""
+        digest = self._block_digests.get(key)
+        return self._digests.get(key) if digest is None else digest
+
+    @property
+    def series_count(self) -> int:
+        """Known series: cached, or digest-only after eviction."""
+        return len(self._indexed)
+
+    @property
+    def cached_series_count(self) -> int:
+        return len(self._series)
+
+    def series_by_triple(self) -> dict[tuple[SourceId, str, str], Sequence[SeriesKey]]:
+        """Known series grouped by `(source, period, adjust_mode)`, each group sorted. Callers must not mutate them."""
+        return dict(self._by_triple)
+
+    def series_stats(self, series: SeriesKey) -> SeriesStats | None:
+        if series not in self._indexed:
+            return None
+        span = self._span.get(series)
+        return SeriesStats(
+            rows=self._series_rows.get(series, 0),
+            gaps=self._series_gaps.get(series, 0),
+            cached_days=len(self._series.get(series, ())),
+            evicted_days=len(self._evicted_days.get(series, ())),
+            first_day=None if span is None else span[0],
+            last_day=None if span is None else span[1],
+        )
+
+    def series_days(self, series: SeriesKey) -> tuple[set[TradingDay], set[TradingDay]]:
+        """Copies of the cached and the digest-only days of a series."""
+        return set(self._series.get(series, ())), set(self._evicted_days.get(series, ()))
+
+    def lru_ranks(self, wanted: Iterable[SeriesKey]) -> dict[SeriesKey, int]:
+        """LRU position (0 = evicted first) of the cached series among `wanted`; digest-only series have none."""
+        out: dict[SeriesKey, int] = {}
+        for series in wanted:
+            rank = self._lru.rank(series)
+            if rank is not None:
+                out[series] = rank
+        return out
 
 
 class ColumnarStoreUnavailableError(RuntimeError):

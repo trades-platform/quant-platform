@@ -146,6 +146,18 @@ class SourceRouter:
         return self._active_signal_id
 
     @property
+    def fallback_source_id(self) -> SourceId | None:
+        return self._fallback_source_id
+
+    @property
+    def subscribed_symbol_count(self) -> int:
+        return len(self._subscribed_symbols)
+
+    def registrations(self) -> list[SourceRegistration]:
+        """Registered sources sorted by id (read-only use)."""
+        return [self._sources[sid] for sid in sorted(self._sources)]
+
+    @property
     def day(self) -> TradingDay | None:
         """Current trading day D (read anchor); None while the calendar does not cover today."""
         return self._day if self._anchor_covered else None
