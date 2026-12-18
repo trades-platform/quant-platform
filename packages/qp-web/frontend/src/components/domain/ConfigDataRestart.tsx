@@ -21,6 +21,7 @@ import type { DataSubscribersData, RuntimeInfoData } from '@/types/wire';
 
 import { CliCommandCard } from './CliCommandCard';
 import { ConfirmWrite } from './ConfirmWrite';
+import { DataRestartImpact } from './DataRestartImpact';
 import { WriteButton } from './WriteButton';
 
 const RESTART_PRESETS = ['apply-data-config', 'config-rollback', 'operator-restart'] as const;
@@ -37,24 +38,6 @@ export function isRunIdMismatch(res: SubmitWriteResult): boolean {
   const detail = env['detail'];
   const reason = detail !== null && typeof detail === 'object' ? (detail as Record<string, unknown>)['reason'] : null;
   return reason === 'RUN_ID_MISMATCH' || (env['field'] === 'run_id' && env['code'] === 'E_CONFLICT');
-}
-
-function Impact({ subscribers, more }: { subscribers: number | null; more: boolean }) {
-  const count = subscribers === null ? '未知' : `${subscribers}${more ? '+' : ''}`;
-  return (
-    <div className="flex flex-col gap-1 text-[13px] leading-5 text-[var(--fg-2)]" data-testid="data-restart-impact">
-      <p className="m-0">
-        当前数据订阅者（策略连接）：<strong data-testid="data-subscribers-count">{count}</strong>
-        {subscribers !== null && subscribers > 0 ? '（有在线订阅者：需按开门级别确认）' : ''}
-      </p>
-      <p className="m-0">qp-data 在 M1 全内存运行，重启会：</p>
-      <ul className="m-0 list-disc pl-5">
-        <li>清空当日 Live(D) 与全部 HistoryStore（内存缓存全部重置）；</li>
-        <li>断开全部策略数据连接并下发 GAP，策略需按 GAP 语义自恢复；</li>
-        <li>中断进行中的 /api/data/bars 查询；重启后首批查询冷启动读穿行情源。</li>
-      </ul>
-    </div>
-  );
 }
 
 /** Step 2 of a data-scope config change: restart qp-data so it loads `targetSha` (never sent automatically). */
@@ -119,7 +102,14 @@ export function DataRestartForConfig({ targetSha, testId = 'config-data-restart'
           confirmLabel="确认重启 qp-data"
           disabledReason={changed}
           riskAckText="我已知悉：重启会清空 qp-data 内存数据、断开全部策略数据连接并下发 GAP。"
-          summary={<Impact subscribers={subscribers} more={more} />}
+          summary={
+            <DataRestartImpact
+              items={subs.data?.items ?? null}
+              more={more}
+              stale={subs.stale}
+              note={subscribers !== null && subscribers > 0 ? '（有在线订阅者：需按开门级别确认）' : null}
+            />
+          }
           write={{
             route: 'data-restart',
             params: (reason) => ({ run_id: pinned, reason: reason ?? '' }),

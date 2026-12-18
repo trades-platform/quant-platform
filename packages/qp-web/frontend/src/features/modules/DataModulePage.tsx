@@ -9,9 +9,10 @@ import { PageMasthead } from '@/components/domain/PageMasthead';
 import { StatusPill } from '@/components/domain/StatusPill';
 import { SubSection } from '@/components/domain/SubSection';
 import { frameIsStale, useViewFrame, ViewFrame } from '@/components/domain/ViewFrame';
+import { Skeleton } from '@/components/ui/Skeleton';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { useView } from '@/hooks/useRealtime';
-import { useWebSettings } from '@/hooks/useWebSettings';
+import { useWebSettingsLoad } from '@/hooks/useWebSettings';
 import type { RuntimeInfoData } from '@/types/wire';
 
 import { DataBarExplorer } from './DataBarExplorer';
@@ -42,7 +43,7 @@ export function DataModulePage() {
   const d = slot.data;
   const frame = useViewFrame(slot);
   const stale = frameIsStale(frame.state);
-  const webSettings = useWebSettings();
+  const webSettings = useWebSettingsLoad();
   const dataChildren = d?.children.filter((c) => c.kind === 'data') ?? [];
   const summary = useDataSummary({ autoRefreshMs: SUMMARY_REFRESH_MS });
   return (
@@ -119,7 +120,8 @@ export function DataModulePage() {
 
         <SubSection testId="data-read-through" icon={SearchCode} title="读穿查询（K 线探查）" stale={false}>
           <p className="qp-module-quiet">只查当前绑定的 SIGNAL 源；缓存缺块时可能触发上游拉取，并计入近期读取集。</p>
-          <DataBarExplorer key={webSettings?.etag ?? 'defaults'} defaults={webSettings?.settings ?? null} />
+          {/* Mounted once its defaults are known: a later remount would drop a query the operator already started. */}
+          {webSettings.loaded ? <DataBarExplorer defaults={webSettings.doc?.settings ?? null} /> : <Skeleton rows={2} label="读取查询默认值" />}
         </SubSection>
 
         <section className="qp-panel-quiet" aria-label="操作" data-testid="data-ops">

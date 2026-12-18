@@ -1,8 +1,10 @@
 import type { ColumnDef } from '@tanstack/react-table';
 import {
   Activity,
+  ArrowRight,
   BellRing,
   BookOpen,
+  ChartCandlestick,
   Cpu,
   Database,
   Link2,
@@ -28,10 +30,8 @@ import { frameIsStale, useViewFrame, ViewFrame } from '@/components/domain/ViewF
 import { DATA_BOOT_REFUSED_REASON, DataBootRefusedBanner } from '@/components/domain/ConfigDataRestart';
 import { DataRestartAction } from '@/components/domain/OpsWrites';
 import { UiIcon } from '@/components/ui/UiIcon';
-import { DataBarExplorer } from './DataBarExplorer';
 import { SOURCE_COLUMNS, SubscribersSection } from './sourceColumns';
 import { useLink, useView } from '@/hooks/useRealtime';
-import { useWebSettings } from '@/hooks/useWebSettings';
 import { DATA_MODULE_HREF } from '@/lib/domain';
 import { cmpDec, decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
@@ -242,7 +242,6 @@ export function ModulesPage() {
   const frame = useViewFrame(slot);
   const stale = frameIsStale(frame.state);
   const life = d?.lifecycle;
-  const webSettings = useWebSettings();
   return (
     <section aria-label="内部模块" className="qp-page">
       <PageMasthead
@@ -396,7 +395,21 @@ export function ModulesPage() {
           <DataTable data={d?.data.sources ?? []} columns={SOURCE_COLUMNS} getRowId={(s) => s.source_id} label="行情源" stale={stale} emptyText="qp-data 未报告任何行情源" />
         </SubSection>
 
-        <DataBarExplorer key={webSettings?.etag ?? 'defaults'} defaults={webSettings?.settings ?? null} />
+        <section className="qp-panel-quiet qp-subsection" aria-label="缓存 Bar 查询" data-testid="data-explorer-entry">
+          <div className="qp-section-head">
+            <h2 className="qp-section-title">
+              <UiIcon icon={ChartCandlestick} size={16} />
+              <span>qp-data 缓存 Bar 查询与缓存检视</span>
+            </h2>
+            <Link to={DATA_MODULE_HREF} className="qp-section-link" data-testid="link-data-explorer">
+              <span>去 qp-data 内部页</span>
+              <UiIcon icon={ArrowRight} size={14} />
+            </Link>
+          </div>
+          <p className="qp-module-quiet">
+            读穿查询（K 线探查）、检视摘要、缓存清单与缓存行、手动维护都在 qp-data 内部页及各行情源详情页。
+          </p>
+        </section>
 
         <SubSection testId="actors" icon={Cpu} title="账户执行体（actors）" stale={stale} sampleUs={frame.sampleUs}>
           <DataTable data={d?.actors ?? []} columns={ACTOR_COLUMNS} getRowId={(a) => a.account_id} label="账户执行体" stale={stale} emptyText="没有账户执行体" />

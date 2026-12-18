@@ -2,6 +2,7 @@
 // Always sends X-QP-Web: 1 (the route refuses requests without it) and cache: 'no-store'.
 
 import type { FetchLike } from './http';
+import { inspectorSerial } from './inspectorQueue';
 
 export const BAR_PERIODS = ['1m', '5m', '15m', '30m', '60m', '120m', '1d'] as const;
 export type BarPeriod = (typeof BAR_PERIODS)[number];
@@ -99,7 +100,13 @@ function isBody(v: unknown): v is DataBarsBody {
   return batch !== null && typeof batch === 'object' && Array.isArray((batch as Record<string, unknown>)['rows']);
 }
 
-export async function getDataBars(q: DataBarsQuery, signal?: AbortSignal, fetchImpl: FetchLike = fetch): Promise<DataBarsReply> {
+export function getDataBars(q: DataBarsQuery, signal?: AbortSignal, fetchImpl: FetchLike = fetch): Promise<DataBarsReply> {
+  // Shares the tab's inspector queue with the inspection reads (one qp-data inspector connection at a time).
+  return inspectorSerial(() => fetchDataBars(q, signal, fetchImpl));
+}
+
+async function fetchDataBars(q: DataBarsQuery, signal: AbortSignal | undefined, fetchImpl: FetchLike): Promise<DataBarsReply> {
+  if (signal?.aborted) return { kind: 'network' };
   let resp: Response;
   try {
     resp = await fetchImpl(dataBarsPath(q), {
