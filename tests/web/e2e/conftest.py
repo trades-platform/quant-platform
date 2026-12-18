@@ -154,9 +154,8 @@ def run_axe_strict(page: Page) -> list[dict[str, Any]]:
     result: dict[str, Any] = page.evaluate("() => window.axe.run(document)")
     violations: list[dict[str, Any]] = result.get("violations", [])
     bad = [v for v in violations if v.get("impact") in {"serious", "critical"}]
-    assert not bad, (
-        f"axe-core reported {len(bad)} serious/critical violations: "
-        + "; ".join(f"{v.get('id')}({v.get('impact')}): {v.get('help')}" for v in bad)
+    assert not bad, f"axe-core reported {len(bad)} serious/critical violations: " + "; ".join(
+        f"{v.get('id')}({v.get('impact')}): {v.get('help')}" for v in bad
     )
     return violations
 
@@ -182,12 +181,14 @@ def start_harness() -> Iterator[Callable[..., HarnessServer]]:
         freeze_clock: bool = False,
         start_blocked: bool = False,
         welcome_lifecycle_state: Any = None,
+        account_onboarding: bool = False,
     ) -> HarnessServer:
         srv = HarnessServer(
             scenario,
             freeze_clock=freeze_clock,
             start_blocked=start_blocked,
             welcome_lifecycle_state=welcome_lifecycle_state,
+            account_onboarding=account_onboarding,
         )
         srv.start()
         started.append(srv)

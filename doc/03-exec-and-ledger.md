@@ -18,6 +18,8 @@
 | **M1** | 单机单执行组、多物理账户；STOCK `BUY`/`SELL` 与经柜台实测验证的 CREDIT `COLLATERAL_BUY`/`COLLATERAL_SELL` 限价单（仅 `PriceType.LIMIT`）；固定 `SPLIT` 路由；每策略 1 个固定 `book`（配置随代次管理）；默认 `DirectLimit`（`TwapFixed`/`LimitWithChase` 须过 G3 且在 book 白名单放行） | 全部两融业务（`MARGIN_BUY`/`SHORT_SELL`/`SELL_TO_REPAY`/`BUY_TO_RETURN`/`RETURN_STOCK`/`DIRECT_REPAY`）；共享子单与跨 book 内部划转；越界自动降级；`PRIMARY_FAILOVER` |
 | **M2** | 按账户/业务逐项解禁两融（须柜台实测证据）；显式开关下启用现金现货内部划转、完整 `merge_key` 共享子单与越界降级；扩展 `VwapCurve`/`PovDynamic`/`Iceberg` | 跨机多 qp-exec 自动接管（归 M3+） |
 
+**托管账户来源与启动接受门**：托管账户只来自 `qp.toml` 的 `[[exec.accounts]]`，qp-exec 运行中不热加载。经 `qp account onboard`（含 `qp-web` 托管审批页，见 06 §4.1）追加的账户写入独立审计 `<qp_home>/run/onboard_audit.jsonl`；`qp exec run`（`qp_cli` 启动预检，`qp_exec` 包零改动）发现磁盘配置 sha 等于某条**未被接受**的 `ONBOARD_ACCOUNT`/`ROLLBACK_ONBOARD` 审计的 `new_config_sha256` 时以 `BOOT_REFUSED` 拒绝启动并打印新增账户摘要，须人工 `qp up --accept-config`（或 `qp account accept --sha <sha>`，写 `ACCEPT_CONFIG` 审计）后才放行；人工直接编辑 `qp.toml` 不经审计，不受此门影响。
+
 ## 2. `AccountRouter`：多账户路由与 8 级配额检查
 
 `AccountRouter.route(target, ledger_view, ref_view, book_cfg)` 为**纯函数**，实盘与仿真执行完全相同的代码路径。
@@ -127,7 +129,7 @@ flowchart TB
 
 ### 6.2 STOCK 与 CREDIT 边界
 - **STOCK**：买入按最终/最不利切片价 + `fee_upper_bound_e4` 预占并记录 `AccountView` 观测证据（`covered_by_broker_obs` 防双扣与旧快照并发超买）；卖出对 T+1 校验 `yesterday_sellable_qty - reserved_sell_qty` 且不超物理未冻结可卖，日切按交易日历 + 隔夜悬决单 + 券商昨仓重建。
-- **CREDIT**：`CreditAsset` 无 `frozen_cash_e4` 且字段均可 `None`（严禁补 0）；各购买力/融资额度共享底层池绝不相加；M1 仅开放经柜台实测的 `COLLATERAL_BUY`/`COLLATERAL_SELL`（期初存在未核实负债须先录 `ledger_opening_baselines` 否则只读）；M2 两融开仓与还款联锁（`credit_compact_id='*'` 通配互斥、专款 `reserved_slo_cash_e4` 与双阶段释放）按 04 DDL 预留。
+- **CREDIT**：`CreditAsset` 无 `frozen_cash_e4` 且字段均可 `None`（严禁补 0）；各购买力/融资额度共享底层池绝不相加；M1 仅开放经柜台实测的 `COLLATERAL_BUY`/`COLLATERAL_SELL`（期初存在未核实负债须先录 `ledger_opening_baselines` 否则买入 fail-closed 为 `UNSUPPORTED`、卖出不受限；平台目前没有基线录入工具，托管 CREDIT 账户时审批人须勾选此知情确认，见 06 §4.1）；M2 两融开仓与还款联锁（`credit_compact_id='*'` 通配互斥、专款 `reserved_slo_cash_e4` 与双阶段释放）按 04 DDL 预留。
 
 ### 6.3 守恒分账
 - M1 无共享子单，1 笔 `TradeFact` 100% 归属唯一 `(strategy_id, book, generation, target_id)`；累计超委托量拒写并记 `OVER_ALLOC` 立即冻结账户。

@@ -26,6 +26,8 @@ import type {
   RuntimeInfoData,
 } from '@/types/wire';
 
+import { AccountOnboarding } from './AccountOnboarding';
+
 export interface AccountSummaryRow {
   readonly account_id: string;
   readonly account_type: string;
@@ -242,6 +244,8 @@ export function AccountsPage() {
             />
           )}
         </SubSection>
+
+        <AccountOnboarding />
       </div>
       {pauseTarget !== null ? <PauseDialog scopeKey={`ACCOUNT:${pauseTarget}`} onClose={() => setPauseTarget(null)} /> : null}
     </section>

@@ -451,6 +451,17 @@ async def run_exec(
 
 
 def main_run(cfg: PlatformConfig) -> int:
+    from qp_cli.commands.account import describe_pending, pending_acceptance
+
+    try:
+        pending = pending_acceptance(cfg)
+    except OSError as exc:
+        note(f"qp-exec boot refused: cannot read the account onboarding audit: {exc}")
+        return exitcodes.BOOT_REFUSED
+    if pending:
+        # qp-web has no authentication: a config written by account onboarding boots only after a human accepted it.
+        note("qp-exec boot refused: " + describe_pending(cfg.raw_sha256, pending))
+        return exitcodes.BOOT_REFUSED
     try:
         resolver = exec_secrets(cfg)
     except Exception as exc:

@@ -88,6 +88,8 @@ export interface HarnessOptions {
   hello?: HelloEvent;
   views?: Record<string, unknown>;
   onPost?: (url: string, body: Record<string, unknown>) => Response | Promise<Response>;
+  /** Non-view GET routes (e.g. `/api/accounts/onboard-state`); null falls through to 404. */
+  onGet?: (url: string) => Response | null;
 }
 
 export interface Harness {
@@ -144,6 +146,11 @@ export function createHarness(opts: HarnessOptions = {}): Harness {
         },
         data: (h.views as Record<string, unknown>)[key] ?? {},
       });
+    }
+    const routed = opts.onGet?.(url) ?? null;
+    if (routed !== null) {
+      gets.push(url);
+      return routed;
     }
     return json({ origin: 'web', forwarded: false, code: 'E_NOT_FOUND' }, 404);
   });

@@ -3,6 +3,9 @@
 - `qp up --web-only` only makes sure qp-web runs; it never requests a qp-exec start (login item / "repair console").
 - `qp up` makes sure qp-web runs, then launches `qp exec run` detached (no parent/child lifetime coupling) unless
   a qp-exec instance is already alive or a launch attempt is still in flight (attempts merge, never queue).
+- `qp up` first checks whether `qp.toml` came from an account onboarding/rollback nobody accepted yet: it shows the
+  config sha change and the accounts involved and refuses unless `--accept-config` is given (which records the
+  acceptance; `qp exec run` refuses such a config on its own as well).
 - `qp down` asks qp-exec for a drained `shutdown` over qp-ctl; qp-web keeps running. `qp down --web` also stops the
   qp-web process this tool launched.
 
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 import time
 from pathlib import Path
@@ -47,9 +51,14 @@ def default_web_argv(cfg: PlatformConfig) -> list[str]:
     return [str(exe)]
 
 
+def account_command(cfg: PlatformConfig) -> list[str]:
+    """`qp account` prefix qp-web runs for the account onboarding page (only with `[web].account_onboarding`)."""
+    return [sys.executable, "-I", "-m", "qp_cli", "account", "--config", str(cfg.path)]
+
+
 def web_argv(cfg: PlatformConfig) -> list[str]:
     base = list(cfg.web.argv) if cfg.web.argv else default_web_argv(cfg)
-    return [
+    argv = [
         *base,
         "--port",
         str(cfg.web.port),
@@ -60,6 +69,9 @@ def web_argv(cfg: PlatformConfig) -> list[str]:
         "--qp-home",
         str(cfg.home),
     ]
+    if cfg.web.account_onboarding:
+        argv += ["--account-command", json.dumps(account_command(cfg))]
+    return argv
 
 
 def exec_argv(cfg: PlatformConfig) -> list[str]:
@@ -178,6 +190,35 @@ def _await_exec(cfg: PlatformConfig, record: LaunchRecord, key: str, proc: Any, 
         time.sleep(0.2)
 
 
+def accept_config_precheck(cfg: PlatformConfig, *, accept: bool) -> int | None:
+    """None when qp-exec may be started; otherwise the exit code (config change still awaiting acceptance)."""
+    from qp_cli.commands.account import OnboardError, accept_pending, describe_pending, pending_acceptance
+
+    pending = pending_acceptance(cfg)
+    if not pending:
+        return None
+    summary = {
+        "config": "ACCEPT_REQUIRED",
+        "sha256": cfg.raw_sha256,
+        "changes": [
+            {k: r.get(k) for k in ("audit_id", "action", "account_id", "account_type", "entity_id", "capital_cap_e4")}
+            for r in pending
+        ],
+    }
+    if not accept:
+        note(describe_pending(cfg.raw_sha256, pending))
+        emit(summary)
+        return exitcodes.REFUSED
+    try:
+        accepted = accept_pending(cfg, cfg.raw_sha256)
+    except OnboardError as exc:
+        note(f"qp.toml changed while `qp up` was running (now {exc.extra.get('disk_config_sha256')}); re-run `qp up`")
+        emit(exc.payload())
+        return exitcodes.REFUSED
+    emit({**summary, "config": "ACCEPTED", "audit_ids": [r["audit_id"] for r in accepted or ()]})
+    return None
+
+
 def run_up(cfg: PlatformConfig, args: argparse.Namespace) -> int:
     cfg.run_dir.mkdir(parents=True, exist_ok=True)
     if not args.no_web:
@@ -187,6 +228,9 @@ def run_up(cfg: PlatformConfig, args: argparse.Namespace) -> int:
     elif args.web_only:
         note("--web-only and --no-web are mutually exclusive")
         return exitcodes.USAGE
+    refused = accept_config_precheck(cfg, accept=getattr(args, "accept_config", False))
+    if refused is not None:
+        return refused
     return request_exec_start(cfg, wait_s=args.wait)
 
 
@@ -253,6 +297,11 @@ def add_parsers(sub: Any) -> None:
     up.add_argument("--web-only", action="store_true", help="only ensure qp-web runs; never start qp-exec")
     up.add_argument("--no-web", action="store_true", help="do not touch qp-web")
     up.add_argument("--wait", type=float, default=15.0, help="seconds to wait for qp-exec's qp-ctl to come up")
+    up.add_argument(
+        "--accept-config",
+        action="store_true",
+        help="accept a qp.toml written by `qp account onboard`/`rollback` (audited) before starting qp-exec",
+    )
     down = sub.add_parser("down", help="drained qp-exec shutdown over qp-ctl (qp-web keeps running)")
     down.add_argument("--web", action="store_true", help="also stop the qp-web process launched by `qp up`")
     down.add_argument("--wait", type=float, default=0.0, help="seconds to wait for qp-exec to finish draining")

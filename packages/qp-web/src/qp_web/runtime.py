@@ -76,6 +76,8 @@ class WebConfig:
     capabilities: tuple[str, ...] = CTL_CAPABILITIES
     launch_command: tuple[str, ...] | None = None
     deploy_command: tuple[str, ...] | None = None
+    # `qp account` prefix (account onboarding page); None -> the onboarding routes answer 501.
+    account_command: tuple[str, ...] | None = None
     timing: Timing = Timing()
     max_sse_clients: int = 4
     client_name: str = "qp-web"
@@ -1062,17 +1064,19 @@ def parse_tool_output(out: bytes) -> Any:
     return json.loads(lines[-1])
 
 
-async def exec_tool(cmd: tuple[str, ...], args: list[str], *, timeout_s: float) -> tuple[int, bytes, bytes]:
+async def exec_tool(
+    cmd: tuple[str, ...], args: list[str], *, timeout_s: float, stdin_data: bytes | None = None
+) -> tuple[int, bytes, bytes]:
     """Run `[*cmd, *args]` without blocking the event loop; (returncode, stdout, stderr)."""
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         *args,
-        stdin=asyncio.subprocess.DEVNULL,
+        stdin=asyncio.subprocess.DEVNULL if stdin_data is None else asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout_s)
+        out, err = await asyncio.wait_for(proc.communicate(stdin_data), timeout_s)
     except TimeoutError as exc:
         proc.kill()
         await proc.wait()
@@ -1086,9 +1090,14 @@ def _fail_detail(rc: int, err: bytes) -> str:
 
 
 async def run_tool(
-    cmd: tuple[str, ...], args: list[str], *, ok_codes: tuple[int, ...] = (0,), timeout_s: float = 30.0
+    cmd: tuple[str, ...],
+    args: list[str],
+    *,
+    ok_codes: tuple[int, ...] = (0,),
+    timeout_s: float = 30.0,
+    stdin_data: bytes | None = None,
 ) -> Any:
-    rc, out, err = await exec_tool(cmd, args, timeout_s=timeout_s)
+    rc, out, err = await exec_tool(cmd, args, timeout_s=timeout_s, stdin_data=stdin_data)
     if rc not in ok_codes:
         raise SubError(502, "E_TOOL_FAILED", _fail_detail(rc, err))
     try:
@@ -1117,6 +1126,8 @@ class WebRuntime:
         self.subs: dict[str, ClientSubs] = {}
         self.launcher = Launcher(self)
         self.jobs = JobStore(self)
+        # One `qp account onboard` at a time from this console (the CLI also holds run/config.lock).
+        self.account_lock = asyncio.Lock()
         self._tasks: list[asyncio.Task[Any]] = []
         self._last_state: str | None = None
         self._last_fresh_push = 0.0
@@ -1220,6 +1231,7 @@ class WebRuntime:
                 "cache_entries": dec(len(self.cache.entries)),
                 "exec_reconnects": dec(self.link.reconnects),
                 "gateway_url": self.cfg.gateway_url,
+                "account_onboarding": self.cfg.account_command is not None,
             },
             "expected": {"env": exp.env, "execution_group": exp.execution_group, "db_id": exp.db_id},
             "exec": {

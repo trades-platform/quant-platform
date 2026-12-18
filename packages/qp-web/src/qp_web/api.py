@@ -1,4 +1,5 @@
-"""HTTP API: views, subscriptions, SSE, explicit write routes, preview/receipt, platform start and deploy tools."""
+"""HTTP API: views, subscriptions, SSE, explicit write routes, preview/receipt, platform start, deploy tools and
+account onboarding (delegated to the operator-configured `qp account` command)."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from qp_contracts.ctl.actions import (
     ACTIONS,
     AuditReceiptParams,
     AuditReceiptView,
+    EmptyParams,
     FreezeParams,
     InstanceCtx,
     PauseParams,
@@ -29,9 +31,9 @@ from qp_contracts.ctl.actions import (
 from qp_contracts.ctl.canonical import ctl_params_digest, resume_preview_digest
 from qp_contracts.ctl.client import CtlRequestMeta
 from qp_contracts.ctl.scope import parse_scope_key
-from qp_contracts.enums import M1_ADJUST_MODES, AdjustMode, BarPeriod, FreezeReason, PauseKind
+from qp_contracts.enums import M1_ADJUST_MODES, AdjustMode, BarPeriod, ExecLifecycleState, FreezeReason, PauseKind
 from qp_contracts.ids import REQUEST_KEY_PATTERN, SYMBOL_PATTERN
-from qp_contracts.model.ctl_views import ResumePreviewView
+from qp_contracts.model.ctl_views import PlatformConfigView, ResumePreviewView, RuntimeInfoView
 from qp_web.ctlconn import CtlDisconnected
 from qp_web.datafeed import DataFeedBusy, DataFeedError, browser_batch
 from qp_web.intcodec import IntCodecError, from_wire, to_wire
@@ -692,6 +694,111 @@ class Api:
         return jresp({"origin": "tool", "result": _ints(out)})
 
 
+    # ---------------- account onboarding (qp account ...; never a qp-ctl action)
+    async def _live_config(self) -> PlatformConfigView | None:
+        link = self.rt.link
+        if not link.connected or link.read is None:
+            return None
+        try:
+            view = await self._read_action("platform_config", EmptyParams(), None)
+        except WriteRejected:
+            return None
+        return view if isinstance(view, PlatformConfigView) else None
+
+    async def account_state(self, request: Request) -> Response:
+        cmd = self.rt.cfg.account_command
+        if cmd is None:
+            return web_error(501, "E_ACCOUNT_ONBOARD_UNCONFIGURED")
+        try:
+            out = await run_tool(cmd, ["onboard-state"])
+        except SubError as exc:
+            return tool_error(exc)
+        except OSError as exc:
+            return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
+        if not isinstance(out, dict) or not isinstance(out.get("disk_config_sha256"), str):
+            return web_error(502, "E_TOOL_OUTPUT")
+        state = self.rt.exec_link_state()
+        live = await self._live_config()
+        live_sha = None if live is None else live.config_sha256
+        out.update(
+            exec_state=state,
+            live_config_sha256=live_sha,
+            live_accounts=None if live is None else to_wire(live.accounts),
+            pending_restart=state in ("live", "unresponsive")
+            and live_sha is not None
+            and live_sha != out["disk_config_sha256"],
+        )
+        return jresp({"origin": "tool", "result": _ints(out)})
+
+    async def _onboard_gate(self, raw_ctx: Any) -> Response | None:
+        """`ctx` must match what qp-web sees now (online: the live triple; offline: null); no writes mid-shutdown."""
+        state, _, _, reason = self.rt.resolve()
+        if state == "live":
+            w = self.rt.link.welcome
+            if raw_ctx is None or w is None:
+                return web_error(409, "E_STALE_CTX", exec_state=state)
+            try:
+                ctx = from_wire(raw_ctx, InstanceCtx)
+            except (IntCodecError, msgspec.ValidationError, TypeError):
+                return web_error(400, "E_INVALID_PARAMS", field="ctx")
+            if (ctx.env, ctx.execution_group, ctx.db_id, ctx.boot_seq) != (
+                w.env,
+                w.execution_group,
+                w.db_id,
+                w.boot_seq,
+            ):
+                return web_error(409, "E_STALE_CTX", exec_state=state)
+            try:
+                info = await self._read_action("runtime_info", EmptyParams(), None)
+            except WriteRejected as exc:
+                return self._rejected(exc)
+            lifecycle = info.lifecycle.state if isinstance(info, RuntimeInfoView) else None
+            if lifecycle in (ExecLifecycleState.DRAINING, ExecLifecycleState.STOPPING):
+                return web_error(409, "E_LIFECYCLE_LOCKED", lifecycle_state=lifecycle.value)
+            return None
+        if state in ("stopped_clean", "not_running") and reason is None:
+            if raw_ctx is not None:
+                return web_error(409, "E_STALE_CTX", exec_state=state)
+            return None
+        # unresponsive / connecting / lost / launch in flight / identity uncertain: the outcome cannot be judged.
+        return web_error(409, "E_LIFECYCLE_LOCKED", exec_state=state, reason=reason)
+
+    async def account_onboard(self, request: Request) -> Response:
+        cmd = self.rt.cfg.account_command
+        if cmd is None:
+            return web_error(501, "E_ACCOUNT_ONBOARD_UNCONFIGURED")
+        try:
+            body = await read_json_body(request)
+        except _BodyError as exc:
+            return web_error(400, str(exc))
+        if not isinstance(body, dict) or set(body) != {"ctx", "request_key", "expected_config_sha256", "params"}:
+            return web_error(400, "E_INVALID_BODY", field="body")
+        gated = await self._onboard_gate(body["ctx"])
+        if gated is not None:
+            return gated
+        request_doc = {k: body[k] for k in ("request_key", "expected_config_sha256", "params")}
+        payload = json.dumps(request_doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        try:
+            async with self.rt.account_lock:
+                out = await run_tool(
+                    cmd, ["onboard"], ok_codes=(0, TOOL_REFUSED_EXIT), timeout_s=60.0, stdin_data=payload
+                )
+        except SubError as exc:
+            return tool_error(exc)
+        except OSError as exc:
+            return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
+        if not isinstance(out, dict):
+            return web_error(502, "E_TOOL_OUTPUT")
+        if out.get("ok") is True:
+            return jresp({"origin": "tool", "result": _ints(out)})
+        status = out.get("status")
+        code = out.get("code")
+        if not isinstance(status, int) or not 400 <= status <= 499 or not isinstance(code, str):
+            return web_error(502, "E_TOOL_OUTPUT")
+        extra = {k: v for k, v in out.items() if k not in ("ok", "status", "code")}
+        return jresp({"origin": "tool", "forwarded": False, "code": code, **_ints(extra)}, status)
+
+
 def tool_error(exc: SubError) -> Response:
     if exc.code == "E_INVALID_PARAMS" and exc.detail is not None:
         return web_error(exc.status, exc.code, field=exc.detail)
@@ -728,6 +835,8 @@ def routes(api: Api) -> list[Route]:
         Route("/api/deploy/jobs/{job_id}", api.deploy_job, methods=["GET"]),
         Route("/api/deploy/jobs/{job_id}/cancel", api.deploy_cancel, methods=["POST"]),
         Route("/api/deploy/{tool}", api.deploy_tool, methods=["GET", "POST"]),
+        Route("/api/accounts/onboard-state", api.account_state, methods=["GET"]),
+        Route("/api/accounts/onboard", api.account_onboard, methods=["POST"]),
     ]
     for wr in WRITE_ROUTES:
 
