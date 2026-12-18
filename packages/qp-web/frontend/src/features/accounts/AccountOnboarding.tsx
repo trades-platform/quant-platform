@@ -149,7 +149,8 @@ export function AccountOnboarding() {
               ) : null}
             </div>
             <p className="m-0 text-xs text-[var(--fg-3)]">
-              磁盘 qp.toml <code className="font-mono">{sha12(state.disk_config_sha256)}</code> · 运行中{' '}
+              磁盘 qp.toml <code className="font-mono">{sha12(state.disk_config_sha256)}</code> · exec 配置 磁盘{' '}
+              <code className="font-mono">{sha12(state.disk_exec_config_sha256 ?? null)}</code> / 运行中{' '}
               <code className="font-mono">{sha12(state.live_config_sha256)}</code> · 已托管 {state.disk_accounts.length} 个账户
             </p>
           </div>

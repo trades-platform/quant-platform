@@ -2,11 +2,20 @@
 // platform config overview (full via `qp config`, degraded when config_management = "off").
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState, type ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { RealtimeProvider } from '@/hooks/useRealtime';
+import { fixtureEngine } from '@/test/fixtureEngine';
+
 import { ConfigOverview, SettingsPage, WebSettingsPanel } from './SettingsPage';
 import { fmtValue, formToSettings, splitSymbols, type SettingsForm } from './settingsApi';
+
+function Engine({ children }: { children: ReactNode }) {
+  const [engine] = useState(() => fixtureEngine({}).engine);
+  return <RealtimeProvider engine={engine}>{children}</RealtimeProvider>;
+}
 
 const ETAG = 'e'.repeat(64);
 const ETAG2 = 'f'.repeat(64);
@@ -334,7 +343,7 @@ describe('ConfigOverview', () => {
       if (url === '/api/config/schema') return reply(200, { origin: 'tool', configured: true, schema: SCHEMA });
       return null;
     });
-    render(<ConfigOverview />);
+    render(<ConfigOverview />, { wrapper: Engine });
     await screen.findByTestId('config-overview-full');
     expect(screen.getByTestId('config-pending-restart')).toBeTruthy();
 
@@ -394,7 +403,7 @@ describe('ConfigOverview', () => {
           })
         : null,
     );
-    render(<ConfigOverview />);
+    render(<ConfigOverview />, { wrapper: Engine });
     const box = await screen.findByTestId('config-overview-degraded');
     expect(within(box).getByTestId('cli-command-card').textContent).toContain('config_management = "terminal_accept"');
     expect(within(box).getAllByTestId('not-enforced')).toHaveLength(2);
@@ -411,6 +420,7 @@ describe('ConfigOverview', () => {
       <MemoryRouter>
         <SettingsPage />
       </MemoryRouter>,
+      { wrapper: Engine },
     );
     await screen.findByTestId('web-settings-form');
     expect((await screen.findByTestId('config-overview-error')).textContent).toContain('E_TOOL_FAILED');

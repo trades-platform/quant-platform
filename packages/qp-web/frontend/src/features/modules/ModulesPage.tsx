@@ -25,6 +25,7 @@ import { StatusDot, StatusPill } from '@/components/domain/StatusPill';
 import { SubSection } from '@/components/domain/SubSection';
 import { UnknownAge } from '@/components/domain/UnknownAge';
 import { frameIsStale, useViewFrame, ViewFrame } from '@/components/domain/ViewFrame';
+import { DATA_BOOT_REFUSED_REASON, DataBootRefusedBanner } from '@/components/domain/ConfigDataRestart';
 import { DataRestartAction } from '@/components/domain/OpsWrites';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { DataBarExplorer } from './DataBarExplorer';
@@ -187,7 +188,21 @@ export const CHILD_COLUMNS: ColumnDef<Child, unknown>[] = [
   { accessorKey: 'proc_state', header: '进程', cell: (c) => <ProcBadge state={c.row.original.proc_state} /> },
   { accessorKey: 'run_id', header: 'run_id', cell: (c) => <code>{c.row.original.run_id ?? '—'}</code> },
   { accessorKey: 'started_us', header: '启动', enableSorting: false, cell: (c) => ts(c.row.original.started_us) },
-  { accessorKey: 'last_exit_reason', header: '上次退出', cell: (c) => c.row.original.last_exit_reason ?? '—' },
+  {
+    accessorKey: 'last_exit_reason',
+    header: '上次退出',
+    cell: (c) => {
+      const r = c.row.original;
+      if (r.kind === 'data' && r.last_exit_reason === DATA_BOOT_REFUSED_REASON) {
+        return (
+          <strong className="text-[var(--danger)]" data-testid="data-boot-refused-cell">
+            BOOT_REFUSED（{r.last_exit_reason}）
+          </strong>
+        );
+      }
+      return r.last_exit_reason ?? '—';
+    },
+  },
   {
     id: 'hb',
     header: '心跳',
@@ -235,6 +250,7 @@ export function ModulesPage() {
       />
 
       <div className="qp-stack">
+        <DataBootRefusedBanner />
         <ViewFrame
           {...frame}
           className="qp-panel-quiet"

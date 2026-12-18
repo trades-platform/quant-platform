@@ -58,6 +58,8 @@ class ExecRuntimeConfig:
     db_id: str | None = None
     ctl_host: str = "127.0.0.1"
     ctl_port: int = 0
+    # Reported as platform_config.config_sha256; qp_cli passes the exec-scope fingerprint (exec_config_sha256), so
+    # data-only (Tier 2-D) config changes never look like a pending qp-exec restart.
     config_sha256: str = "0" * 64
     enabled_algos: tuple[str, ...] = ("DirectLimit",)
     max_strategies: int = 16

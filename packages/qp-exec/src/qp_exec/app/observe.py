@@ -210,6 +210,7 @@ def _data_view(rt: ExecRuntime, now: int) -> RuntimeDataView:
             run_id=st.run_id,
             feed_addr=feed_addr,
             sources=frame.sources,
+            config_sha256=frame.config_sha256,
         )
     state: ObsState = "UNOBSERVED" if st.state == "LIVE" else "STALE"
     return RuntimeDataView(obs=_obs(state, now), proc_state=st.state, run_id=st.run_id, feed_addr=feed_addr)
