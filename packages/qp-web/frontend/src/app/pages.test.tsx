@@ -328,6 +328,33 @@ describe('/modules', () => {
     // data-restart is a Tier B write: refused while DRAINING, with the reason next to the button.
     await waitFor(() => expect(writeEntry('write-data-restart-modules').why).toBe(DRAINING_ONLY));
   });
+
+  it('drills down into qp-data from the module card and from valid source ids', async () => {
+    await renderAt('/modules');
+    await waitReady('modules-core');
+    expect(within(screen.getByTestId('module-qp-data')).getByTestId('link-data-module').getAttribute('href')).toBe('/modules/data');
+    expect(within(screen.getByTestId('sources')).getByRole('link', { name: 'tick_ref' }).getAttribute('href')).toBe('/modules/data/sources/tick_ref');
+  });
+
+  it.each([
+    ['DISABLED', { obs: obs('DISABLED') }, '该模块在当前配置下未启用'],
+    ['UNOBSERVED', { obs: { state: 'UNOBSERVED', sampled_us: null } }, '没有可用的观测手段'],
+    ['ABSENT', { obs: undefined }, '此 qp-exec 未提供该模块的观测字段'],
+  ])('keeps the qp-data drill-down link when the card is %s', async (state, over, quiet) => {
+    await renderAt('/modules', { ...BASE_VIEWS, runtime_info: { ...RUNTIME, data: { ...RUNTIME.data, ...over } } });
+    await waitReady('modules-core');
+    const card = screen.getByTestId('module-qp-data');
+    expect(card.getAttribute('data-obs')).toBe(state);
+    expect(card.textContent).toContain(quiet);
+    expect(within(card).getByTestId('link-data-module').getAttribute('href')).toBe('/modules/data');
+  });
+
+  it('routes /modules/data/sources/:id through the app router', async () => {
+    await renderAt('/modules/data/sources/tick_ref');
+    await waitReady('source-overview');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('tick_ref');
+    expect(screen.getByTestId('source-health').textContent).toContain('阻塞 qp-exec 定价');
+  });
 });
 
 describe('/accounts and /accounts/:id', () => {

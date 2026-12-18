@@ -67,7 +67,7 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
 | `/strategies/new`、`/strategies/:id/deploy`（别名 `/strategies/@<id>/deploy`） | 8 步创建与新代次向导（§5.1） | 备环境、校验、登记、激活、启动（独立确认） |
 | `/accounts`、`/accounts/<id>` | 交易门、屏障（回放标记的 `trusted_origin` 合取结果与原始输入，另栏标明“当前”水位与屏障；仅在 `(domain, account_id, segment)` 三者都已知且相等时并排对照，缺任一项单列）、子账本与 `UNALLOCATED`（柜台物理资产「未接入（M1）」，绝不反推）、预占、互锁、标的冻结、策略分配额（激活代次 `routes[].allocation_e4`）与上限 | 冻结账户/标的；关屏障与解冻生成带参数的 CLI 命令 |
 | `/orders` | 活动单（含完整归属）、P0–P3 队列与令牌桶、最近成交与目标（游标分页） | 无（撤单走停止/撤回/暂停） |
-| `/modules` 内部状态 | qp-exec 事件循环、每账户 Actor、Journal（`synchronous`、WAL 大小、提交分位）、`qpx`/`qpm` 会话、`RefCache`、对账器、告警与机外心跳、`qp-ctl`、`qp-data`（自带 `sampled_us`，TickFlow 与 `qpd` 独立成行，外源故障标注“仅影响信号不冻账户”）及分页订阅者、各策略宿主进程、Gateway 已知事实（未知标 `UNOBSERVED`）、`qp-web` 自身、部署任务；只读“缓存 Bar 查询”子区（§2.1） | 重启 `qp-data` |
+| `/modules` 内部状态 | qp-exec 事件循环、每账户 Actor、Journal（`synchronous`、WAL 大小、提交分位）、`qpx`/`qpm` 会话、`RefCache`、对账器、告警与机外心跳、`qp-ctl`、`qp-data`（自带 `sampled_us`，TickFlow 与 `qpd` 独立成行，外源故障标注“仅影响信号不冻账户”）及分页订阅者、各策略宿主进程、Gateway 已知事实（未知标 `UNOBSERVED`）、`qp-web` 自身、部署任务；只读“缓存 Bar 查询”子区（§2.1）。子页 `/modules/data`（qp-data 内部：实例与子进程、行情源、订阅者、读穿查询；缓存检视与维护区为「未接入（M1）· 规划中」占位）与 `/modules/data/sources/:sourceId`（单个行情源健康，`sourceId` 须匹配 `^[a-z0-9_]{1,32}$`，否则 404；未上报的合法源显示“未报告”提示），均只读；从 `qp-data` 卡片与行情源表的 `source_id` 下钻 | 重启 `qp-data`（子页同） |
 | `/control` 运维 | 四级暂停、停机轮次与剩余挂单、长动作、审计尾部、wheelhouse/环境引用（`env_refs`）与构建日志 | 暂停、解除 `MANUAL` 暂停、停机、中止停机（仅 `DRAINING`）；`SHUTDOWN`/`EMERGENCY` 解除生成 CLI 命令 |
 | `/settings` 平台配置 | ① qp-web 自有设置（Tier 1，§4.2）；② `qp.toml` 全部分节与键的只读总览：基线值、覆盖值（本版恒为 `—`）、生效值、运行值、Tier 徽标、作用域、未生效标注；Tier 3 键带锁标与“在哪里改”CLI 命令卡；`exec.max_strategies` 与 `exec.accounts.*.enabled_biz` 标注「qp-exec 未强制」；秘钥只显示引用名 | 保存 qp-web 设置（CAS）；配置项只读，复制修改命令 |
 
