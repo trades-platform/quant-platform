@@ -339,6 +339,7 @@ class StrategyHost:
         self._closed_evt = asyncio.Event()
         self._sync_evt = asyncio.Event()
         self._feed_lock = asyncio.Lock()
+        self._calendar_evt = asyncio.Event()
         self._subscribed: set[str] = set()
 
     # ------------------------------------------------------------------ accessors
@@ -555,8 +556,25 @@ class StrategyHost:
                 await client.close()
             return False
         self._data = client
-        self.calendar = calendar
+        self._set_calendar(calendar)
         return True
+
+    def _set_calendar(self, calendar: SessionCalendar | None) -> None:
+        """Install a (new) trusted calendar and wake the schedule loop so its ScheduleBook re-plans on it."""
+        self.calendar = calendar
+        self._calendar_evt.set()
+
+    async def _refresh_calendar(self) -> None:
+        """Re-pull the calendar from the (switched) feed; on failure keep the current one. Caller holds the lock."""
+        if self._data is None:
+            return
+        try:
+            calendar = await self._data.session_calendar(self.clock)
+        except Exception as exc:
+            _LOG.warning("calendar refresh after feed_changed failed: %s: %s", type(exc).__name__, exc)
+            self.state = HostState.DEGRADED
+            return
+        self._set_calendar(calendar)
 
     async def _await_clock_sync(self) -> None:
         """Strategy time comes from qp-exec.
@@ -577,7 +595,7 @@ class StrategyHost:
             if init.feed.addr != "none" and self._data is None:
                 await self._attach_feed(init.feed.addr, init.feed.instance)
             if self.calendar is None:
-                self.calendar = self._fallback_calendar
+                self._set_calendar(self._fallback_calendar)
         await self._await_clock_sync()
         done = asyncio.get_running_loop().create_future()
 
@@ -636,6 +654,8 @@ class StrategyHost:
                 except Exception as exc:
                     _LOG.warning("feed_changed handling failed: %s: %s", type(exc).__name__, exc)
                     self.state = HostState.DEGRADED
+                else:
+                    await self._refresh_calendar()
         if not self._subs:
             gap = DataStatusEvent(
                 kind="GAP",
@@ -728,30 +748,58 @@ class StrategyHost:
 
     # ------------------------------------------------------------------ fixed-time schedules
 
-    async def _sleep_until(self, target_us: int) -> None:
+    async def _sleep_until(self, target_us: int) -> bool:
+        """Sleep until `target_us`; False when woken early by a calendar change (or stopping)."""
         while not self._stopping:
+            if self._calendar_evt.is_set():
+                return False
             remaining = target_us - self.clock.now_us()
             if remaining <= 0:
-                return
-            await asyncio.sleep(min(remaining / 1_000_000, 1.0))
+                return True
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._calendar_evt.wait(), min(remaining / 1_000_000, 1.0))
+        return False
+
+    async def _wait_calendar_change(self) -> None:
+        while not self._stopping and not self._calendar_evt.is_set():
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._calendar_evt.wait(), 1.0)
+
+    def _schedule_day(self, cal: SessionCalendar, done_day: str | None) -> str | None:
+        if done_day is not None:
+            return cal.next_trading_day(done_day)
+        today = exchange_trading_day(self.clock.now_us())
+        return today if cal.is_trading_day(today) else cal.next_trading_day(today)
 
     async def _schedule_loop(self) -> None:
+        """Serve the ScheduleBook day by day; a calendar change (FeedChanged) re-plans on the new calendar instead of
+        letting a stale or exhausted calendar halt fixed-time triggers for good."""
         book = self.triggers.book
-        cal = self.calendar
-        if cal is None:
-            book.halt_all()
-            _LOG.warning("schedules HALTED: no trusted trading calendar")
-            return
-        today = exchange_trading_day(self.clock.now_us())
-        day: str | None = today if cal.is_trading_day(today) else cal.next_trading_day(today)
-        while day is not None and not self._stopping:
-            book.open_day(day, now_us=self.clock.now_us(), calendar=cal)
+        done_day: str | None = None
+        while not self._stopping:
+            self._calendar_evt.clear()
+            cal = self.calendar
+            if cal is None:
+                book.halt_all()
+                _LOG.warning("schedules HALTED: no trusted trading calendar")
+                await self._wait_calendar_change()
+                continue
+            day = self._schedule_day(cal, done_day)
+            if day is None:
+                await self._wait_calendar_change()
+                continue
+            if day != book.day:
+                book.open_day(day, now_us=self.clock.now_us(), calendar=cal)
+            replan = False
             while (nxt := book.next_pending_us()) is not None and not self._stopping:
-                await self._sleep_until(nxt)
+                if not await self._sleep_until(nxt):
+                    replan = True
+                    break
                 for slot in book.due(self.clock.now_us()):
                     if book.claim(slot, self.clock.now_us()):
                         await self._dispatch_schedule(slot)
-            day = cal.next_trading_day(day)
+            if not replan:
+                done_day = day
 
     async def _dispatch_schedule(self, slot: Slot) -> None:
         book = self.triggers.book
