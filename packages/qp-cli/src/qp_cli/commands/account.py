@@ -277,6 +277,8 @@ def onboard_state(cfg: PlatformConfig) -> dict[str, Any]:
     pending = pending_audits(records, disk)
     return {
         "disk_config_sha256": disk,
+        # What qp-exec reports as platform_config.config_sha256 once it runs this config (pending_restart compares it).
+        "disk_exec_config_sha256": disk_cfg.exec_config_sha256,
         "disk_accounts": [
             {
                 "account_id": a.account_id,

@@ -9,6 +9,8 @@ import {
   getJson,
   settingsFailure,
   type SettingsFailure,
+  type ConfigDiff,
+  type ManagedError,
   type SettingsReply,
   type WebSettings,
 } from '@/lib/api';
@@ -156,6 +158,7 @@ export interface SchemaSection {
 export interface ConfigSchema {
   readonly schema_ver: string;
   readonly sections: readonly SchemaSection[];
+  readonly managed_keys?: readonly ManagedKeyDef[];
 }
 
 export interface StateKey {
@@ -173,6 +176,44 @@ export interface StateKey {
   readonly redacted: boolean;
   readonly inactive: boolean;
   readonly inactive_reason: string | null;
+  readonly managed_status?: ManagedStatus | null;
+  readonly web_writable?: boolean;
+}
+
+export type ManagedStatus = 'active' | 'inactive' | 'error' | 'unmerged';
+
+export interface ManagedEntry {
+  readonly key: string;
+  readonly value: unknown;
+  readonly status: ManagedStatus;
+}
+
+export interface PendingChange {
+  readonly audit_id: string;
+  readonly seq: string;
+  readonly scope: string;
+  readonly diff: readonly ConfigDiff[];
+  readonly base_sha256: string;
+  readonly managed_sha256: string;
+  readonly preview_data_config_sha256: string | null;
+  readonly ts_us: string;
+  readonly os_user: string;
+}
+
+export interface RollbackCandidate {
+  readonly audit_id: string;
+  readonly action: string;
+  readonly ts_us: string;
+  readonly key: string | null;
+  readonly changes: readonly ConfigDiff[] | null;
+}
+
+export interface ManagedKeyDef {
+  readonly key: string;
+  readonly kind: 'symbols' | 'int';
+  readonly min: string;
+  readonly max: string;
+  readonly active_when: Readonly<Record<string, string>> | null;
 }
 
 export interface ConfigState {
@@ -186,7 +227,13 @@ export interface ConfigState {
   readonly exec_config_sha256: string;
   readonly managed_exec_sha256: string;
   readonly data_config_sha256: string | null;
-  readonly managed_file: { readonly present: boolean; readonly applied: boolean };
+  readonly managed_file: { readonly present: boolean; readonly applied: boolean; readonly schema_ver?: unknown };
+  readonly merged?: boolean;
+  readonly data_enabled?: boolean;
+  readonly managed_errors?: readonly ManagedError[];
+  readonly managed_entries?: readonly ManagedEntry[];
+  readonly pending?: PendingChange | null;
+  readonly rollback?: RollbackCandidate | null;
   readonly warnings: readonly string[];
   readonly keys: readonly StateKey[];
   readonly running?: {
@@ -305,7 +352,57 @@ export const LOCK_TEXT: Readonly<Record<string, string>> = {
 
 export const TIER_TEXT: Readonly<Record<string, string>> = {
   '1': 'Tier 1 · qp-web 自有，即时生效',
-  '2-D': 'Tier 2-D · 写盘后重启 qp-data 生效（网页写入尚未开放）',
+  '2-D': 'Tier 2-D · 写入 qp.managed.toml 后重启 qp-data 生效（可在本页「数据配置」修改）',
   '2-X': 'Tier 2-X · 写盘并接受后重启 qp-exec 生效（网页写入尚未开放）',
   '3': 'Tier 3 · 网页只读，仅能在终端修改',
 };
+
+// ------------------------------------------------------------------------------------------- Tier 2-D editor
+
+export interface DataKeySpec {
+  readonly key: string;
+  readonly label: string;
+  readonly kind: 'symbols' | 'int';
+  readonly min: string;
+  readonly max: string;
+  readonly unit?: string;
+}
+
+/** The web-writable (Tier 2-D) keys, mirrored from `qp config schema` (`managed_keys`); qp config is the authority. */
+export const DATA_KEYS: readonly DataKeySpec[] = [
+  { key: 'data.symbols', label: '订阅标的（SIGNAL）', kind: 'symbols', min: '0', max: '500' },
+  { key: 'data.allowed_lateness_ms', label: '允许迟到', kind: 'int', min: '0', max: '10000', unit: 'ms' },
+  { key: 'data.qmt.max_symbols_per_call', label: 'QMT 单次订阅标的数', kind: 'int', min: '1', max: '500' },
+  { key: 'data.tickflow.final_lag_ms', label: 'TickFlow 收盘定稿延迟', kind: 'int', min: '0', max: '3600000', unit: 'ms' },
+];
+
+const INT_RE = /^(0|[1-9][0-9]{0,18})$/;
+
+export function valueText(spec: DataKeySpec, v: unknown): string {
+  if (spec.kind === 'symbols') return Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string').join('\n') : '';
+  return typeof v === 'string' || typeof v === 'number' ? `${v}` : '';
+}
+
+export type DataChange =
+  | { readonly change: { readonly key: string; readonly value: string | readonly string[] } }
+  | { readonly problem: string }
+  | null;
+
+/** One editor field -> a stage change, a problem, or null when it equals the effective value. */
+export function dataChange(spec: DataKeySpec, text: string, effective: unknown): DataChange {
+  if (spec.kind === 'symbols') {
+    const symbols = splitSymbols(text);
+    const bad = symbols.find((s) => !SYMBOL_RE.test(s));
+    if (bad !== undefined) return { problem: `${spec.label}：标的格式不正确 ${bad}（6 位代码加 .SH / .SZ）` };
+    if (cmpDec(`${symbols.length}`, spec.max) > 0) return { problem: `${spec.label}：最多 ${spec.max} 个` };
+    const cur = Array.isArray(effective) ? effective : [];
+    if (cur.length === symbols.length && cur.every((s, i) => s === symbols[i])) return null;
+    return { change: { key: spec.key, value: symbols } };
+  }
+  const t = text.trim();
+  if (!INT_RE.test(t) || cmpDec(t, spec.min) < 0 || cmpDec(t, spec.max) > 0) {
+    return { problem: `${spec.label}：应为 ${spec.min}–${spec.max} 的整数` };
+  }
+  if (valueText(spec, effective) === t) return null;
+  return { change: { key: spec.key, value: t } };
+}

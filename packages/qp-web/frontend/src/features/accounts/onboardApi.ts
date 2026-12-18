@@ -50,6 +50,8 @@ export interface DiscoveryItem {
 
 export interface OnboardState {
   readonly disk_config_sha256: string;
+  /** exec-scope fingerprint of the disk config; qp-exec reports the same value once it runs it. */
+  readonly disk_exec_config_sha256?: string;
   readonly disk_accounts: readonly OnboardAccount[];
   readonly live_config_sha256: string | null;
   readonly live_accounts: readonly OnboardAccount[] | null;

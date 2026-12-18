@@ -73,7 +73,7 @@ def test_fingerprints_follow_their_scope(tmp_path: Path, write_sim_config: Any) 
     again = load_config(_write(tmp_path / "a", write_sim_config))
     assert again.managed_sha256 == hashlib.sha256(b"schema_ver = 1\n").hexdigest()
     assert again.managed_exec_sha256 == "0" * 64 and again.exec_config_sha256 == base.exec_config_sha256
-    assert any("qp.managed.toml" in w for w in again.warnings)
+    assert dict(again.managed_values) == {} and not any("qp.managed.toml" in w for w in again.warnings)
 
 
 def test_schema_lists_every_section_with_tiers_locks_and_annotations(
@@ -106,9 +106,17 @@ def test_schema_lists_every_section_with_tiers_locks_and_annotations(
         assert keys[name]["not_enforced_by_exec"] is True and keys[name]["tier"] == "3"
         assert keys[name]["lock"]["code"] == "NOT_ENFORCED"
     assert sum(k["not_enforced_by_exec"] for k in keys.values()) == 2
+    writable = {
+        "data.symbols",
+        "data.allowed_lateness_ms",
+        "data.qmt.max_symbols_per_call",
+        "data.tickflow.final_lag_ms",
+    }
     for k in keys.values():
-        assert k["web_writable"] is False and k["cli_command"]
+        assert k["web_writable"] is (k["key"] in writable) and k["cli_command"]
         assert (k["lock"] is not None) == (k["tier"] == "3")
+    assert {m["key"] for m in doc["managed_keys"]} == writable
+    assert "qp config stage" in keys["data.symbols"]["cli_command"]
     assert keys["web.config_management"]["lock"]["code"] == "WEB_PRIVILEGE"
     assert keys["data.symbols"]["tier"] == "2-D" and keys["data.enabled"]["scope"] == "exec"
     assert keys["exec.accounts.*.capital_cap_e4"]["tier"] == "2-X"

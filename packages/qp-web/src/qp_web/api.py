@@ -1,5 +1,6 @@
 """HTTP API: views, subscriptions, SSE, explicit write routes, preview/receipt, platform start, deploy tools and
-account onboarding (delegated to the operator-configured `qp account` command)."""
+account onboarding (delegated to the operator-configured `qp account` command) and the config overview and its audited
+Tier 2-D writes (delegated to `qp config`; restarting qp-data stays a separate `data-restart` action)."""
 
 from __future__ import annotations
 
@@ -55,6 +56,15 @@ from qp_web.views import BadKey, parse_full_key, parse_view_key
 _REQUEST_KEY = re.compile(REQUEST_KEY_PATTERN)
 _DEC = re.compile(r"^(0|[1-9][0-9]*)$")
 NO_STORE = {"cache-control": "no-store"}
+# `qp config` write bodies (ctx is checked here and stripped; the rest goes verbatim to `qp config <op> --request -`).
+CONFIG_WRITE_BODIES: dict[str, set[str]] = {
+    "stage": {"ctx", "request_key", "expected", "changes"},
+    "apply": {"ctx", "request_key", "expected", "scope"},
+    "discard": {"ctx", "request_key", "expected"},
+    "revert": {"ctx", "request_key", "expected", "key"},
+    "rollback": {"ctx", "request_key", "expected", "scope"},
+}
+_CONFIG_REQUEST_KEY = re.compile(r"^web\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
 def jresp(payload: Any, status: int = 200, headers: dict[str, str] | None = None) -> Response:
@@ -722,18 +732,22 @@ class Api:
         state = self.rt.exec_link_state()
         live = await self._live_config()
         live_sha = None if live is None else live.config_sha256
+        # qp-exec reports the exec-scope fingerprint of the config it booted with (not the qp.toml bytes).
+        disk_exec = out.get("disk_exec_config_sha256")
         out.update(
             exec_state=state,
             live_config_sha256=live_sha,
             live_accounts=None if live is None else to_wire(live.accounts),
             pending_restart=state in ("live", "unresponsive")
             and live_sha is not None
-            and live_sha != out["disk_config_sha256"],
+            and isinstance(disk_exec, str)
+            and live_sha != disk_exec,
         )
         return jresp({"origin": "tool", "result": _ints(out)})
 
-    async def _onboard_gate(self, raw_ctx: Any) -> Response | None:
-        """`ctx` must match what qp-web sees now (online: the live triple; offline: null); no writes mid-shutdown."""
+    async def _onboard_gate(self, raw_ctx: Any, *, lifecycle_lock: bool = True) -> Response | None:
+        """`ctx` must match what qp-web sees now (online: the live triple; offline: null); no exec-scope writes
+        mid-shutdown (`lifecycle_lock`)."""
         state, _, _, reason = self.rt.resolve()
         if state == "live":
             w = self.rt.link.welcome
@@ -750,6 +764,8 @@ class Api:
                 w.boot_seq,
             ):
                 return web_error(409, "E_STALE_CTX", exec_state=state)
+            if not lifecycle_lock:
+                return None
             try:
                 info = await self._read_action("runtime_info", EmptyParams(), None)
             except WriteRejected as exc:
@@ -781,7 +797,7 @@ class Api:
         request_doc = {k: body[k] for k in ("request_key", "expected_config_sha256", "params")}
         payload = json.dumps(request_doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         try:
-            async with self.rt.account_lock:
+            async with self.rt.config_lock:
                 out = await run_tool(
                     cmd, ["onboard"], ok_codes=(0, TOOL_REFUSED_EXIT), timeout_s=60.0, stdin_data=payload
                 )
@@ -789,16 +805,7 @@ class Api:
             return tool_error(exc)
         except OSError as exc:
             return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
-        if not isinstance(out, dict):
-            return web_error(502, "E_TOOL_OUTPUT")
-        if out.get("ok") is True:
-            return jresp({"origin": "tool", "result": _ints(out)})
-        status = out.get("status")
-        code = out.get("code")
-        if not isinstance(status, int) or not 400 <= status <= 499 or not isinstance(code, str):
-            return web_error(502, "E_TOOL_OUTPUT")
-        extra = {k: v for k, v in out.items() if k not in ("ok", "status", "code")}
-        return jresp({"origin": "tool", "forwarded": False, "code": code, **_ints(extra)}, status)
+        return tool_answer(out)
 
     # ---------------- Tier 1 qp-web settings (<qp_home>/web/settings.json; never a qp-ctl action)
     def _settings_payload(self, snap: Snapshot) -> dict[str, Any]:
@@ -851,7 +858,7 @@ class Api:
             return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
         return jresp({"origin": "tool", "configured": True, "schema": _ints(schema)})
 
-    async def _running(self, base_sha256: Any, data_sha256: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    async def _running(self, state_doc: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         """(running summary, running value per key) from the live platform_config and runtime_info."""
         state = self.rt.exec_link_state()
         live = await self._live_config()
@@ -864,13 +871,21 @@ class Api:
                 for name in ("account_type", "entity_id", "capital_cap_e4", "enabled_biz"):
                     values[f"exec.accounts.{acc['account_id']}.{name}"] = acc.get(name)
         live_sha = None if live is None else live.config_sha256
+        # Only a merged (loadable) config has fingerprints qp-exec/qp-data could be running with.
+        merged = state_doc.get("merged", True) is not False
+        exec_sha = state_doc.get("exec_config_sha256") if merged else None
+        data_sha = state_doc.get("data_config_sha256") if merged else None
         summary = {
             "exec_state": state,
-            # qp-exec reports the sha256 of the qp.toml bytes it booted with.
+            # qp-exec reports the exec-scope fingerprint (exec_config_sha256) of the config it booted with, so a
+            # data-only (2-D) change never shows up as an exec restart.
             "config_sha256": live_sha,
-            "pending_restart": state in ("live", "unresponsive") and live_sha is not None and live_sha != base_sha256,
+            "pending_restart": state in ("live", "unresponsive")
+            and live_sha is not None
+            and exec_sha is not None
+            and live_sha != exec_sha,
             "data_config_sha256": running_data,
-            "data_pending_restart": running_data is not None and running_data != data_sha256,
+            "data_pending_restart": running_data is not None and data_sha is not None and running_data != data_sha,
         }
         return summary, values
 
@@ -894,13 +909,44 @@ class Api:
             return tool_error(exc)
         except OSError as exc:
             return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
-        running, values = await self._running(out.get("base_sha256"), out.get("data_config_sha256"))
+        running, values = await self._running(out)
         for item in out["keys"]:
             if isinstance(item, dict):
                 key = item.get("key")
                 item["running_value"] = values.get(key) if isinstance(key, str) else None
         out["running"] = running
         return jresp({"origin": "tool", "configured": True, "result": _ints(out)})
+
+    # ---------------- audited Tier 2-D writes (qp config stage/apply/...; never a qp-ctl action, never data_restart)
+    async def config_write(self, request: Request, op: str) -> Response:
+        cmd = self.rt.cfg.config_command
+        if cmd is None:
+            return web_error(501, "E_CONFIG_UNCONFIGURED")
+        try:
+            body = await read_json_body(request, limit=256 * 1024)
+        except _BodyError as exc:
+            return web_error(400, str(exc))
+        if not isinstance(body, dict) or set(body) != CONFIG_WRITE_BODIES[op]:
+            return web_error(400, "E_INVALID_BODY", field="body")
+        rk = body["request_key"]
+        if not isinstance(rk, str) or not _CONFIG_REQUEST_KEY.fullmatch(rk):
+            return web_error(400, "E_INVALID_PARAMS", field="request_key")
+        # P2 only writes data-scope keys: qp-exec's lifecycle does not gate them, but ctx must still be current.
+        gated = await self._onboard_gate(body["ctx"], lifecycle_lock=False)
+        if gated is not None:
+            return gated
+        request_doc = {k: v for k, v in body.items() if k != "ctx"}
+        payload = json.dumps(request_doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        try:
+            async with self.rt.config_lock:
+                out = await run_tool(
+                    cmd, [op, "--request", "-"], ok_codes=(0, TOOL_REFUSED_EXIT), timeout_s=60.0, stdin_data=payload
+                )
+        except SubError as exc:
+            return tool_error(exc)
+        except OSError as exc:
+            return web_error(500, "E_SPAWN_FAILED", detail=str(exc)[:200])
+        return tool_answer(out)
 
 
 def tool_error(exc: SubError) -> Response:
@@ -909,6 +955,20 @@ def tool_error(exc: SubError) -> Response:
     if exc.detail is not None:
         return web_error(exc.status, exc.code, detail=exc.detail)
     return web_error(exc.status, exc.code)
+
+
+def tool_answer(out: Any) -> Response:
+    """A `qp account|config` write answer: `{"ok": true, ...}` -> 200, `{"ok": false, "status": 4xx, ...}` verbatim."""
+    if not isinstance(out, dict):
+        return web_error(502, "E_TOOL_OUTPUT")
+    if out.get("ok") is True:
+        return jresp({"origin": "tool", "result": _ints(out)})
+    status = out.get("status")
+    code = out.get("code")
+    if not isinstance(status, int) or not 400 <= status <= 499 or not isinstance(code, str):
+        return web_error(502, "E_TOOL_OUTPUT")
+    extra = {k: v for k, v in out.items() if k not in ("ok", "status", "code")}
+    return jresp({"origin": "tool", "forwarded": False, "code": code, **_ints(extra)}, status)
 
 
 def _ints(value: Any) -> Any:
@@ -945,6 +1005,12 @@ def routes(api: Api) -> list[Route]:
         Route("/api/config/schema", api.config_schema, methods=["GET", "HEAD"]),
         Route("/api/config/state", api.config_state, methods=["GET", "HEAD"]),
     ]
+    for op in CONFIG_WRITE_BODIES:
+
+        async def config_handler(request: Request, _op: str = op) -> Response:
+            return await api.config_write(request, _op)
+
+        out.append(Route(f"/api/config/{op}", config_handler, methods=["POST"]))
     for wr in WRITE_ROUTES:
 
         async def handler(request: Request, _wr: WriteRoute = wr) -> Response:

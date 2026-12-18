@@ -1,26 +1,27 @@
-"""`qp config schema|state` (read-only): the platform config catalogue and its current values for the web console.
+"""`qp config`: the platform config catalogue, its current values and the audited Tier 2-D writes.
 
 - `schema --json`: every qp.toml section/key with its tier (`1`/`2-D`/`2-X`/`3`), scope, type/constraints, the lock
   reason of Tier 3 keys and the terminal command that edits a key ("where to edit").
-- `state --json`: the config fingerprints and, per key, `base_value` (qp.toml), `managed_value` (qp.managed.toml;
-  always null because this version does not merge overrides), `effective_value`, tier, scope and `inactive`.
+- `state --json`: the config fingerprints and, per key, `base_value` (qp.toml), `managed_value` (qp.managed.toml),
+  `effective_value` (merged), tier, scope and `inactive`; plus the overlay's errors (it is reported, never fatal here),
+  the pending staged change, the rollback candidate and recent config audits.
+- `stage|apply|discard|revert|rollback`: see `qp_cli.commands.config_write`.
 
-Neither subcommand writes anything, and neither ever opens, parses or stats secrets.toml: secret keys only ever show
-their `secret://<section>/<name>` reference. qp-web runs this command (`--config-command`) instead of parsing
-qp.toml itself.
+Every subcommand loads the config in layers (`load_config_layers`), so a broken qp.managed.toml never prevents
+inspecting or repairing it. None of them ever opens, parses or stats secrets.toml: secret keys only ever show their
+`secret://<section>/<name>` reference. qp-web runs this command (`--config-command`) instead of parsing qp.toml itself.
 """
 
 from __future__ import annotations
 
 import argparse
-import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
 from qp_cli import exitcodes
-from qp_cli.config import PlatformConfig, config_tree
+from qp_cli.config import MANAGED_KEYS, LayeredConfig, PlatformConfig, config_tree
 from qp_cli.output import emit
 from qp_cli.secrets import is_secret_ref
 
@@ -321,6 +322,16 @@ def cli_command(section: SectionDef, key: KeyDef) -> str:
     where = section.header
     if section.array and section.index_key is not None and key.name != section.index_key:
         where = f"{section.header} ({section.index_key} = <{section.index_key}>)"
+    path = f"{section.path}.{key.name}"
+    if not section.array and path in MANAGED_KEYS:
+        value = "<symbol>,<symbol>" if MANAGED_KEYS[path].kind == "symbols" else "<value>"
+        return "\n".join(
+            [
+                f"qp config stage --config <qp.toml> --set {path}={value}",
+                "qp config apply --config <qp.toml> --scope data",
+                f"# then restart qp-data (console: Settings > restart qp-data); `qp config revert {path}` drops it",
+            ]
+        )
     lines = [f"# edit <qp.toml>: {where} {key.name} = <value>"]
     if section.path == "exec.accounts" and key.name == section.index_key:
         lines = ["# add an account: Accounts page onboarding, or `qp account onboard` (JSON request on stdin)"]
@@ -339,7 +350,7 @@ def schema_doc() -> dict[str, Any]:
                 "type": key.type,
                 "tier": key.tier,
                 "scope": scope,
-                "web_writable": False,
+                "web_writable": not sec.array and f"{sec.path}.{key.name}" in MANAGED_KEYS,
                 "constraints": dict(key.constraints) if key.constraints else None,
                 "default": key.default,
                 "secret_ref": key.ref_section is not None,
@@ -372,6 +383,18 @@ def schema_doc() -> dict[str, Any]:
         "tiers": list(TIERS),
         "lock_reasons": LOCK_REASONS,
         "sections": sections,
+        "managed_keys": [
+            {
+                "key": d.key,
+                "kind": d.kind,
+                "min": d.lo,
+                "max": d.hi,
+                "active_when": None if d.when is None else {d.when[0]: d.when[1]},
+                "scope": d.scope,
+                "tier": d.tier,
+            }
+            for d in MANAGED_KEYS.values()
+        ],
     }
 
 
@@ -436,22 +459,51 @@ def _entries(sec: SectionDef, tree: Mapping[str, Any], raw: Mapping[str, Any]) -
     return [(None, eff, raw_t)]
 
 
-def state_doc(cfg: PlatformConfig) -> dict[str, Any]:
+def _managed_status(layers: LayeredConfig) -> dict[str, str]:
+    """Per overlay entry: "active" | "inactive" | "error"."""
+    errors = {i.key for i in layers.managed_errors if i.key is not None}
+    inactive = set(layers.cfg.managed_inactive) if layers.merged_cfg is not None else set()
+    out: dict[str, str] = {}
+    for key in layers.managed_entries:
+        if key == "schema_ver" and key not in errors:
+            continue
+        out[key] = "error" if key in errors else "inactive" if key in inactive else "active"
+    if layers.merged_cfg is None:
+        for key in out:
+            if out[key] == "active":
+                out[key] = "unmerged"
+    return out
+
+
+def state_doc(layers: LayeredConfig) -> dict[str, Any]:
+    from qp_cli.commands.config_write import read_config_audits, read_pending, recent_audits, rollback_candidate
+
+    base = layers.base_cfg
+    cfg = layers.cfg
+    merged = layers.merged_cfg is not None
+    base_tree = config_tree(base)
     tree = config_tree(cfg)
-    try:
-        raw: Mapping[str, Any] = tomllib.loads(cfg.path.read_bytes().decode("utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        raw = {}
+    raw = layers.base_doc
+    status = _managed_status(layers)
+    writable_mode = cfg.web.config_management != "off"
     keys: list[dict[str, Any]] = []
     for sec in SECTIONS:
+        base_rows = {index: b for index, b, _ in _entries(sec, base_tree, raw)}
         for index, eff, raw_t in _entries(sec, tree, raw):
+            base_t = base_rows.get(index)
             for key in sec.keys:
                 value = eff.get(key.name) if isinstance(eff, Mapping) else None
+                base_value = base_t.get(key.name) if isinstance(base_t, Mapping) else None
                 redacted = False
                 if key.redact:
                     value, redacted = _redact_url(value)
+                    base_value, _ = _redact_url(base_value)
                 inactive = _inactive(sec, cfg)
                 path = f"{sec.path}.{index}.{key.name}" if index is not None else f"{sec.path}.{key.name}"
+                managed = layers.managed_entries.get(path) if index is None else None
+                writable = (
+                    writable_mode and merged and index is None and path in MANAGED_KEYS and inactive is None
+                )
                 keys.append(
                     {
                         "key": path,
@@ -460,28 +512,55 @@ def state_doc(cfg: PlatformConfig) -> dict[str, Any]:
                         "index": index,
                         "tier": _tier(sec, key, cfg),
                         "scope": key.scope or sec.scope,
-                        "base_value": value,
-                        "managed_value": None,
+                        "base_value": base_value,
+                        "managed_value": managed,
+                        "managed_status": status.get(path) if index is None else None,
                         "effective_value": value,
                         "explicit": key.name in raw_t,
                         "redacted": redacted,
                         "inactive": inactive is not None,
                         "inactive_reason": inactive,
+                        "web_writable": writable,
                     }
                 )
+    run_dir = base.run_dir
+    audits = read_config_audits(run_dir)
+    candidate = rollback_candidate(audits, "data")
+    pending = read_pending(run_dir)
     return {
         "schema_ver": SCHEMA_VER,
         "config_management": cfg.web.config_management,
         "env": cfg.env,
         "execution_group": cfg.execution_group,
         "data_source": cfg.data.source,
+        "data_enabled": cfg.data.enabled,
+        "merged": merged,
         "base_sha256": cfg.base_sha256,
         "raw_sha256": cfg.raw_sha256,
-        "managed_sha256": cfg.managed_sha256,
+        "managed_sha256": base.managed_sha256,
         "exec_config_sha256": cfg.exec_config_sha256,
         "managed_exec_sha256": cfg.managed_exec_sha256,
         "data_config_sha256": cfg.data_config_sha256,
-        "managed_file": {"present": cfg.managed_sha256 != "0" * 64, "applied": False},
+        "managed_file": {
+            "present": layers.managed_raw is not None,
+            "applied": merged and layers.managed_raw is not None,
+            "schema_ver": layers.managed_entries.get("schema_ver"),
+        },
+        "managed_errors": [i.to_json() for i in layers.managed_errors],
+        "managed_entries": [
+            {"key": k, "value": layers.managed_entries[k], "status": s} for k, s in sorted(status.items())
+        ],
+        "pending": pending,
+        "rollback": None
+        if candidate is None
+        else {
+            "audit_id": candidate.get("audit_id"),
+            "action": candidate.get("action"),
+            "ts_us": candidate.get("ts_us"),
+            "key": candidate.get("key"),
+            "changes": candidate.get("changes"),
+        },
+        "recent_audits": recent_audits(run_dir),
         "warnings": list(cfg.warnings),
         "keys": keys,
     }
@@ -500,17 +579,42 @@ def _text(doc: Mapping[str, Any], kind: str) -> None:
         note(f"{k['key']:<44} tier {k['tier']:<4} = {k['effective_value']!r}{flag}")
 
 
-def run_config(cfg: PlatformConfig, args: argparse.Namespace) -> int:
-    doc = schema_doc() if args.config_cmd == "schema" else state_doc(cfg)
-    if args.json:
-        emit(doc)
-    else:
-        _text(doc, args.config_cmd)
+def run_config(layers: LayeredConfig, args: argparse.Namespace) -> int:
+    from qp_cli.commands import config_write as cw
+    from qp_cli.deploy.locks import LockTimeout
+    from qp_cli.output import note
+
+    if args.config_cmd in ("schema", "state"):
+        doc = schema_doc() if args.config_cmd == "schema" else state_doc(layers)
+        if args.json:
+            emit(doc)
+        else:
+            _text(doc, args.config_cmd)
+        return exitcodes.OK
+    op = args.config_cmd
+    try:
+        if getattr(args, "request", None) == "-":
+            raw = cw.read_stdin_request()
+        else:
+            raw = cw.terminal_request(op, layers, args)
+        result = cw.WRITERS[op](layers, raw)
+    except cw.ConfigWriteError as exc:
+        emit(exc.payload())
+        return exitcodes.REFUSED
+    except LockTimeout as exc:
+        emit(cw.ConfigWriteError(409, "E_CONFIG_LOCKED", detail=str(exc)).payload())
+        return exitcodes.REFUSED
+    except OSError as exc:
+        note(f"qp config {op}: {exc}")
+        return exitcodes.FAILED
+    if result.get("restart_hint") == "data_restart":
+        note("written to qp.managed.toml; restart qp-data to make it live (console: Settings > restart qp-data)")
+    emit(result)
     return exitcodes.OK
 
 
 def add_parser(sub: Any) -> None:
-    p = sub.add_parser("config", help="read-only platform config catalogue and values (qp-web --config-command)")
+    p = sub.add_parser("config", help="platform config catalogue, values and audited Tier 2-D writes (qp.managed.toml)")
     cs = p.add_subparsers(dest="config_cmd", required=True)
     for name, help_ in (
         ("schema", "every qp.toml key with tier, scope, constraints and where to edit it"),
@@ -518,3 +622,15 @@ def add_parser(sub: Any) -> None:
     ):
         c = cs.add_parser(name, help=help_)
         c.add_argument("--json", action="store_true", help="one JSON document on stdout")
+    req_help = "read the JSON request from stdin ('-'; qp-web path) instead of building it from the current disk state"
+    st = cs.add_parser("stage", help="validate Tier 2-D changes and park them in run/config.pending.json")
+    st.add_argument("--set", action="append", metavar="KEY=VALUE", help="one change (symbols: comma separated)")
+    ap = cs.add_parser("apply", help="write the staged change to qp.managed.toml (restart qp-data separately)")
+    ap.add_argument("--scope", choices=("data",), default="data")
+    cs.add_parser("discard", help="drop the staged change")
+    rv = cs.add_parser("revert", help="remove one override from qp.managed.toml (back to the qp.toml value)")
+    rv.add_argument("key", nargs="?", help="dotted key, e.g. data.symbols (required unless --request -)")
+    rb = cs.add_parser("rollback", help="restore qp.managed.toml as it was before the latest apply/revert")
+    rb.add_argument("--scope", choices=("data",), default="data")
+    for c in (st, ap, cs.choices["discard"], rv, rb):
+        c.add_argument("--request", choices=("-",), help=req_help)

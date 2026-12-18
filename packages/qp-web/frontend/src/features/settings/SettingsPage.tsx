@@ -37,6 +37,7 @@ import {
   type SettingsForm,
   type WebSettingsDoc,
 } from './settingsApi';
+import { ManagedConfigPanel } from './ManagedConfigPanel';
 
 const SETTINGS_ERROR: Readonly<Record<string, string>> = {
   E_SETTINGS_UNCONFIGURED: 'qp-web 启动时未指定 --qp-home，网页设置不可用（由 qp up 拉起时会自动指定）',
@@ -344,7 +345,7 @@ function ConfigRow({ row, open, onToggle }: { row: OverviewRow; open: boolean; o
         <tr>
           <td colSpan={8}>
             {lock ? <p className="qp-note-line">锁定原因：{LOCK_TEXT[lock.code] ?? lock.reason}</p> : null}
-            {s.tier !== '3' ? <p className="qp-note-line">{TIER_TEXT[s.tier]}；目前请在终端修改。</p> : null}
+            {s.tier !== '3' ? <p className="qp-note-line">{TIER_TEXT[s.tier]}{s.tier === '2-X' ? '；目前请在终端修改。' : ''}</p> : null}
             {def.note ? <p className="qp-note-line">{def.note}</p> : null}
             <CliCommandCard title={`修改 ${s.key}`} command={def.cli_command} />
           </td>
@@ -354,7 +355,7 @@ function ConfigRow({ row, open, onToggle }: { row: OverviewRow; open: boolean; o
   );
 }
 
-function FullOverview({ ov }: { ov: Extract<Overview, { kind: 'full' }> }) {
+function FullOverview({ ov, onChanged }: { ov: Extract<Overview, { kind: 'full' }>; onChanged: () => Promise<void> }) {
   const [openKey, setOpenKey] = useState<string | null>(null);
   const st = ov.state;
   const run = st.running;
@@ -371,6 +372,7 @@ function FullOverview({ ov }: { ov: Extract<Overview, { kind: 'full' }> }) {
   ];
   return (
     <div className="flex flex-col gap-4" data-testid="config-overview-full">
+      {st.config_management !== 'off' ? <ManagedConfigPanel st={st} onChanged={onChanged} /> : null}
       <KeyValueList rows={kv} testId="config-fingerprints" />
       {run?.pending_restart ? (
         <p className="qp-note-line" data-testid="config-pending-restart">
@@ -379,9 +381,18 @@ function FullOverview({ ov }: { ov: Extract<Overview, { kind: 'full' }> }) {
         </p>
       ) : null}
       {st.managed_file.present ? (
-        <p className="qp-note-line">
-          <StatusPill kind="WARN" text="qp.managed.toml 未应用" />
-          <span>检测到覆盖文件，但当前版本不合并覆盖值；生效值仍以 qp.toml 为准。</span>
+        <p className="qp-note-line" data-testid="managed-file-status">
+          {st.merged === false ? (
+            <>
+              <StatusPill kind="DANGER" text="qp.managed.toml 无效" />
+              <span>覆盖文件无法合并，生效值暂按 qp.toml 显示；请在上方「数据配置」修复。</span>
+            </>
+          ) : (
+            <>
+              <StatusPill kind="OK" text="qp.managed.toml 已合并" />
+              <span>生效值 = qp.toml 基线 + 覆盖值（白名单键）。</span>
+            </>
+          )}
         </p>
       ) : null}
       {st.warnings.map((w) => (
@@ -541,7 +552,7 @@ export function ConfigOverview() {
     <SubSection
       testId="config-overview"
       icon={FileCog}
-      title="平台配置总览（只读）"
+      title="平台配置总览"
       stale={false}
       actions={
         <Button size="sm" onClick={() => void refresh()} disabled={loading} aria-busy={loading} data-testid="config-refresh">
@@ -557,7 +568,7 @@ export function ConfigOverview() {
           <span>{OVERVIEW_ERROR[reply.code] ?? '平台配置暂不可用'}</span>
         </p>
       ) : null}
-      {reply?.ok && reply.value.kind === 'full' ? <FullOverview ov={reply.value} /> : null}
+      {reply?.ok && reply.value.kind === 'full' ? <FullOverview ov={reply.value} onChanged={refresh} /> : null}
       {reply?.ok && reply.value.kind === 'degraded' ? <DegradedOverview d={reply.value.degraded} /> : null}
     </SubSection>
   );
@@ -566,7 +577,7 @@ export function ConfigOverview() {
 export function SettingsPage() {
   return (
     <section aria-label="平台配置" className="qp-page">
-      <PageMasthead title="平台配置" sub="qp-web 自有设置可在此修改；qp.toml 配置只读展示，并给出终端修改方式。" />
+      <PageMasthead title="平台配置" sub="qp-web 自有设置与 Tier 2-D 数据配置可在此修改；其余 qp.toml 配置只读展示，并给出终端修改方式。" />
       <div className="qp-stack">
         <WebSettingsPanel />
         <ConfigOverview />

@@ -49,3 +49,22 @@ export {
   type WebSettings,
   type WebSettingsDoc,
 } from './webSettings';
+export {
+  CONFIG_WRITE_ERROR,
+  configCtx,
+  configWriteBlock,
+  configWriteErrorText,
+  configWriteFailure,
+  fetchConfigFingerprints,
+  postConfigWrite,
+  type ConfigChange,
+  type ConfigCtx,
+  type ConfigDiff,
+  type ConfigExpected,
+  type ConfigFingerprints,
+  type ConfigWriteFailure,
+  type ConfigWriteOp,
+  type ConfigWriteReply,
+  type ConfigWriteResult,
+  type ManagedError,
+} from './configWrites';

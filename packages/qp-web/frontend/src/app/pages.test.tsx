@@ -355,6 +355,42 @@ describe('/modules', () => {
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('tick_ref');
     expect(screen.getByTestId('source-health').textContent).toContain('阻塞 qp-exec 定价');
   });
+
+  it('flags a BOOT_REFUSED qp-data and rolls the data config back in one click', async () => {
+    const posted: { url: string; body: Record<string, unknown> }[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/config/state') {
+        return Response.json({
+          origin: 'tool',
+          configured: true,
+          result: { merged: false, base_sha256: 'a'.repeat(64), managed_sha256: '1'.repeat(64), data_config_sha256: null, rollback: { audit_id: 'cfg.1.0000abcd', action: 'APPLY' } },
+        });
+      }
+      if (url === '/api/config/rollback') {
+        posted.push({ url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return Response.json({ origin: 'tool', result: { ok: true, op: 'rollback', idempotent: false, audit_id: 'cfg.2.0000abcd', seq: '2', data_config_sha256: 'c'.repeat(64), restart_hint: 'data_restart' } });
+      }
+      return Response.json({}, { status: 404 });
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const refused = {
+      ...RUNTIME,
+      children: [{ kind: 'data', name: 'qp-data', pid: null, proc_state: 'BACKOFF', started_us: null, last_exit_reason: 'rc=72' }],
+    };
+    await renderAt('/modules', { ...BASE_VIEWS, runtime_info: refused });
+    const banner = await screen.findByTestId('data-boot-refused-banner');
+    expect(banner.textContent).toContain('BOOT_REFUSED');
+    expect(await screen.findByTestId('data-boot-refused-cell')).toBeTruthy();
+    const btn = within(banner).getByTestId('data-boot-refused-rollback') as HTMLButtonElement;
+    await waitFor(() => expect(btn.disabled).toBe(false));
+    fireEvent.click(btn);
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]?.body).toMatchObject({ scope: 'data', expected: { base_sha256: 'a'.repeat(64), managed_sha256: '1'.repeat(64) } });
+    expect(await within(banner).findByTestId('boot-refused-data-restart')).toBeTruthy();
+  });
 });
 
 describe('/accounts and /accounts/:id', () => {

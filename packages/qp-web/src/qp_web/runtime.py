@@ -1129,8 +1129,9 @@ class WebRuntime:
         self.subs: dict[str, ClientSubs] = {}
         self.launcher = Launcher(self)
         self.jobs = JobStore(self)
-        # One `qp account onboard` at a time from this console (the CLI also holds run/config.lock).
-        self.account_lock = asyncio.Lock()
+        # One config write at a time from this console: `qp account onboard` and `qp config stage/apply/...` share
+        # it (the CLI also holds run/config.lock).
+        self.config_lock = asyncio.Lock()
         self.settings = SettingsStore(cfg.qp_home)
         # `qp config schema` is loaded lazily on the first request (never during lifespan) and cached by schema_ver.
         self.config_schema: dict[str, Any] | None = None

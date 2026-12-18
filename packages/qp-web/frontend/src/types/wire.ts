@@ -383,6 +383,8 @@ export interface RuntimeInfoData {
       readonly subscribed_symbols?: DecStr;
       readonly last_error?: string | null;
     }[];
+    /** data_config_sha256 the running qp-data reported (null: not reported / older qp-data). */
+    readonly config_sha256?: string | null;
   };
   readonly actors: readonly {
     readonly account_id: string;

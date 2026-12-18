@@ -108,7 +108,7 @@ def build_exec_runtime_config(cfg: PlatformConfig, resolver: SecretResolver | No
         fee_schedule=fee_schedule(cfg),
         accounts=accounts,
         ctl_port=cfg.exec.ctl_port,
-        config_sha256=cfg.raw_sha256,
+        config_sha256=cfg.exec_config_sha256,
         enabled_algos=cfg.exec.enabled_algos,
         max_strategies=cfg.exec.max_strategies,
         refuse_outer_job=cfg.exec.refuse_outer_job,

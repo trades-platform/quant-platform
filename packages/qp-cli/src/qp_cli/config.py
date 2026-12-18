@@ -3,6 +3,10 @@
 Only `secret://<section>/<name>` references may appear for credentials; plaintext tokens/passwords in this
 file are refused. Relative paths are resolved against `[platform].home` (itself relative to the config file).
 
+`<qp_home>/qp.managed.toml` (written only by `qp config`, see `qp_cli.commands.config_write`) is merged over
+it: only the Tier 2-D keys of `MANAGED_KEYS` may appear there, anything else makes `load_config` fail;
+`load_config_layers` keeps the qp.toml layer usable for the repair commands.
+
     [platform]
     env = "sim"                  # "sim" | "live"
     execution_group = "g1"
@@ -69,6 +73,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -79,10 +84,12 @@ from typing import Any, Literal, cast
 import msgspec
 
 from qp_cli.secrets import is_secret_ref
+from qp_contracts.ids import SYMBOL_PATTERN
 from qp_contracts.rules import FeeComponent
 
 _SECRET_KEYS = ("token", "password", "passwd", "secret", "api_key")
 MANAGED_FILE_NAME = "qp.managed.toml"
+MANAGED_SCHEMA_VER = 1
 ZERO_SHA256 = "0" * 64
 ConfigManagement = Literal["off", "terminal_accept", "web_accept"]
 CONFIG_MANAGEMENT_MODES: tuple[ConfigManagement, ...] = ("off", "terminal_accept", "web_accept")
@@ -306,11 +313,15 @@ class PlatformConfig:
     data_config_sha256: str | None = None
     # sha256 of the raw qp.managed.toml bytes; all zeros while the file does not exist.
     managed_sha256: str = ZERO_SHA256
-    # Fingerprint of the exec-scope keys of qp.managed.toml; all zeros while it holds none (overrides are not merged
-    # by this version, so it is always all zeros).
+    # Fingerprint of the exec-scope overrides applied from qp.managed.toml; all zeros while it holds none (no exec-scope
+    # key is web-manageable yet, so it is always all zeros for a config that loads).
     managed_exec_sha256: str = ZERO_SHA256
     # Fingerprint of the effective exec-scope config: everything except [data] (but data.enabled), [web] and [deploy].
     exec_config_sha256: str = ZERO_SHA256
+    # Overrides of qp.managed.toml merged into this config, dotted key -> value (empty for the qp.toml-only layer).
+    managed_values: Mapping[str, Any] = field(default_factory=dict)
+    # Overrides of qp.managed.toml that do not apply under this config (e.g. data.qmt.* while data.source != "qmt").
+    managed_inactive: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
 
     @property
@@ -464,25 +475,308 @@ def _sha256(raw: bytes) -> str:
 
 def with_fingerprints(cfg: PlatformConfig, managed_raw: bytes | None) -> PlatformConfig:
     tree = config_tree(cfg)
+    exec_overrides = {k: v for k, v in cfg.managed_values.items() if _is_exec_scope_key(k)}
     return dataclasses.replace(
         cfg,
         managed_sha256=ZERO_SHA256 if managed_raw is None else _sha256(managed_raw),
-        managed_exec_sha256=ZERO_SHA256,
+        managed_exec_sha256=_sha256(canonical_json(exec_overrides)) if exec_overrides else ZERO_SHA256,
         exec_config_sha256=_sha256(canonical_json(exec_scope_tree(tree))),
         data_config_sha256=_sha256(canonical_json(tree["data"])),
     )
 
 
-def _read_managed(home: Path, warnings: list[str]) -> bytes | None:
+def _is_exec_scope_key(key: str) -> bool:
+    return key == "data.enabled" or key.split(".", 1)[0] in ("platform", "exec", "sim")
+
+
+# ---------------------------------------------------------------------------------------------- qp.managed.toml
+#
+# Machine-written override layer (`qp config stage/apply/revert/rollback`). Only whitelisted keys may appear; they are
+# merged over qp.toml, which is never rewritten by `qp config`. Anything else is a ConfigError for qp-exec and
+# qp-data, while the repair commands still run on the qp.toml layer alone (`load_config_layers`).
+
+_SYMBOL_RE = re.compile(SYMBOL_PATTERN)
+MANAGED_SYMBOLS_MAX = 500
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedKeyDef:
+    key: str
+    kind: Literal["symbols", "int"]
+    lo: int = 0
+    hi: int = 0
+    # (config key, required value): the override only applies while it holds, otherwise it is kept but inactive.
+    when: tuple[str, str] | None = None
+    scope: str = "data"
+    tier: str = "2-D"
+
+
+MANAGED_KEYS: dict[str, ManagedKeyDef] = {
+    d.key: d
+    for d in (
+        ManagedKeyDef("data.symbols", "symbols", 0, MANAGED_SYMBOLS_MAX),
+        ManagedKeyDef("data.allowed_lateness_ms", "int", 0, 10_000),
+        ManagedKeyDef("data.qmt.max_symbols_per_call", "int", 1, 500, when=("data.source", "qmt")),
+        ManagedKeyDef("data.tickflow.final_lag_ms", "int", 0, 3_600_000, when=("data.source", "tickflow")),
+    )
+}
+# Prefixes whose overrides are inactive (kept, never an error) while their condition does not hold.
+_INACTIVE_PREFIXES: tuple[tuple[str, str, str], ...] = (
+    ("data.qmt.", "data.source", "qmt"),
+    ("sim.", "platform.env", "sim"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedIssue:
+    """One reason qp.managed.toml cannot be merged; `key` is what `qp config revert` would remove (None: whole file)."""
+
+    key: str | None
+    code: str
+    message: str
+
+    def to_json(self) -> dict[str, Any]:
+        return {"key": self.key, "code": self.code, "message": self.message, "revertable": self.key is not None}
+
+
+def _revert_hint(key: str) -> str:
+    return f"run `qp config revert {key}` (or `qp config rollback --scope data`)"
+
+
+def check_managed_value(key: str, value: Any) -> Any:
+    """Validate one override value of a whitelisted key (TOML types); ConfigError on a bad value."""
+    d = MANAGED_KEYS[key]
+    if d.kind == "symbols":
+        if not isinstance(value, list) or not all(isinstance(s, str) for s in value):
+            raise ConfigError(f"{key} must be a list of symbols")
+        bad = [s for s in value if not _SYMBOL_RE.fullmatch(s)]
+        if bad:
+            raise ConfigError(f"{key}: invalid symbol {bad[0]!r} (6 digits + .SH/.SZ)")
+        if len(set(value)) != len(value):
+            raise ConfigError(f"{key} must not repeat a symbol")
+        if len(value) > d.hi:
+            raise ConfigError(f"{key} allows at most {d.hi} symbols")
+        return list(value)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{key} must be an integer")
+    if not d.lo <= value <= d.hi:
+        raise ConfigError(f"{key} must be within {d.lo}..{d.hi}")
+    return value
+
+
+def _is_array_of_tables(value: Any) -> bool:
+    return isinstance(value, list) and any(isinstance(v, dict) for v in value)
+
+
+def flatten_managed(doc: Mapping[str, Any], prefix: str = "") -> dict[str, Any]:
+    """Leaf entries of a qp.managed.toml document, dotted key -> value (arrays of tables are one leaf).
+
+    Key segments that are not bare TOML keys are quoted (`sim.instrument_overrides."600519.SH".lot`); `split_key`
+    is the inverse.
+    """
+    out: dict[str, Any] = {}
+    for k, v in doc.items():
+        key = f"{prefix}{_toml_key(k)}"
+        if isinstance(v, dict):
+            out.update(flatten_managed(v, f"{key}."))
+        else:
+            out[key] = v
+    return out
+
+
+_BARE_DOTTED = re.compile(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")
+
+
+def split_key(key: str) -> list[str]:
+    """Segments of a dotted TOML key (quoted segments allowed); ConfigError when it is not one."""
+    if _BARE_DOTTED.fullmatch(key):
+        return key.split(".")
     try:
-        raw = (home / MANAGED_FILE_NAME).read_bytes()
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        warnings.append(f"cannot read {MANAGED_FILE_NAME}: {exc}")
-        return None
-    warnings.append(f"{MANAGED_FILE_NAME} is present but its overrides are not applied by this version")
-    return raw
+        node: Any = tomllib.loads(f"{key} = 0")
+    except tomllib.TOMLDecodeError:
+        raise ConfigError(f"not a TOML key: {key!r}") from None
+    parts: list[str] = []
+    while isinstance(node, dict) and len(node) == 1:
+        (k, node), = node.items()
+        parts.append(k)
+    return parts
+
+
+def _condition(key: str, env: str, source: str) -> tuple[str, str] | None:
+    """The unmet condition that makes an override of `key` inactive, if any."""
+    d = MANAGED_KEYS.get(key)
+    conds = [d.when] if d is not None and d.when is not None else []
+    conds += [(ck, want) for prefix, ck, want in _INACTIVE_PREFIXES if key.startswith(prefix)]
+    for ck, want in conds:
+        got = env if ck == "platform.env" else source
+        if got != want:
+            return ck, want
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedAnalysis:
+    entries: dict[str, Any]
+    overrides: dict[str, Any]
+    inactive: tuple[str, ...]
+    issues: tuple[ManagedIssue, ...]
+
+
+def analyse_managed(doc: Mapping[str, Any], *, env: str, source: str) -> ManagedAnalysis:
+    entries = flatten_managed(doc)
+    overrides: dict[str, Any] = {}
+    inactive: list[str] = []
+    issues: list[ManagedIssue] = []
+    ver = entries.get("schema_ver")
+    if isinstance(ver, bool) or ver != MANAGED_SCHEMA_VER:
+        issues.append(
+            ManagedIssue(
+                "schema_ver",
+                "E_MANAGED_SCHEMA_VER",
+                f"{MANAGED_FILE_NAME}: schema_ver must be {MANAGED_SCHEMA_VER}, got {ver!r}; "
+                f"{_revert_hint('schema_ver')}",
+            )
+        )
+    for key, value in entries.items():
+        if key == "schema_ver":
+            continue
+        if _is_array_of_tables(value):
+            issues.append(
+                ManagedIssue(
+                    key,
+                    "E_MANAGED_ARRAY_TABLE",
+                    f"{MANAGED_FILE_NAME}: [[{key}]] is not allowed (array entries live in qp.toml only); "
+                    f"{_revert_hint(key)}",
+                )
+            )
+            continue
+        if _condition(key, env, source) is not None:
+            inactive.append(key)
+            continue
+        if key not in MANAGED_KEYS:
+            issues.append(
+                ManagedIssue(
+                    key,
+                    "E_MANAGED_FORBIDDEN",
+                    f"{MANAGED_FILE_NAME}: {key} is not a web-managed key (only edit it in qp.toml); "
+                    f"{_revert_hint(key)}",
+                )
+            )
+            continue
+        try:
+            overrides[key] = check_managed_value(key, value)
+        except ConfigError as exc:
+            issues.append(ManagedIssue(key, "E_MANAGED_VALUE", f"{MANAGED_FILE_NAME}: {exc}; {_revert_hint(key)}"))
+    return ManagedAnalysis(entries, overrides, tuple(inactive), tuple(issues))
+
+
+def merge_overrides(doc: Mapping[str, Any], overrides: Mapping[str, Any]) -> dict[str, Any]:
+    """Deep copy of the qp.toml document with each dotted override set (whole-value replacement, lists included)."""
+    out: dict[str, Any] = _deep_copy(doc)
+    for key, value in overrides.items():
+        node = out
+        *parents, leaf = split_key(key)
+        for p in parents:
+            child = node.get(p)
+            if not isinstance(child, dict):
+                child = {}
+                node[p] = child
+            node = child
+        node[leaf] = value
+    return out
+
+
+def _deep_copy(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _deep_copy(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_deep_copy(v) for v in value]
+    return value
+
+
+_BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _toml_key(key: str) -> str:
+    return key if _BARE_KEY.fullmatch(key) else _toml_str(key)
+
+
+def _toml_str(value: str) -> str:
+    out = ['"']
+    for c in value:
+        if c in ('"', "\\"):
+            out.append("\\" + c)
+        elif ord(c) < 0x20 or ord(c) == 0x7F:
+            out.append(f"\\u{ord(c):04X}")
+        else:
+            out.append(c)
+    out.append('"')
+    return "".join(out)
+
+
+def _toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value != value:
+            return "nan"
+        if value in (float("inf"), float("-inf")):
+            return "inf" if value > 0 else "-inf"
+        return repr(value)
+    if isinstance(value, str):
+        return _toml_str(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{_toml_key(k)} = {_toml_value(v)}" for k, v in value.items()) + "}"
+    if hasattr(value, "isoformat"):
+        return str(value.isoformat())
+    raise ConfigError(f"cannot write {type(value).__name__} to {MANAGED_FILE_NAME}")
+
+
+def _render_table(path: list[str], table: Mapping[str, Any], lines: list[str], *, array: bool = False) -> None:
+    scalars = [(k, v) for k, v in table.items() if not isinstance(v, dict) and not _is_array_of_tables(v)]
+    if path and (array or scalars):
+        header = ".".join(_toml_key(p) for p in path)
+        lines.append("")
+        lines.append(f"[[{header}]]" if array else f"[{header}]")
+    lines.extend(f"{_toml_key(k)} = {_toml_value(v)}" for k, v in scalars)
+    for k, v in table.items():
+        if isinstance(v, dict):
+            _render_table([*path, k], v, lines)
+    for k, v in table.items():
+        if _is_array_of_tables(v):
+            for item in v:
+                _render_table([*path, k], item if isinstance(item, dict) else {}, lines, array=True)
+
+
+def render_managed(doc: Mapping[str, Any]) -> bytes:
+    """qp.managed.toml bytes for `doc` (schema_ver first); refuses anything that would not read back identically."""
+    body = {k: v for k, v in doc.items() if k != "schema_ver"}
+    lines = [
+        "# qp.managed.toml - written by `qp config` (web console / terminal). Do not edit by hand:",
+        "# `qp config revert <key>` drops an override, `qp config rollback --scope data` undoes the last change.",
+        f"schema_ver = {_toml_value(doc.get('schema_ver', MANAGED_SCHEMA_VER))}",
+    ]
+    _render_table([], body, lines)
+    out = ("\n".join(lines) + "\n").encode("utf-8")
+    if tomllib.loads(out.decode("utf-8")) != {"schema_ver": doc.get("schema_ver", MANAGED_SCHEMA_VER), **body}:
+        raise ConfigError(f"{MANAGED_FILE_NAME}: rendered document does not read back identically")
+    return out
+
+
+def unflatten(entries: Mapping[str, Any]) -> dict[str, Any]:
+    """Inverse of `flatten_managed` (dotted key -> nested tables)."""
+    out: dict[str, Any] = {}
+    for key, value in entries.items():
+        node = out
+        *parents, leaf = split_key(key)
+        for p in parents:
+            node = node.setdefault(p, {})
+        node[leaf] = value
+    return out
 
 
 def _accounts(ex: Mapping[str, Any]) -> tuple[AccountCfg, ...]:
@@ -717,7 +1011,7 @@ def _web_bool(t: Mapping[str, Any], key: str) -> bool:
     return val
 
 
-def load_config(path: Path) -> PlatformConfig:
+def _read_toml(path: Path) -> tuple[bytes, dict[str, Any]]:
     try:
         raw = path.read_bytes()
         doc = tomllib.loads(raw.decode("utf-8"))
@@ -725,6 +1019,110 @@ def load_config(path: Path) -> PlatformConfig:
         raise ConfigError(f"cannot read {path}: {exc}") from None
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"{path.name}: invalid TOML: {exc}") from None
+    return raw, doc
+
+
+@dataclass(frozen=True, slots=True)
+class LayeredConfig:
+    """qp.toml alone (`base_cfg`) and merged with qp.managed.toml (`merged_cfg`, None when the overlay is invalid).
+
+    Repair commands (`qp config state/revert/discard/rollback`, `qp up/down --web-only`) run on this so that a broken
+    override file never locks the operator out; everything else uses `load_config`, which refuses it.
+    """
+
+    base_cfg: PlatformConfig
+    base_raw: bytes
+    base_doc: dict[str, Any]
+    managed_raw: bytes | None
+    managed_doc: dict[str, Any] | None
+    managed_entries: dict[str, Any]
+    managed_errors: tuple[ManagedIssue, ...]
+    merged_cfg: PlatformConfig | None
+
+    @property
+    def cfg(self) -> PlatformConfig:
+        return self.merged_cfg if self.merged_cfg is not None else self.base_cfg
+
+
+def read_managed_raw(home: Path) -> bytes | None:
+    try:
+        return (home / MANAGED_FILE_NAME).read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def overlay(
+    path: Path, base_raw: bytes, base_doc: Mapping[str, Any], base_cfg: PlatformConfig, managed_raw: bytes | None
+) -> tuple[dict[str, Any] | None, dict[str, Any], tuple[ManagedIssue, ...], PlatformConfig | None]:
+    """(managed doc, entries, issues, merged config) of qp.toml + the given qp.managed.toml bytes (None: absent)."""
+    if managed_raw is None:
+        # No overlay: the merged config is qp.toml alone, so no managed fingerprint may leak from `base_cfg`.
+        bare = dataclasses.replace(base_cfg, managed_values={}, managed_inactive=())
+        return None, {}, (), with_fingerprints(bare, None)
+    try:
+        mdoc = tomllib.loads(managed_raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        issue = ManagedIssue(
+            None,
+            "E_MANAGED_TOML",
+            f"{MANAGED_FILE_NAME}: invalid TOML: {exc}; run `qp config rollback --scope data` to restore the last "
+            "applied version",
+        )
+        return None, {}, (issue,), None
+    found = analyse_managed(mdoc, env=base_cfg.env, source=base_cfg.data.source)
+    if found.issues:
+        return mdoc, found.entries, found.issues, None
+    try:
+        merged = _build(
+            path,
+            base_raw,
+            merge_overrides(base_doc, found.overrides),
+            managed_raw=managed_raw,
+            managed_values=found.overrides,
+            managed_inactive=found.inactive,
+        )
+    except ConfigError as exc:
+        keys = ", ".join(found.overrides) or "(none)"
+        issue = ManagedIssue(None, "E_MANAGED_MERGE", f"qp.toml + {MANAGED_FILE_NAME} (overrides {keys}): {exc}")
+        return mdoc, found.entries, (issue,), None
+    return mdoc, found.entries, (), merged
+
+
+def load_config_layers(path: Path) -> LayeredConfig:
+    """qp.toml must load on its own (ConfigError otherwise); qp.managed.toml problems land in `managed_errors`."""
+    raw, doc = _read_toml(path)
+    probe = _build(path, raw, doc, managed_raw=None)
+    try:
+        managed_raw = read_managed_raw(probe.home)
+    except OSError as exc:
+        issue = ManagedIssue(None, "E_MANAGED_READ", f"cannot read {MANAGED_FILE_NAME}: {exc}")
+        return LayeredConfig(probe, raw, doc, None, None, {}, (issue,), None)
+    base = probe if managed_raw is None else with_fingerprints(probe, managed_raw)
+    mdoc, entries, issues, merged = overlay(path, raw, doc, base, managed_raw)
+    return LayeredConfig(base, raw, doc, managed_raw, mdoc, entries, issues, merged)
+
+
+def describe_managed_errors(issues: tuple[ManagedIssue, ...]) -> str:
+    return "; ".join(i.message for i in issues)
+
+
+def load_config(path: Path) -> PlatformConfig:
+    """qp.toml merged with qp.managed.toml; ConfigError when either is invalid."""
+    layers = load_config_layers(path)
+    if layers.merged_cfg is None:
+        raise ConfigError(describe_managed_errors(layers.managed_errors))
+    return layers.merged_cfg
+
+
+def _build(
+    path: Path,
+    raw: bytes,
+    doc: Mapping[str, Any],
+    *,
+    managed_raw: bytes | None,
+    managed_values: Mapping[str, Any] | None = None,
+    managed_inactive: tuple[str, ...] = (),
+) -> PlatformConfig:
     _check_no_plaintext_secrets(doc, path.name)
     plat = _table(doc, "platform")
     env = _str(plat, "env", where="platform")
@@ -806,7 +1204,6 @@ def load_config(path: Path) -> PlatformConfig:
     if mode not in ("online", "offline"):
         raise ConfigError("deploy.mode must be 'online' or 'offline'")
     management = _choice(web, "config_management", "off", CONFIG_MANAGEMENT_MODES, where="web")
-    managed_raw = _read_managed(home, warnings)
     cfg = PlatformConfig(
         path=path.resolve(),
         env=env,
@@ -828,6 +1225,8 @@ def load_config(path: Path) -> PlatformConfig:
             host_wheels=home / _str(dep, "host_wheels", "wheelhouse/host", where="deploy"),
         ),
         raw_sha256=_sha256(raw),
+        managed_values=dict(managed_values or {}),
+        managed_inactive=managed_inactive,
         warnings=tuple(warnings),
     )
     return with_fingerprints(cfg, managed_raw)

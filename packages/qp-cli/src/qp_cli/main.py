@@ -130,14 +130,35 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(args_list)
 
     from qp_cli import exitcodes
-    from qp_cli.config import ConfigError, load_config
+    from qp_cli.config import ConfigError, describe_managed_errors, load_config, load_config_layers
     from qp_cli.output import note
+
+    # Repair paths run on the qp.toml layer even when qp.managed.toml is broken: `qp config *` (inspect, revert,
+    # rollback, ...) and `qp up/down --web-only` ([web] is never overridden), so the console can always be brought up.
+    if args.cmd == "config" or (args.cmd in ("up", "down") and getattr(args, "web_only", False)):
+        try:
+            layers = load_config_layers(args.config)
+        except ConfigError as exc:
+            note(f"config error: {exc}")
+            return exitcodes.USAGE
+        for warning in layers.cfg.warnings:
+            note(f"config warning: {warning}")
+        if layers.managed_errors:
+            note(f"config warning: qp.managed.toml is not applied: {describe_managed_errors(layers.managed_errors)}")
+        if args.cmd == "config":
+            from qp_cli.commands.config_cmd import run_config
+
+            return run_config(layers, args)
+        from qp_cli.commands.up import run_down, run_up
+
+        return run_up(layers.base_cfg, args) if args.cmd == "up" else run_down(layers.base_cfg, args)
 
     try:
         cfg = load_config(args.config)
     except ConfigError as exc:
         note(f"config error: {exc}")
-        return exitcodes.USAGE
+        # qp-exec supervises qp-data and shows `rc=<code>` as its last exit reason: make a refused config visible.
+        return exitcodes.BOOT_REFUSED if args.cmd == "data" else exitcodes.USAGE
     for warning in cfg.warnings:
         note(f"config warning: {warning}")
 
@@ -163,10 +184,6 @@ def main(argv: list[str] | None = None) -> int:
         from qp_cli.commands.account import run_account
 
         return run_account(cfg, args)
-    if args.cmd == "config":
-        from qp_cli.commands.config_cmd import run_config
-
-        return run_config(cfg, args)
     if args.cmd == "exec":
         from qp_cli.commands import exec as exec_commands
 
