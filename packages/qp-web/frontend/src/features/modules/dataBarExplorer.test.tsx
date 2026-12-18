@@ -166,3 +166,19 @@ describe('cached-bar helpers', () => {
     );
   });
 });
+
+describe('DataBarExplorer defaults from the qp-web settings', () => {
+  it('starts from the configured period, adjust mode, count and symbol picks', () => {
+    const { container } = render(
+      <DataBarExplorer
+        fetchImpl={vi.fn<FetchLike>()}
+        defaults={{ bars_default_count: '200', bars_default_period: '15m', bars_default_adjust: 'FRONT_RATIO', explorer_symbols: ['000001.SZ'] }}
+      />,
+    );
+    const form = screen.getByTestId('data-bars-form');
+    expect((within(form).getByLabelText('周期') as HTMLSelectElement).value).toBe('15m');
+    expect((within(form).getByLabelText('复权') as HTMLSelectElement).value).toBe('FRONT_RATIO');
+    expect((within(form).getByLabelText(/条数/) as HTMLInputElement).value).toBe('200');
+    expect([...container.querySelectorAll('datalist option')].map((o) => o.getAttribute('value'))).toContain('000001.SZ');
+  });
+});

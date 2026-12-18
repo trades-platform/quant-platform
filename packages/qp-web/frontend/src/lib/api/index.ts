@@ -40,3 +40,12 @@ export {
   type DataBarsQuery,
   type DataBarsReply,
 } from './dataBars';
+export {
+  fetchWebSettings,
+  saveWebSettings,
+  settingsFailure,
+  type SettingsFailure,
+  type SettingsReply,
+  type WebSettings,
+  type WebSettingsDoc,
+} from './webSettings';

@@ -28,6 +28,7 @@ import { DataRestartAction } from '@/components/domain/OpsWrites';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { DataBarExplorer } from './DataBarExplorer';
 import { useLink, useView } from '@/hooks/useRealtime';
+import { useWebSettings } from '@/hooks/useWebSettings';
 import { cmpDec, decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
 import type {
@@ -286,6 +287,7 @@ export function ModulesPage() {
   const frame = useViewFrame(slot);
   const stale = frameIsStale(frame.state);
   const life = d?.lifecycle;
+  const webSettings = useWebSettings();
   return (
     <section aria-label="内部模块" className="qp-page">
       <PageMasthead
@@ -433,7 +435,7 @@ export function ModulesPage() {
           <DataTable data={d?.data.sources ?? []} columns={SOURCE_COLUMNS} getRowId={(s) => s.source_id} label="行情源" stale={stale} emptyText="qp-data 未报告任何行情源" />
         </SubSection>
 
-        <DataBarExplorer />
+        <DataBarExplorer key={webSettings?.etag ?? 'defaults'} defaults={webSettings?.settings ?? null} />
 
         <SubSection testId="actors" icon={Cpu} title="账户执行体（actors）" stale={stale} sampleUs={frame.sampleUs}>
           <DataTable data={d?.actors ?? []} columns={ACTOR_COLUMNS} getRowId={(a) => a.account_id} label="账户执行体" stale={stale} emptyText="没有账户执行体" />

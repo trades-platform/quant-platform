@@ -6,6 +6,7 @@ import {
   PanelLeftClose,
   ServerCog,
   ShieldCheck,
+  SlidersHorizontal,
   Workflow,
   type LucideIcon,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ export const NAV_ITEMS: readonly { section: NavSection; to: string; label: strin
   { section: 'accounts', to: '/accounts', label: '账户与门控', icon: Landmark },
   { section: 'modules', to: '/modules', label: '内部模块', icon: ServerCog },
   { section: 'control', to: '/control', label: '运维控制', icon: ShieldCheck },
+  { section: 'settings', to: '/settings', label: '平台配置', icon: SlidersHorizontal },
 ];
 
 export function NavList({ onNavigate }: { onNavigate?: () => void }) {

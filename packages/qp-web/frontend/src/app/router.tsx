@@ -11,6 +11,7 @@ import { ControlPage } from '@/features/control/ControlPage';
 import { ModulesPage } from '@/features/modules/ModulesPage';
 import { OrdersPage } from '@/features/orders/OrdersPage';
 import { OverviewPage } from '@/features/overview/OverviewPage';
+import { SettingsPage } from '@/features/settings/SettingsPage';
 import { StrategiesPage } from '@/features/strategies/StrategiesPage';
 import { StrategyDetailPage } from '@/features/strategy-detail/StrategyDetailPage';
 import { StrategyWizardPage } from '@/features/strategy-wizard/StrategyWizardPage';
@@ -18,7 +19,7 @@ import { matchRoute, type RouteName } from '@/lib/domain';
 
 import { NotFoundPage } from './NotFoundPage';
 
-/** The 8 route groups (10 paths). `/strategies/@<id>` is the unambiguous alias of `/strategies/<id>`. */
+/** The 9 route groups (11 paths). `/strategies/@<id>` is the unambiguous alias of `/strategies/<id>`. */
 export const ROUTE_TABLE: readonly { readonly path: string; readonly name: RouteName }[] = [
   { path: '/', name: 'overview' },
   { path: '/strategies', name: 'strategies' },
@@ -30,6 +31,7 @@ export const ROUTE_TABLE: readonly { readonly path: string; readonly name: Route
   { path: '/orders', name: 'orders' },
   { path: '/modules', name: 'modules' },
   { path: '/control', name: 'control' },
+  { path: '/settings', name: 'settings' },
 ];
 
 /** Parameterised routes re-validate with the shared matcher (id grammar, `@` alias) and fall back to 404. */
@@ -66,6 +68,7 @@ export function AppRoutes() {
       <Route path="/orders" element={<OrdersPage />} />
       <Route path="/modules" element={<ModulesPage />} />
       <Route path="/control" element={<ControlPage />} />
+      <Route path="/settings" element={<SettingsPage />} />
       {import.meta.env.DEV ? <Route path="/__dev/ui" element={<UiShowcase />} /> : null}
       {import.meta.env.DEV ? <Route path="/__dev/states" element={<StatesShowcase />} /> : null}
       <Route path="*" element={<NotFoundRoute />} />

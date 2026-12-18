@@ -45,6 +45,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help='JSON argv of the `qp account` prefix, e.g. ["qp","account","--config","qp.toml"] (onboarding page)',
     )
+    parser.add_argument(
+        "--config-command",
+        type=_argv,
+        default=None,
+        help='JSON argv of the `qp config` prefix, e.g. ["qp","config","--config","qp.toml"] (config overview)',
+    )
     parser.add_argument("--gateway-url", default=None, help="external Gateway workbench URL (plain link)")
     return parser
 
@@ -90,6 +96,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         launch_command=args.exec_command,
         deploy_command=args.deploy_command,
         account_command=args.account_command,
+        config_command=args.config_command,
         gateway_url=args.gateway_url,
     )
     app = create_app(port=args.port, expected=expected, config=config)

@@ -57,7 +57,7 @@ class _ConfigSub:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from qp_cli.commands import account, admin, deploy, up
+    from qp_cli.commands import account, admin, config_cmd, deploy, up
 
     parser = argparse.ArgumentParser(prog="qp", description="quant-platform operations CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -66,6 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     admin.add_parser(wrapped)
     deploy.add_parser(wrapped)
     account.add_parser(wrapped)
+    config_cmd.add_parser(wrapped)
 
     exec_p = wrapped.add_parser("exec", help="execution process (qp-exec)")
     exec_sub = exec_p.add_subparsers(dest="exec_cmd", required=True)
@@ -162,6 +163,10 @@ def main(argv: list[str] | None = None) -> int:
         from qp_cli.commands.account import run_account
 
         return run_account(cfg, args)
+    if args.cmd == "config":
+        from qp_cli.commands.config_cmd import run_config
+
+        return run_config(cfg, args)
     if args.cmd == "exec":
         from qp_cli.commands import exec as exec_commands
 
