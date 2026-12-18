@@ -451,13 +451,13 @@ def _fsync_write(path: Path, data: bytes, *, exclusive: bool = False) -> None:
 
 
 def _fsync_dir(path: Path) -> None:
-    if sys.platform == "win32":
-        return
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    # Directories cannot be opened with os.open for fsync on Windows.
+    if sys.platform != "win32":
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def _replace_config(cfg: PlatformConfig, new_bytes: bytes) -> None:
