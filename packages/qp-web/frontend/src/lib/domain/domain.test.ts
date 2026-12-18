@@ -18,6 +18,8 @@ import {
   computeWizardFingerprint,
   confirmCheck,
   createWizardDraft,
+  DATA_MODULE_HREF,
+  dataSourceHref,
   deployExpect,
   editWizardArtifact,
   editWizardBook,
@@ -38,6 +40,7 @@ import {
   runSerialRestore,
   saveWizardDraft,
   sectionOf,
+  SOURCE_ID_RE,
   STATUS_KINDS,
   STRATEGY_NEW_HREF,
   strategyDeployHref,
@@ -59,6 +62,11 @@ describe('lib/domain router', () => {
       ['/accounts/acc_a', 'account', { accountId: 'acc_a' }],
       ['/orders', 'orders', {}],
       ['/modules', 'modules', {}],
+      ['/modules/data', 'modules-data', {}],
+      ['/modules/data/', 'modules-data', {}],
+      ['/modules/data/sources/tickflow_cn', 'modules-data-source', { sourceId: 'tickflow_cn' }],
+      ['/modules/data/sources/qmt/', 'modules-data-source', { sourceId: 'qmt' }],
+      ['/modules/data/sources/%73im', 'modules-data-source', { sourceId: 'sim' }],
       ['/control', 'control', {}],
       ['/settings', 'settings', {}],
     ];
@@ -74,6 +82,10 @@ describe('lib/domain router', () => {
     expect(STRATEGY_NEW_HREF).toBe('/strategies/new');
     expect(accountHref('acc_a')).toBe('/accounts/acc_a');
     expect(sectionOf('strategy-deploy')).toBe('strategies');
+    expect(sectionOf('modules-data')).toBe('modules');
+    expect(sectionOf('modules-data-source')).toBe('modules');
+    expect(DATA_MODULE_HREF).toBe('/modules/data');
+    expect(dataSourceHref('tickflow_cn')).toBe('/modules/data/sources/tickflow_cn');
     expect(sectionOf('not-found')).toBeNull();
     expect(NAV.map((n) => n.href)).toEqual(['/', '/strategies', '/orders', '/accounts', '/modules', '/control', '/settings']);
   });
@@ -87,6 +99,16 @@ describe('lib/domain router', () => {
       '/strategies/%E0%A4%A',
       `/strategies/${'a'.repeat(65)}`,
       '/accounts/ACC',
+      '/modules/x',
+      '/modules/data/x',
+      '/modules/data/sources',
+      '/modules/data/sources/',
+      '/modules/data/sources//x',
+      '/modules/data/sources/TickFlow',
+      `/modules/data/sources/${'a'.repeat(33)}`,
+      '/modules/data/sources/a%2Fb',
+      '/modules/data/sources/%E0%A4%A',
+      '/modules/data/sources/qmt/extra',
       '/api/meta',
       '/static/x.js',
       '/nope',
@@ -95,6 +117,9 @@ describe('lib/domain router', () => {
     }
     expect(() => strategyHref('1bad')).toThrow(TypeError);
     expect(() => accountHref('Bad')).toThrow(TypeError);
+    expect(() => dataSourceHref('a/b')).toThrow(TypeError);
+    expect(SOURCE_ID_RE.test('tickflow_cn')).toBe(true);
+    expect(SOURCE_ID_RE.test('Tickflow')).toBe(false);
   });
 });
 
