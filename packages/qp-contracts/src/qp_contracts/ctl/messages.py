@@ -27,6 +27,7 @@ CTL_CAPABILITIES: tuple[str, ...] = (
     "audit_receipt",
     "bounded_intents",
     "current_targets",
+    "data_maint",
     "err_detail",
     "long_scope",
     "pause_cancel_open",

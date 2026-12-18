@@ -26,6 +26,8 @@ SHORT_STR_PATTERN = r"^[!-~](?:[ -~]{0,62}[!-~])?$"
 SCOPE_KEY_STR_PATTERN = r"^[!-~](?:[ -~]{0,94}[!-~])?$"
 SHA256_HEX_PATTERN = r"^[0-9a-f]{64}$"
 HEX16_PATTERN = r"^[0-9a-f]{32}$"
+# 8-byte digest as 16 lowercase hex digits (qp-data history block digests).
+HEX8_PATTERN = r"^[0-9a-f]{16}$"
 RUN_ID_PATTERN = r"^[1-9][0-9]{0,17}:[1-9][0-9]{0,17}$"
 REQUEST_KEY_PATTERN = r"^[A-Za-z0-9_.:-]{1,128}$"
 
@@ -43,6 +45,7 @@ ShortStr = Annotated[str, Meta(pattern=SHORT_STR_PATTERN)]
 ScopeKeyStr = Annotated[str, Meta(pattern=SCOPE_KEY_STR_PATTERN)]
 Sha256Hex = Annotated[str, Meta(pattern=SHA256_HEX_PATTERN)]
 Hex16 = Annotated[str, Meta(pattern=HEX16_PATTERN)]
+Hex8 = Annotated[str, Meta(pattern=HEX8_PATTERN)]
 RunId = Annotated[str, Meta(pattern=RUN_ID_PATTERN)]
 SessionGen = Annotated[str, Meta(pattern=RUN_ID_PATTERN)]
 RequestKey = Annotated[str, Meta(pattern=REQUEST_KEY_PATTERN)]
@@ -67,6 +70,7 @@ IdKind = Literal[
     "short_str",
     "sha256_hex",
     "hex16",
+    "hex8",
     "run_id",
     "session_gen",
     "request_key",
@@ -86,6 +90,7 @@ _PATTERNS: dict[IdKind, re.Pattern[str]] = {
     "short_str": re.compile(SHORT_STR_PATTERN, re.ASCII),
     "sha256_hex": re.compile(SHA256_HEX_PATTERN, re.ASCII),
     "hex16": re.compile(HEX16_PATTERN, re.ASCII),
+    "hex8": re.compile(HEX8_PATTERN, re.ASCII),
     "run_id": re.compile(RUN_ID_PATTERN, re.ASCII),
     "session_gen": re.compile(RUN_ID_PATTERN, re.ASCII),
     "request_key": re.compile(REQUEST_KEY_PATTERN, re.ASCII),

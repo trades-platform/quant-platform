@@ -11,7 +11,7 @@ import msgspec
 from msgspec import Meta
 
 from qp_contracts.ctl.scope import Scope, ScopeKind, format_scope_key
-from qp_contracts.enums import FreezeReason, PauseKind
+from qp_contracts.enums import BarPeriod, FreezeReason, PauseKind
 from qp_contracts.ids import (
     AccountId,
     BookId,
@@ -25,9 +25,11 @@ from qp_contracts.ids import (
     ScopeKeyStr,
     Sha256Hex,
     ShortStr,
+    SourceId,
     StrategyId,
     Symbol,
     TargetId,
+    TradingDay,
 )
 from qp_contracts.model.base import QpStruct
 from qp_contracts.model.ctl_views import (
@@ -56,6 +58,7 @@ from qp_contracts.model.ctl_views import (
     StrategySessionsView,
     TargetDetailView,
 )
+from qp_contracts.model.data_inspect import DataMaintAdjustMode, DataMaintOp, maint_range_error
 from qp_contracts.model.target import BookConfig, GenerationSpec
 
 CtlTopic = Literal[
@@ -286,6 +289,30 @@ class DataRestartParams(StrictParams, frozen=True, kw_only=True):
     reason: ShortStr
 
 
+class DataMaintParams(StrictParams, frozen=True, kw_only=True):
+    """Verify or prefetch whole finalised history days of one series of the bound SIGNAL source.
+
+    Pinned to the qp-data instance seen in `runtime_info.data` (`run_id` + `feed_instance`). The day range must be
+    real calendar days within the per-period span limit; `end_day < D` is checked by qp-data.
+    """
+
+    run_id: RunId
+    feed_instance: ShortStr
+    op: DataMaintOp
+    source_id: SourceId
+    symbol: Symbol
+    period: BarPeriod
+    adjust_mode: DataMaintAdjustMode
+    start_day: TradingDay
+    end_day: TradingDay
+    reason: ShortStr
+
+    def __post_init__(self) -> None:
+        err = maint_range_error(self.period, self.start_day, self.end_day)
+        if err is not None:
+            raise ValueError(err)
+
+
 class PauseParams(StrictParams, frozen=True, kw_only=True):
     cancel_open: bool = False
     reason: ShortStr
@@ -359,6 +386,7 @@ RECEIPT_FIELD_BY_ACTION: Mapping[str, str] = MappingProxyType(
         "unfreeze": "barrier",
         "withdraw": "ok",
         "data_restart": "ok",
+        "data_maint": "accepted",
         "shutdown_abort": "ok",
         "shutdown_verify": "ok",
     }
@@ -431,6 +459,7 @@ _ACCOUNT_DB: _ScopeRule = (frozenset({"ACCOUNT"}), "DB")
 _SYMBOL_DB: _ScopeRule = (frozenset({"SYMBOL"}), "DB")
 _LONG_OP: tuple[bool, bool] = (True, True)
 _CLI_ONLY: tuple[bool, bool] = (False, False)
+_LONG_OP_CLI: tuple[bool, bool] = (True, False)
 
 
 def _rd(name: str, params: type[msgspec.Struct], result: type[msgspec.Struct]) -> tuple[str, ActionSpec]:
@@ -490,6 +519,8 @@ ACTIONS: Mapping[str, ActionSpec] = MappingProxyType(
             _wr("strat_restart", StratStopParams, AcceptedOpResult, "cas", scope=_STRATEGY, flags=_LONG_OP),
             _wr("withdraw", WithdrawParams, OkResult, "cas", scope=(frozenset({"BOOK"}), "PARAMS")),
             _wr("data_restart", DataRestartParams, OkResult, "cas", scope=_FIXED_GLOBAL),
+            # Web route lands together with the qp-web write path; CLI-only until then.
+            _wr("data_maint", DataMaintParams, AcceptedOpResult, "cas", scope=_FIXED_GLOBAL, flags=_LONG_OP_CLI),
             _wr("pause", PauseParams, PauseResult, "state", scope=(_PAUSE_SCOPES, "CHOSEN")),
             _wr("freeze", FreezeParams, FreezeAck, "state", scope=(frozenset({"ACCOUNT", "SYMBOL"}), "PARAMS")),
             _wr("resume", ResumeParams, PauseResult, "cas", scope=_PAUSE_DB),

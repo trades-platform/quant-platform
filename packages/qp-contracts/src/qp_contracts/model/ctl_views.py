@@ -172,6 +172,18 @@ class DataSourceHealthView(QpStruct, frozen=True, kw_only=True):
     last_error: ShortStr | None = None
 
 
+class DataCacheBriefView(QpStruct, frozen=True, kw_only=True):
+    """Fixed-size qp-data cache counters carried on the 1 Hz health frame (the full inventory is a DataFeed read)."""
+
+    history_rows: NonNegI64
+    history_max_rows: NonNegI64
+    digests: NonNegI64
+    max_digests: NonNegI64
+    live_series: NonNegI64
+    staging_blocks: NonNegI64
+    loader_inflight: NonNegI64
+
+
 class RuntimeDataView(QpStruct, frozen=True, kw_only=True):
     obs: ObsStatus
     proc_state: ProcState
@@ -180,6 +192,10 @@ class RuntimeDataView(QpStruct, frozen=True, kw_only=True):
     sources: tuple[DataSourceHealthView, ...] = ()
     # Fingerprint of the data config the reporting qp-data instance runs with (None: not reported / older qp-data).
     config_sha256: Sha256Hex | None = None
+    # Optional, absent from older qp-data: the DataFeed instance, cache counters, and the maintenance ops it serves.
+    feed_instance: ShortStr | None = None
+    cache: DataCacheBriefView | None = None
+    maint_ops: tuple[ShortStr, ...] = ()
 
 
 class ActorRuntimeView(QpStruct, frozen=True, kw_only=True):

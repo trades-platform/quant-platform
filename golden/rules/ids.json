@@ -156,6 +156,21 @@
       "value": "0123456789abcde"
     },
     {
+      "kind": "hex8",
+      "valid": true,
+      "value": "0123456789abcdef"
+    },
+    {
+      "kind": "hex8",
+      "valid": false,
+      "value": "0123456789ABCDEF"
+    },
+    {
+      "kind": "hex8",
+      "valid": false,
+      "value": "0123456789abcdef0123456789abcdef"
+    },
+    {
       "kind": "run_id",
       "valid": true,
       "value": "1:1"

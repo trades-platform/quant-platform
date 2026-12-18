@@ -120,6 +120,19 @@
     {
       "idempotency": "cas",
       "kind": "write",
+      "long_op": true,
+      "name": "data_maint",
+      "params_type": "DataMaintParams",
+      "result_type": "AcceptedOpResult",
+      "scope_kinds": [
+        "GLOBAL"
+      ],
+      "scope_source": "FIXED_GLOBAL",
+      "web_allowed": false
+    },
+    {
+      "idempotency": "cas",
+      "kind": "write",
       "long_op": false,
       "name": "data_restart",
       "params_type": "DataRestartParams",
@@ -544,5 +557,5 @@
       "web_allowed": true
     }
   ],
-  "count": 41
+  "count": 42
 }
