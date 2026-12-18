@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -218,3 +219,116 @@ def test_data_run_executes_stdin_commands_and_answers_on_stdout(tmp_path: Path, 
     assert maint[1].code in ("E_NO_SOURCE", "E_CALENDAR")
     health = [f for f in frames if isinstance(f, HealthFrame)]
     assert health and health[0].maint_ops == ("VERIFY", "PREFETCH")
+
+
+class _StdinPipe:
+    """Stands in for qp-data's stdin: complete lines go to the command hook `qp data run` installed."""
+
+    def __init__(self, hooks: list[Any], *, fail: BaseException | None = None, stall: bool = False) -> None:
+        self.hooks, self.fail, self.stall = hooks, fail, stall
+        self.buf = b""
+        self.lines: list[bytes] = []
+
+    def write(self, data: bytes) -> None:
+        self.buf += data
+        while b"\n" in self.buf:
+            line, self.buf = self.buf.split(b"\n", 1)
+            self.lines.append(line)
+            if self.hooks:
+                self.hooks[0](line)
+
+    async def drain(self) -> None:
+        if self.fail is not None:
+            raise self.fail
+        if self.stall:
+            await asyncio.sleep(3600)
+
+
+def _maint_params(feed_instance: str, **kw: Any) -> Any:
+    from qp_contracts.ctl.actions import DataMaintParams
+
+    base: dict[str, Any] = {
+        "run_id": "1:1",
+        "feed_instance": feed_instance,
+        "op": "VERIFY",
+        "source_id": "tickflow",
+        "symbol": "600519.SH",
+        "period": "1d",
+        "adjust_mode": "NONE",
+        "start_day": "20260301",
+        "end_day": "20260331",
+        "reason": "check",
+    }
+    return DataMaintParams(**{**base, **kw})
+
+
+def test_exec_maint_port_relays_commands_to_the_ready_instance_and_answers_back(
+    tmp_path: Path, write_sim_config: Any
+) -> None:
+    from collections.abc import Callable
+
+    from qp_cli.commands.exec import StdinMaintPort
+    from qp_exec.app import DataMaintPort, MaintOutcome
+
+    cfg = load_config(write_sim_config(tmp_path))
+    acks: list[tuple[str, str]] = []
+    results: list[MaintOutcome] = []
+    failures: list[tuple[str, str]] = []
+    port = StdinMaintPort()
+    _typed: DataMaintPort = port
+    port.set_handlers(lambda o, i: acks.append((o, i)), results.append, lambda o, d: failures.append((o, d)))
+    op_id = "dm-" + "7" * 24
+
+    async def main() -> tuple[list[FeedEndpoint], _StdinPipe, bool]:
+        stop = asyncio.Event()
+        hooks: list[Callable[[bytes], None]] = []
+        out = asyncio.StreamReader()
+        stdin = _StdinPipe(hooks)
+        ready: list[FeedEndpoint] = []
+        channel = asyncio.ensure_future(make_data_channel(DataHealth(), port)(out, stdin, ready.append))  # type: ignore[arg-type]
+        task = asyncio.ensure_future(
+            run_data(cfg, resolver=None, write_fn=out.feed_data, stop=stop, tick_s=0.05, start_stdin=hooks.append)
+        )
+        while not (ready and hooks):
+            await asyncio.sleep(0.01)
+        instance = ready[0].instance
+        assert port.bound_instance == instance
+        assert port.submit(op_id, "qpd-elsewhere", _maint_params("qpd-elsewhere")) is False
+        assert port.submit(op_id, instance, _maint_params(instance)) is True
+        while not results:
+            await asyncio.sleep(0.02)
+        stop.set()
+        assert await asyncio.wait_for(task, 10) == exitcodes.OK
+        out.feed_eof()
+        await asyncio.wait_for(channel, 5)
+        return ready, stdin, port.submit(op_id, instance, _maint_params(instance))
+
+    ready, stdin, after_exit = asyncio.run(main())
+    instance = ready[0].instance
+    assert len(ready) == 1 and failures == [] and after_exit is False and port.bound_instance is None
+    assert len(stdin.lines) == 1 and json.loads(stdin.lines[0])["feed_instance"] == instance
+    assert acks == [(op_id, instance)]
+    assert [(r.op_id, r.feed_instance, r.state) for r in results] == [(op_id, instance, "FAILED")]
+    assert results[0].code in ("E_NO_SOURCE", "E_CALENDAR")
+
+
+def test_exec_maint_port_fails_a_command_its_pipe_cannot_carry_and_drops_the_writer() -> None:
+    from qp_cli.commands.exec import StdinMaintPort
+
+    async def run(stdin: _StdinPipe) -> tuple[list[tuple[str, str]], StdinMaintPort]:
+        failures: list[tuple[str, str]] = []
+        port = StdinMaintPort(drain_timeout_s=0.05)
+        port.set_handlers(lambda o, i: None, lambda r: None, lambda o, d: failures.append((o, d)))
+        port.bind(stdin, "qpd-a")  # type: ignore[arg-type]
+        port.cancel("dm-" + "1" * 24)  # best effort: never reported
+        await asyncio.sleep(0.2)
+        assert failures == [] and port.bound_instance is None
+        port.bind(stdin, "qpd-a")  # type: ignore[arg-type]
+        assert port.submit("dm-" + "2" * 24, "qpd-a", _maint_params("qpd-a"))
+        await asyncio.sleep(0.2)
+        return failures, port
+
+    broken, port = asyncio.run(run(_StdinPipe([], fail=BrokenPipeError())))
+    assert broken == [("dm-" + "2" * 24, "BrokenPipeError")] and port.bound_instance is None
+    stalled, _ = asyncio.run(run(_StdinPipe([], stall=True)))
+    assert stalled == [("dm-" + "2" * 24, "TimeoutError")]

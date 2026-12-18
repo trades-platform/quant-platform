@@ -69,6 +69,8 @@ class FakeHooks:
     committed: list[CommittedWrite] = field(default_factory=list)
     run_ids: dict[str, str] = field(default_factory=dict)
     data_run: str | None = None
+    data_instance: str | None = None
+    maint_ops: tuple[str, ...] = ("VERIFY", "PREFETCH")
     quiet_blockers: list[str] = field(default_factory=list)
     scans: int = 0
     session_live: bool = True
@@ -101,6 +103,12 @@ class FakeHooks:
 
     def data_run_id(self) -> str | None:
         return self.data_run
+
+    def data_feed_instance(self) -> str | None:
+        return self.data_instance
+
+    def data_maint_ops(self) -> tuple[str, ...]:
+        return self.maint_ops
 
     def after_write(self, committed: CommittedWrite) -> None:
         self.committed.append(committed)

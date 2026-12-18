@@ -23,6 +23,7 @@ from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from qp_contracts.ctl.actions import DataMaintParams
 from qp_contracts.ctl.messages import CtlLimits
 from qp_contracts.ctl.server import CtlServerIdentity
 from qp_contracts.enums import ExecLifecycleState, ExecState, FreezeReason, Readiness
@@ -57,12 +58,13 @@ from qp_exec.app.children import (
     StrategyLauncher,
 )
 from qp_exec.app.config import ExecRuntimeConfig
+from qp_exec.app.data_maint import DataMaintRelay
 from qp_exec.app.drain import ScanResult, broker_scan, stable
 from qp_exec.app.intake import IntakeDeps, TargetIntake
 from qp_exec.app.job import JobGuard, process_create_us
 from qp_exec.app.ops import OpsDeps, StrategyOps
 from qp_exec.app.pump import ActorHost, HostOptions, QuoteRelay, RelayingSource
-from qp_exec.app.seams import DataHealthSource, MonitorFactory, ReconMonitor
+from qp_exec.app.seams import DataHealthSource, DataMaintPort, MonitorFactory, ReconMonitor
 from qp_exec.app.status import STARTING, ExecStatus, StatusFileWriter
 from qp_exec.ctl import (
     CTL_SERVER_CAPABILITIES,
@@ -123,6 +125,7 @@ class RuntimePorts:
     broker_start: Literal["STORED", "EARLIEST"] = "STORED"
     monitor_factory: MonitorFactory | None = None
     data_health: DataHealthSource | None = None
+    data_maint: DataMaintPort | None = None
 
 
 class FactRouter:
@@ -346,11 +349,16 @@ class ExecRuntime:
                 on_ready=self._on_feed_ready,
                 options=DataChildOptions(j.boot_seq, ports.data_channel, on_exit=self._on_data_exit),
             )
+        maint = None
+        if data is not None and ports.data_maint is not None:
+            maint = DataMaintRelay(j, bus, alerts, ports.data_maint)
         service = CtlService(j, self, bus, clock=self.clock)
         ctl = CtlServer(
             service, self.ctl_identity, clock=self.clock, options=CtlServerOptions(cfg.ctl_host, cfg.ctl_port)
         )
-        self._components = _Components(ref, relay, bus, alerts, hub, hosts, intake, ops, children, data, ctl, service)
+        self._components = _Components(
+            ref, relay, bus, alerts, hub, hosts, intake, ops, children, data, ctl, service, maint
+        )
         router = FactRouter(actors, self._wire_domain(), self._on_identity_mismatch, self._on_fact_applied)
         if isinstance(broker, _SegmentSeedable):
             persisted_segments = {
@@ -472,6 +480,8 @@ class ExecRuntime:
             await comp.ops.drain_tasks()
             with contextlib.suppress(Exception):
                 await comp.children.terminate_all()
+            if comp.maint is not None:
+                comp.maint.close()
             if comp.data is not None:
                 with contextlib.suppress(Exception):
                     await comp.data.stop()
@@ -581,6 +591,8 @@ class ExecRuntime:
         """The qp-data process exited: its last health frame no longer describes any running instance."""
         if self.ports.data_health is not None:
             self.ports.data_health.clear()
+        if self.c.maint is not None:
+            self.c.maint.on_data_exit()
         self.c.bus.publish("module_changed", ("data",))
 
     # ------------------------------------------------------------------ link.TargetHandler
@@ -715,15 +727,27 @@ class ExecRuntime:
         data = self.c.data
         return None if data is None else data.status.run_id
 
+    def data_feed_instance(self) -> str | None:
+        data = self.c.data
+        if data is None or data.status.state != "LIVE" or data.status.feed is None:
+            return None
+        return data.status.feed.instance
+
+    def data_maint_ops(self) -> tuple[str, ...]:
+        instance = self.data_feed_instance()
+        health = self.ports.data_health
+        frame = None if health is None or self.c.maint is None else health.runtime_data()
+        if instance is None or frame is None or frame.feed_instance != instance:
+            return ()
+        return tuple(frame.maint_ops)
+
     def after_write(self, committed: CommittedWrite) -> None:
         action = committed.action
         result = committed.result.result
         if action in ("shutdown", "shutdown_abort"):
             self.status.publish(lifecycle_state=self.lifecycle_state())
         if action == "shutdown":
-            attempt = result.get("shutdown_attempt")
-            if isinstance(attempt, int):
-                self._start_drain(attempt)
+            self._after_shutdown(result.get("shutdown_attempt"))
         elif action == "shutdown_abort" and self._drain_task is not None:
             self._drain_task.cancel()
             self._drain_task = None
@@ -739,6 +763,16 @@ class ExecRuntime:
             self._pause_cleanup(committed)
         elif action == "data_restart" and self.c.data is not None:
             self.c.data.request_restart()
+        elif action == "data_maint" and self.c.maint is not None:
+            op_id = result.get("operation_id")
+            if isinstance(op_id, str) and isinstance(committed.params, DataMaintParams):
+                self.c.maint.start(op_id, committed.params)
+
+    def _after_shutdown(self, attempt: object) -> None:
+        if isinstance(attempt, int):
+            self._start_drain(attempt)
+        if self.c.maint is not None:
+            self.c.maint.on_shutdown()
 
     def _pause_cleanup(self, committed: CommittedWrite) -> None:
         scope = committed.scope
@@ -816,6 +850,8 @@ class ExecRuntime:
             host.actor.set_stopped()
         await comp.ops.drain_tasks()
         await comp.children.terminate_all()
+        if comp.maint is not None:
+            comp.maint.close()
         if comp.data is not None:
             await comp.data.stop()
         comp.hub.close_all()
@@ -849,3 +885,4 @@ class _Components:
     data: DataChild | None
     ctl: CtlServer
     service: CtlService
+    maint: DataMaintRelay | None = None

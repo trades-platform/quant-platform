@@ -12,6 +12,7 @@ from qp_exec.journal.rows import as_int, as_opt_int, as_opt_str, as_str, fetch_a
 ACTIVE_STATES = ("ACCEPTED", "RUNNING")
 TERMINAL_STATES = ("SUCCEEDED", "FAILED", "TIMED_OUT", "INTERRUPTED")
 SHUTDOWN_ACTION = "shutdown"
+DATA_MAINT_ACTION = "data_maint"
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +77,11 @@ def active_shutdown(conn: sqlite3.Connection) -> LongOp | None:
     return None if row is None else _row(row)
 
 
+def active_data_maint(conn: sqlite3.Connection) -> LongOp | None:
+    """The single active qp-data maintenance operation, if any."""
+    return next((op for op in list_unfinished(conn) if op.action == DATA_MAINT_ACTION), None)
+
+
 def list_unfinished(conn: sqlite3.Connection) -> list[LongOp]:
     return [_row(r) for r in fetch_all(conn, _SELECT + "WHERE state IN ('ACCEPTED','RUNNING') ORDER BY created_us")]
 
@@ -90,6 +96,10 @@ def ensure_not_busy(conn: sqlite3.Connection, spec: LongOpSpec) -> None:
         busy = active_shutdown(conn)
         if busy is not None:
             raise BusyError("shutdown already in progress", busy.operation_id)
+    if spec.action == DATA_MAINT_ACTION:
+        busy = active_data_maint(conn)
+        if busy is not None:
+            raise BusyError("a qp-data maintenance operation is already active", busy.operation_id)
 
 
 def accept(uow: UnitOfWork, spec: LongOpSpec, accept_audit_id: int) -> LongOp:

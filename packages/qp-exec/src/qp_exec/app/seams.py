@@ -4,6 +4,7 @@
   the runtime hands out here (`ExecControlAdapter` = close-only `ExecControlPort`, `LedgerReadAdapter` =
   `LedgerReadPort` over independent read-only journal connections).
 - `DataHealthSource`: the latest qp-data stdio `health` frame, projected to contract views.
+- `DataMaintPort`: maintenance commands to qp-data over its stdin, answers back through handlers.
 """
 
 from __future__ import annotations
@@ -11,8 +12,10 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Protocol, TypeVar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal, Protocol, TypeVar
 
+from qp_contracts.ctl.actions import DataMaintParams
 from qp_contracts.enums import FreezeReason
 from qp_contracts.ids import AccountId
 from qp_contracts.model.ctl_views import (
@@ -63,6 +66,46 @@ class DataHealthSource(Protocol):
 
     def decode_counters(self) -> tuple[int, int]:
         """`(rejected lines, unknown-kind frames)` on the stdio channel since qp-exec started."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class MaintOutcome:
+    """A qp-data `maint_result`, as the relay needs it."""
+
+    op_id: str
+    feed_instance: str
+    state: Literal["SUCCEEDED", "FAILED"]
+    summary: str
+    conflicts: int
+    code: str | None = None
+
+
+MaintAckHandler = Callable[[str, str], None]
+MaintResultHandler = Callable[[MaintOutcome], None]
+MaintFailureHandler = Callable[[str, str], None]
+
+
+class DataMaintPort(Protocol):
+    """qp-exec -> qp-data maintenance commands over the child's stdin (implemented by the assembly root).
+
+    The port is bound to the writer and feed instance of the live qp-data process; it never resends anything.
+    """
+
+    def set_handlers(
+        self, on_ack: MaintAckHandler, on_result: MaintResultHandler, on_failure: MaintFailureHandler
+    ) -> None: ...
+
+    def submit(self, op_id: str, feed_instance: str, params: DataMaintParams) -> bool:
+        """Queue the command for the bound instance; False when no writer is bound to `feed_instance`."""
+        ...
+
+    def cancel(self, op_id: str) -> None:
+        """Best effort: ask qp-data to stop `op_id` between chunks."""
+        ...
+
+    def invalidate(self) -> None:
+        """The process exited: drop the writer; nothing is written until the next instance is ready."""
         ...
 
 

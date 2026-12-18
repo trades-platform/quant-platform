@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import errno
 import importlib
+import json
 import logging
 import signal
 import sys
@@ -33,6 +34,7 @@ from qp_cli.config import PlatformConfig
 from qp_cli.deploy.builder import env_python
 from qp_cli.output import note
 from qp_cli.secrets import SecretResolver, SectionedSecrets, is_secret_ref
+from qp_contracts.ctl.actions import DataMaintParams
 from qp_contracts.enums import AccountType, InstrumentClass, OrderBiz
 from qp_contracts.link.messages import FeedEndpoint
 from qp_contracts.model.ctl_views import DataSubscriberView, RuntimeDataView
@@ -47,6 +49,7 @@ from qp_exec.app import (
     ExecRuntime,
     ExecRuntimeConfig,
     LaunchSpec,
+    MaintOutcome,
     MonitorFactory,
     OuterJobError,
     RuntimePorts,
@@ -196,25 +199,134 @@ class DataHealth:
         return self.rejected, self.unknown
 
 
-def make_data_channel(health: DataHealth) -> Callable[..., Awaitable[None]]:
+MaintAck = Callable[[str, str], None]
+MaintResult = Callable[[MaintOutcome], None]
+MaintFailure = Callable[[str, str], None]
+
+
+class StdinMaintPort:
+    """`qp_exec.app.DataMaintPort` over the stdin of the live qp-data process (doc/05 §2.8).
+
+    Bound to one process's writer and feed instance between its `ready` frame and its exit; commands for any other
+    instance are refused. A single task writes the queued lines in order and waits at most `drain_timeout_s` for each
+    to drain: a broken or stuck pipe fails the command (`on_failure`) and drops the writer. Nothing is ever resent.
+    """
+
+    def __init__(self, *, drain_timeout_s: float = 2.0) -> None:
+        self._drain_timeout_s = drain_timeout_s
+        self._writer: asyncio.StreamWriter | None = None
+        self._instance: str | None = None
+        self._queue: asyncio.Queue[tuple[str, bytes, bool]] | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._on_ack: MaintAck | None = None
+        self._on_result: MaintResult | None = None
+        self._on_failure: MaintFailure | None = None
+
+    @property
+    def bound_instance(self) -> str | None:
+        return self._instance
+
+    def set_handlers(self, on_ack: MaintAck, on_result: MaintResult, on_failure: MaintFailure) -> None:
+        self._on_ack, self._on_result, self._on_failure = on_ack, on_result, on_failure
+
+    def bind(self, writer: asyncio.StreamWriter, feed_instance: str) -> None:
+        self.invalidate()
+        queue: asyncio.Queue[tuple[str, bytes, bool]] = asyncio.Queue()
+        self._writer, self._instance, self._queue = writer, feed_instance, queue
+        self._task = asyncio.get_running_loop().create_task(self._pump(writer, queue))
+
+    def unbind(self, writer: asyncio.StreamWriter) -> None:
+        if self._writer is writer:
+            self.invalidate()
+
+    def submit(self, op_id: str, feed_instance: str, params: DataMaintParams) -> bool:
+        if self._queue is None or feed_instance != self._instance:
+            return False
+        cmd = {
+            "kind": "maint",
+            "op_id": op_id,
+            "feed_instance": feed_instance,
+            "op": params.op,
+            "source_id": params.source_id,
+            "symbol": params.symbol,
+            "period": params.period,
+            "adjust_mode": params.adjust_mode,
+            "start_day": params.start_day,
+            "end_day": params.end_day,
+        }
+        self._queue.put_nowait((op_id, _command_line(cmd), False))
+        return True
+
+    def cancel(self, op_id: str) -> None:
+        if self._queue is not None:
+            self._queue.put_nowait((op_id, _command_line({"kind": "maint_cancel", "op_id": op_id}), True))
+
+    def invalidate(self) -> None:
+        task, self._task = self._task, None
+        self._writer = self._instance = self._queue = None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+
+    def on_frame(self, frame: Any) -> None:
+        """A `maint_ack` / `maint_result` frame read from the bound process's stdout."""
+        from qp_data.service.stdio_health import MaintAckFrame, MaintResultFrame
+
+        if isinstance(frame, MaintAckFrame) and self._on_ack is not None:
+            self._on_ack(frame.op_id, frame.feed_instance)
+        elif isinstance(frame, MaintResultFrame) and self._on_result is not None:
+            counts = dict(frame.counts)
+            self._on_result(
+                MaintOutcome(
+                    frame.op_id, frame.feed_instance, frame.state, frame.summary, counts.get("conflict", 0), frame.code
+                )
+            )
+
+    async def _pump(self, writer: asyncio.StreamWriter, queue: asyncio.Queue[tuple[str, bytes, bool]]) -> None:
+        while True:
+            op_id, line, best_effort = await queue.get()
+            try:
+                writer.write(line)
+                await asyncio.wait_for(writer.drain(), self._drain_timeout_s)
+            except (OSError, RuntimeError, TimeoutError) as exc:
+                _LOG.warning("qp-data stdin: %s not delivered (%s)", op_id, type(exc).__name__)
+                if self._writer is writer:
+                    self.invalidate()
+                if not best_effort and self._on_failure is not None:
+                    self._on_failure(op_id, type(exc).__name__)
+                return
+
+
+def _command_line(cmd: dict[str, str]) -> bytes:
+    return json.dumps(cmd, separators=(",", ":"), ensure_ascii=True).encode("ascii") + b"\n"
+
+
+def make_data_channel(health: DataHealth, maint: StdinMaintPort | None = None) -> Callable[..., Awaitable[None]]:
     from qp_data.service.stdio_health import HealthFrame, ReadyFrame, StdioFrameDecoder
 
     async def channel(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, ready: DataReady) -> None:
         # One decoder per process; each refused line is dropped alone and the rest of the chunk still decodes.
         dec = StdioFrameDecoder()
-        while chunk := await reader.read(65536):
-            rejected, unknown = dec.rejected, dec.unknown
-            frames = dec.feed(chunk)
-            if dec.rejected != rejected or dec.unknown != unknown:
-                health.rejected += dec.rejected - rejected
-                health.unknown += dec.unknown - unknown
-                _LOG.warning("qp-data stdio: dropped a control line (%s)", dec.last_error)
-            for fr in frames:
-                if isinstance(fr, ReadyFrame):
-                    ready(FeedEndpoint(addr=fr.feed_addr, instance=fr.feed_instance))
-                elif isinstance(fr, HealthFrame):
-                    health.latest = fr
-                    health.frames += 1
+        try:
+            while chunk := await reader.read(65536):
+                rejected, unknown = dec.rejected, dec.unknown
+                frames = dec.feed(chunk)
+                if dec.rejected != rejected or dec.unknown != unknown:
+                    health.rejected += dec.rejected - rejected
+                    health.unknown += dec.unknown - unknown
+                    _LOG.warning("qp-data stdio: dropped a control line (%s)", dec.last_error)
+                for fr in frames:
+                    if isinstance(fr, ReadyFrame):
+                        if maint is not None:
+                            maint.bind(writer, fr.feed_instance)
+                        ready(FeedEndpoint(addr=fr.feed_addr, instance=fr.feed_instance))
+                    elif isinstance(fr, HealthFrame):
+                        health.latest = fr
+                        health.frames += 1
+                    elif maint is not None:  # maint_ack / maint_result
+                        maint.on_frame(fr)
+        finally:
+            if maint is not None:
+                maint.unbind(writer)
 
     return channel
 
@@ -360,10 +472,12 @@ def build_ports(
     use_data = cfg.data.enabled if with_data is None else with_data
     data_kw: dict[str, Any] = {}
     if use_data:
+        maint = StdinMaintPort()
         data_kw = {
             "data_launch": data_launch_spec(cfg),
-            "data_channel": make_data_channel(health),
+            "data_channel": make_data_channel(health, maint),
             "data_health": health,
+            "data_maint": maint,
         }
     strat_launcher = launcher or EnvLauncher(cfg.home, cfg.log_dir, journal_env_lookup(holder))
     if cfg.is_sim:

@@ -606,3 +606,60 @@ def test_a_repeated_op_id_while_starting_is_acknowledged_not_queued() -> None:
         assert kinds.count("MaintAckFrame") == 2 and kinds.count("MaintResultFrame") == 1
 
     asyncio.run(scenario())
+
+
+def test_maintenance_never_disturbs_strategy_subscribers_or_their_bars() -> None:
+    """VERIFY / PREFETCH (including a vendor revision) leave a subscribed strategy's link and reads untouched."""
+    from qp_contracts.model.trigger import FeedStatus, WindowClose
+    from qp_data.client import TcpDataClient
+    from qp_data.service import DataFeedServer
+
+    clock = FakeClock(t("09:00:00"))
+    source = Gated()
+    statuses: list[FeedStatus] = []
+
+    async def on_close(wc: WindowClose) -> None:
+        return None
+
+    async def on_status(fs: FeedStatus) -> None:
+        statuses.append(fs)
+
+    async def scenario() -> None:
+        router = await populated(clock, source)
+        server = DataFeedServer(router=router, clock=clock, feed_instance=INSTANCE, run_id="1:1")
+        client = TcpDataClient(client_id="strat_m", now_us_fn=clock.now_us)
+        await client.connect(await server.start(port=0), expected_instance=INSTANCE)
+        try:
+            await client.subscribe_windows(
+                group_id="g1", symbols=[SYM], periods=["5m"], on_close=on_close, on_status=on_status
+            )
+            reads = (("5m", "NONE"), ("5m", "FRONT_RATIO"), ("1d", "NONE"))
+
+            async def snapshot() -> list[bytes]:
+                out = []
+                for period, mode in reads:
+                    batch = await client.fetch_bars(
+                        feed_instance=INSTANCE, visible_seq=None, symbol=SYM, period=period, count=60, adjust_mode=mode
+                    )
+                    assert len(batch.columns["bar_start_us"]) > 1
+                    out.append(msgspec.msgpack.encode(batch))
+                return out
+
+            before, gen = await snapshot(), router.generation
+            svc = service(router, Frames(), clock)
+            source.revise(P, "5m", "NONE", 123_400)
+            res = [
+                await run_one(svc, command(1)),
+                await run_one(svc, command(2, op="PREFETCH", period="60m")),
+                await run_one(svc, command(3, op="PREFETCH", period="5m", adjust_mode="FRONT_RATIO")),
+            ]
+            assert [r.state if r else None for r in res] == ["SUCCEEDED"] * 3
+            assert res[0] is not None and {d.day: d.outcome for d in res[0].days}[P] == "CONFLICT"
+            await asyncio.sleep(0.1)
+            assert await snapshot() == before
+            assert statuses == [] and router.generation == gen and client.feed_instance == INSTANCE
+        finally:
+            await client.close()
+            await server.stop()
+
+    asyncio.run(scenario())

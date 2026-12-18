@@ -179,6 +179,7 @@ def begin_shutdown(uow: UnitOfWork, req: WriteRequest) -> WriteBody:
 
     def finalize(u: UnitOfWork, audit_id: int) -> None:
         long_ops.accept(u, spec, audit_id)
+        _end_data_maint(u, "SHUTDOWN")
         existing = pauses.find_active(u.conn, PauseScope.global_(), "SHUTDOWN")
         if existing is None:
             pauses.ensure_active(u, PauseSpec(PauseScope.global_(), "SHUTDOWN", "shutdown"), audit_id)
@@ -193,6 +194,26 @@ def begin_shutdown(uow: UnitOfWork, req: WriteRequest) -> WriteBody:
         after_state={"exec_lifecycle_state": DRAINING, "shutdown_attempt": attempt},
     )
     return WriteBody(outcome, finalize)
+
+
+def _end_data_maint(uow: UnitOfWork, reason: str) -> list[str]:
+    """Fail every active qp-data maintenance operation in this transaction (it has no trading side effect, so it must
+    never hold up a shutdown drain); each ending is audited."""
+    ended: list[str] = []
+    for op in long_ops.list_unfinished(uow.conn):
+        if op.action != long_ops.DATA_MAINT_ACTION:
+            continue
+        req = WriteRequest(
+            audit.system_key(uow.boot_seq, "data_maint_abort", op.operation_id),
+            "data_maint_finish",
+            op.scope_key,
+            {"state": "FAILED", "reason": reason},
+        )
+        outcome = AuditOutcome(reason, {"state": "FAILED"}, op.operation_id)
+        audit_id = audit.append_system(uow.conn, req, outcome, uow.now_us)
+        long_ops.finish(uow, op.operation_id, "FAILED", reason, audit_id)
+        ended.append(op.operation_id)
+    return ended
 
 
 def abort_shutdown(uow: UnitOfWork, req: WriteRequest) -> WriteBody:
