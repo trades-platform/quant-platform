@@ -32,9 +32,12 @@ export {
 export {
   ACCOUNT_ID_RE,
   accountHref,
+  DATA_MODULE_HREF,
+  dataSourceHref,
   matchRoute,
   NAV,
   sectionOf,
+  SOURCE_ID_RE,
   STRATEGY_ID_RE,
   STRATEGY_NEW_HREF,
   strategyDeployHref,

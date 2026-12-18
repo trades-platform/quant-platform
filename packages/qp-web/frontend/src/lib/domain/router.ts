@@ -9,6 +9,8 @@
 
 export const STRATEGY_ID_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 export const ACCOUNT_ID_RE = /^[a-z0-9_]{1,32}$/;
+/** qp-data source ids (= qp_contracts.ids.SOURCE_ID_PATTERN). */
+export const SOURCE_ID_RE = /^[a-z0-9_]{1,32}$/;
 
 export type NavSection = 'overview' | 'strategies' | 'orders' | 'accounts' | 'modules' | 'control' | 'settings';
 
@@ -22,6 +24,8 @@ export type RouteName =
   | 'account'
   | 'orders'
   | 'modules'
+  | 'modules-data'
+  | 'modules-data-source'
   | 'control'
   | 'settings'
   | 'not-found';
@@ -53,6 +57,8 @@ const SECTION_OF: Readonly<Record<RouteName, NavSection | null>> = Object.freeze
   account: 'accounts',
   orders: 'orders',
   modules: 'modules',
+  'modules-data': 'modules',
+  'modules-data-source': 'modules',
   control: 'control',
   settings: 'settings',
   'not-found': null,
@@ -72,6 +78,8 @@ export type RouteMatch =
   | { readonly name: 'account'; readonly params: { readonly accountId: string } }
   | { readonly name: 'orders'; readonly params: Readonly<Record<string, never>> }
   | { readonly name: 'modules'; readonly params: Readonly<Record<string, never>> }
+  | { readonly name: 'modules-data'; readonly params: Readonly<Record<string, never>> }
+  | { readonly name: 'modules-data-source'; readonly params: { readonly sourceId: string } }
   | { readonly name: 'control'; readonly params: Readonly<Record<string, never>> }
   | { readonly name: 'settings'; readonly params: Readonly<Record<string, never>> }
   | { readonly name: 'not-found'; readonly params: { readonly path: string } };
@@ -99,9 +107,19 @@ export function matchRoute(pathname: string): RouteMatch {
 
   if (segs.length === 0) return { name: 'overview', params: {} };
   if (head === 'orders' && rest.length === 0) return { name: 'orders', params: {} };
-  if (head === 'modules' && rest.length === 0) return { name: 'modules', params: {} };
   if (head === 'control' && rest.length === 0) return { name: 'control', params: {} };
   if (head === 'settings' && rest.length === 0) return { name: 'settings', params: {} };
+
+  if (head === 'modules') {
+    if (rest.length === 0) return { name: 'modules', params: {} };
+    if (rest[0] !== 'data') return notFound(path);
+    if (rest.length === 1) return { name: 'modules-data', params: {} };
+    if (rest.length === 3 && rest[1] === 'sources' && rest[2] !== undefined) {
+      const id = decodeSegment(rest[2]);
+      if (id !== null && SOURCE_ID_RE.test(id)) return { name: 'modules-data-source', params: { sourceId: id } };
+    }
+    return notFound(path);
+  }
 
   if (head === 'accounts') {
     if (rest.length === 0) return { name: 'accounts', params: {} };
@@ -152,3 +170,11 @@ export function accountHref(id: string): string {
 }
 
 export const STRATEGY_NEW_HREF = '/strategies/new';
+
+export const DATA_MODULE_HREF = '/modules/data';
+
+/** Callers render a link only after `SOURCE_ID_RE.test(id)`; an invalid id here is a programming error. */
+export function dataSourceHref(id: string): string {
+  if (!SOURCE_ID_RE.test(id)) throw new TypeError(`invalid source id: ${id}`);
+  return `${DATA_MODULE_HREF}/sources/${encodeURIComponent(id)}`;
+}
