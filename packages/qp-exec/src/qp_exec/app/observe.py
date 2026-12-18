@@ -194,15 +194,21 @@ def _recon_view(rt: ExecRuntime, now: int) -> RuntimeReconView:
 
 
 def _data_view(rt: ExecRuntime, now: int) -> RuntimeDataView:
-    """Child process state from the supervisor; sources and freshness from the latest stdio health frame."""
+    """Child process state from the supervisor; sources and freshness from the latest stdio health frame.
+
+    A frame is attributed to the supervised process only when it carries the feed instance that process announced
+    as ready: a restarted qp-data may reuse the port, never the instance.
+    """
     data = rt.c.data
     if data is None:
         return RuntimeDataView(obs=_obs("DISABLED", now), proc_state="ABSENT")
     st = data.status
     feed_addr = None if st.feed is None else st.feed.addr
-    frame = None if rt.ports.data_health is None else rt.ports.data_health.runtime_data()
-    # the frame belongs to the supervised instance iff it reports the feed that instance announced as ready
-    if frame is not None and st.state == "LIVE" and feed_addr is not None and frame.feed_addr == feed_addr:
+    health = rt.ports.data_health
+    rejected, unknown = (0, 0) if health is None else health.decode_counters()
+    frame = None if health is None else health.runtime_data()
+    instance = None if st.feed is None else st.feed.instance
+    if frame is not None and st.state == "LIVE" and instance is not None and frame.feed_instance == instance:
         stale = frame.obs.sampled_us is None or now - frame.obs.sampled_us > rt.config.alerts.loop_stale_ms * 1000
         return RuntimeDataView(
             obs=_obs("STALE" if stale else frame.obs.state, frame.obs.sampled_us),
@@ -211,9 +217,21 @@ def _data_view(rt: ExecRuntime, now: int) -> RuntimeDataView:
             feed_addr=feed_addr,
             sources=frame.sources,
             config_sha256=frame.config_sha256,
+            feed_instance=frame.feed_instance,
+            cache=frame.cache,
+            maint_ops=frame.maint_ops,
+            stdio_rejected_frames=rejected,
+            stdio_unknown_frames=unknown,
         )
     state: ObsState = "UNOBSERVED" if st.state == "LIVE" else "STALE"
-    return RuntimeDataView(obs=_obs(state, now), proc_state=st.state, run_id=st.run_id, feed_addr=feed_addr)
+    return RuntimeDataView(
+        obs=_obs(state, now),
+        proc_state=st.state,
+        run_id=st.run_id,
+        feed_addr=feed_addr,
+        stdio_rejected_frames=rejected,
+        stdio_unknown_frames=unknown,
+    )
 
 
 def _current_targets(rt: ExecRuntime) -> dict[str, list[CurrentTargetRef]]:

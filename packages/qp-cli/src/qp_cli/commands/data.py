@@ -30,6 +30,7 @@ from qp_cli.secrets import SecretResolver, SectionedSecrets
 from qp_contracts.ids import SourceId, Symbol
 from qp_contracts.model.market import TradingCalendar
 from qp_data.service import DataFeedServer, SourceRouter, StdioHealthReporter
+from qp_data.service.inspect import cache_brief
 
 _LOG = logging.getLogger("qp.data")
 
@@ -202,8 +203,12 @@ async def run_data(
     stop: asyncio.Event,
     tick_s: float = 1.0,
     config_sha256: str | None = None,
+    run_id: str | None = None,
 ) -> int:
-    """Serve until `stop`; `config_sha256` (default `cfg.data_config_sha256`) is reported on ready/health frames."""
+    """Serve until `stop`; `config_sha256` (default `cfg.data_config_sha256`) is reported on ready/health frames.
+
+    `run_id` is the identity qp-exec gave this child (`--run-id <boot_seq>:<n>`); standalone runs use `<pid>:1`.
+    """
     reported_sha = cfg.data_config_sha256 if config_sha256 is None else config_sha256
     clock = _WallClock()
     calendar = TradingCalendar(market="CN_A", days=tuple(sorted(set(cfg.data.calendar))))
@@ -215,7 +220,7 @@ async def run_data(
         subscriber = SignalSubscriber(router, signal_src.source_id, cfg.data.symbols)
         if signal_src.add_connection_listener is not None:
             signal_src.add_connection_listener(subscriber.on_connection)
-    run_id = f"{os.getpid()}:1"
+    run_id = run_id or f"{os.getpid()}:1"
     instance = f"qpd-{os.getpid()}-{secrets.token_hex(4)}"
     server = DataFeedServer(router=router, clock=clock, feed_instance=instance, run_id=run_id)
     reporter: StdioHealthReporter | None = None
@@ -231,6 +236,7 @@ async def run_data(
             subscribers_fn=server.subscribers_snapshot,
             write_fn=write_fn,
             config_sha256=reported_sha,
+            cache_fn=lambda: cache_brief(router),
         )
         await reporter.start()
         if subscriber is not None:
@@ -267,7 +273,7 @@ def _watch_stdin_eof(loop: asyncio.AbstractEventLoop, stop: asyncio.Event) -> No
     threading.Thread(target=watch, name="qp-data-stdin", daemon=True).start()
 
 
-def main_run(cfg: PlatformConfig) -> int:
+def main_run(cfg: PlatformConfig, *, run_id: str | None = None) -> int:
     # stdout is the control channel to qp-exec: keep a private copy and point fd 1 at stderr (crash log).
     sys.stdout.flush()
     ctrl_fd = os.dup(1)
@@ -292,7 +298,7 @@ def main_run(cfg: PlatformConfig) -> int:
                 with contextlib.suppress(NotImplementedError, RuntimeError):
                     loop.add_signal_handler(sig, stop.set)
         _watch_stdin_eof(loop, stop)
-        return await run_data(cfg, resolver=resolver, write_fn=write, stop=stop)
+        return await run_data(cfg, resolver=resolver, write_fn=write, stop=stop, run_id=run_id)
 
     try:
         return asyncio.run(amain())

@@ -87,3 +87,85 @@ def test_data_run_reports_the_data_config_sha256_on_ready_and_health(tmp_path: P
     assert isinstance(frames[0], ReadyFrame) and frames[0].config_sha256 == other
     view = health.runtime_data()
     assert view is not None and view.config_sha256 == other
+
+
+def test_data_run_reports_the_run_id_qp_exec_assigned_and_cache_counters(tmp_path: Path, write_sim_config: Any) -> None:
+    cfg = load_config(write_sim_config(tmp_path))
+
+    async def main() -> DataHealth:
+        stop = asyncio.Event()
+        pipe = asyncio.StreamReader()
+        ready: list[FeedEndpoint] = []
+        health = DataHealth()
+        channel = asyncio.get_running_loop().create_task(
+            make_data_channel(health)(pipe, None, ready.append)  # type: ignore[arg-type]
+        )
+        task = asyncio.get_running_loop().create_task(
+            run_data(cfg, resolver=None, write_fn=pipe.feed_data, stop=stop, tick_s=0.05, run_id="12:3")
+        )
+        while health.frames < 1:
+            await asyncio.sleep(0.02)
+        stop.set()
+        assert await asyncio.wait_for(task, 10) == exitcodes.OK
+        pipe.feed_eof()
+        await asyncio.wait_for(channel, 5)
+        return health
+
+    health = asyncio.run(main())
+    view = health.runtime_data()
+    assert view is not None and view.run_id == "12:3"
+    assert view.feed_instance is not None and view.feed_instance.startswith("qpd-")
+    assert view.cache is not None and view.cache.history_max_rows > 0 and view.maint_ops == ()
+
+
+def test_data_run_accepts_only_a_well_formed_run_id() -> None:
+    import pytest
+
+    from qp_cli.main import build_parser
+
+    args = build_parser().parse_args(["data", "run", "--run-id", "3:2"])
+    assert args.run_id == "3:2"
+    assert build_parser().parse_args(["data", "run"]).run_id is None
+    for bad in ("3", "0:1", "a:b", "3:2\n"):
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["data", "run", "--run-id", bad])
+
+
+def test_exec_data_channel_drops_bad_lines_alone_counts_them_and_clears() -> None:
+    import json
+
+    health = DataHealth()
+    frame = {
+        "kind": "health",
+        "run_id": "4:2",
+        "feed_instance": "inst-c",
+        "feed_addr": "127.0.0.1:1",
+        "sampled_us": 7,
+        "sources": [],
+        "subscribers": [],
+    }
+    ready_line = {"kind": "ready", "feed_addr": "127.0.0.1:1", "feed_instance": "inst-c", "run_id": "4:2", "ts_us": 1}
+    chunk = (
+        json.dumps(ready_line).encode()
+        + b"\n{broken\n"
+        + json.dumps({"kind": "maint_ack", "op_id": "dm-1"}).encode()
+        + b"\n"
+        + json.dumps(frame).encode()
+        + b"\n"
+    )
+
+    async def main() -> list[FeedEndpoint]:
+        pipe = asyncio.StreamReader()
+        ready: list[FeedEndpoint] = []
+        pipe.feed_data(chunk)
+        pipe.feed_eof()
+        await make_data_channel(health)(pipe, None, ready.append)  # type: ignore[arg-type]
+        return ready
+
+    ready = asyncio.run(main())
+    assert ready == [FeedEndpoint(addr="127.0.0.1:1", instance="inst-c")]
+    assert health.frames == 1 and health.decode_counters() == (1, 1)
+    view = health.runtime_data()
+    assert view is not None and view.feed_instance == "inst-c"
+    health.clear()
+    assert health.runtime_data() is None and health.subscribers() == () and health.decode_counters() == (1, 1)

@@ -13,6 +13,8 @@ import { DataSourcePage } from './DataSourcePage';
 const T = FX_NOW_US;
 const obs = (state: string) => ({ state, sampled_us: T });
 
+const SHA = 'ab'.repeat(32);
+
 function runtime(dataObs: unknown = obs('OK')) {
   return {
     env: 'sim',
@@ -32,6 +34,8 @@ function runtime(dataObs: unknown = obs('OK')) {
       proc_state: 'LIVE',
       run_id: '105:7',
       feed_addr: '127.0.0.1:9100',
+      feed_instance: 'qpd-14700-0a1b2c3d',
+      config_sha256: SHA,
       sources: [
         { source_id: 'tickflow_cn', role: 'SIGNAL', status: 'GAP', src_gen: '4', lag_ms: '1800', last_recv_us: T, reconnects: '3', subscribed_symbols: '12', last_error: 'E_UPSTREAM' },
         { source_id: 'qpd_ref', role: 'REFERENCE', status: 'OK', lag_ms: '5', last_recv_us: T },
@@ -109,7 +113,10 @@ describe('/modules/data', () => {
     expect(instance.textContent).toContain('14,700');
     expect(instance.textContent).toContain('CRASH');
     expect(within(instance).queryByText('s1')).toBeNull();
-    expect(screen.getByTestId('data-module-page').textContent).not.toContain('config_sha256');
+    expect(card.textContent).toContain('qpd-14700-0a1b2c3d');
+    const sha = within(card).getByTitle(SHA);
+    expect(sha.tagName).toBe('CODE');
+    expect(sha.textContent).toBe(`${SHA.slice(0, 12)}…`);
 
     const sources = screen.getByTestId('data-sources');
     expect(within(sources).getByRole('link', { name: 'tickflow_cn' }).getAttribute('href')).toBe('/modules/data/sources/tickflow_cn');

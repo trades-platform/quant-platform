@@ -619,3 +619,83 @@ def test_history_fallback_enforces_snapshot_fence_without_lookahead() -> None:
             await server.stop()
 
     asyncio.run(scenario())
+
+
+def _health_obj(**extra: object) -> dict[str, object]:
+    obj: dict[str, object] = {
+        "kind": "health",
+        "run_id": "4:2",
+        "feed_instance": "inst-h",
+        "feed_addr": "127.0.0.1:45680",
+        "sampled_us": 7,
+        "sources": [],
+        "subscribers": [],
+    }
+    obj.update(extra)
+    return obj
+
+
+def test_health_frames_carry_optional_cache_counters_and_maint_ops() -> None:
+    from qp_contracts.model.ctl_views import DataCacheBriefView
+    from qp_data.service.inspect import cache_brief
+
+    clock = FakeClock(at_us(DAY, "09:29:00"))
+    router = SourceRouter(calendar=CAL, clock=clock)
+    buf = bytearray()
+    reporter = StdioHealthReporter(
+        run_id="4:2",
+        feed_instance="inst-h",
+        feed_addr="127.0.0.1:45680",
+        clock=clock,
+        sources_fn=router.source_metrics,
+        subscribers_fn=lambda: (),
+        write_fn=lambda data: buf.extend(data),
+        cache_fn=lambda: cache_brief(router),
+        maint_ops=("PREFETCH", "VERIFY"),
+    )
+
+    async def scenario() -> None:
+        await reporter.emit_ready()
+        await reporter.emit_health()
+
+    asyncio.run(scenario())
+    ready, health = StdioFrameDecoder().feed(bytes(buf))
+    assert isinstance(ready, ReadyFrame) and isinstance(health, HealthFrame)
+    assert health.cache == DataCacheBriefView(
+        history_rows=0,
+        history_max_rows=4_000_000,
+        digests=0,
+        max_digests=1_000_000,
+        live_series=0,
+        staging_blocks=0,
+        loader_inflight=0,
+    )
+    view = health.to_runtime_data_view()
+    assert (view.feed_instance, view.cache, view.maint_ops) == ("inst-h", health.cache, ("PREFETCH", "VERIFY"))
+
+    # Unset fields stay off the wire (frames of an older qp-data are byte-identical) and decode to the defaults.
+    line = json.dumps(_health_obj()).encode()
+    legacy = decode_stdio_frame(line)
+    assert isinstance(legacy, HealthFrame) and legacy.cache is None and legacy.maint_ops == ()
+    for bad in ({"cache": {"history_rows": -1}}, {"maint_ops": "VERIFY"}, {"maint_ops": ["bad\x01op"]}):
+        with pytest.raises(WireError):
+            decode_stdio_frame(json.dumps(_health_obj(**bad)).encode())
+
+
+def test_stdio_decoder_drops_bad_lines_alone_and_counts_unknown_kinds() -> None:
+    good = json.dumps(_health_obj()).encode() + b"\n"
+    future = json.dumps({"kind": "maint_result", "op_id": "dm-1"}).encode() + b"\n"
+    chunk = b"{not json\n" + good + b'{"kind":"ready","x":1.5}\n' + future + b"[1]\n" + good
+    decoder = StdioFrameDecoder()
+    frames = decoder.feed(chunk)
+    assert [type(f) for f in frames] == [HealthFrame, HealthFrame]
+    assert (decoder.rejected, decoder.unknown) == (3, 1)
+
+    # An over-long line is discarded up to its newline without buffering it; the next line decodes.
+    small = StdioFrameDecoder(max_line_bytes=len(good) + 8)
+    assert small.feed(b"x" * (len(good) + 20)) == []
+    assert small.feed(b"y" * 50) == []
+    assert [type(f) for f in small.feed(b"tail\n" + good)] == [HealthFrame]
+    assert (small.rejected, small.unknown) == (1, 0)
+    # A complete line above the limit is refused alone as well.
+    assert StdioFrameDecoder(max_line_bytes=16).feed(good) == []

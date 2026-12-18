@@ -9,10 +9,13 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
+import msgspec
+
 from qp_contracts.enums import ProcState
-from qp_contracts.ids import RunId
+from qp_contracts.ids import RunId, is_valid
 from qp_contracts.model.base import validate
 from qp_contracts.model.ctl_views import (
+    DataCacheBriefView,
     DataSourceHealthView,
     DataSubscribersPage,
     DataSubscriberView,
@@ -24,6 +27,7 @@ from qp_contracts.wire.errors import WireCode, WireError
 from qp_data.service.router import SourceHealthMetrics
 
 MAX_STDIO_LINE_BYTES: int = 256 * 1024
+MAX_MAINT_OPS = 16
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -55,6 +59,9 @@ class HealthFrame:
     sources: tuple[SourceHealthMetrics, ...]
     subscribers: tuple[DataSubscriberView, ...]
     config_sha256: str | None = None
+    # Optional (absent from older qp-data): fixed cache counters and the maintenance ops this instance serves.
+    cache: DataCacheBriefView | None = None
+    maint_ops: tuple[str, ...] = ()
 
     def to_runtime_data_view(self, *, proc_state: ProcState = "LIVE") -> RuntimeDataView:
         return RuntimeDataView(
@@ -64,6 +71,9 @@ class HealthFrame:
             feed_addr=self.feed_addr,
             sources=tuple(m.health for m in self.sources[:16]),
             config_sha256=self.config_sha256,
+            feed_instance=self.feed_instance,
+            cache=self.cache,
+            maint_ops=self.maint_ops,
         )
 
     def paginate_subscribers(self, *, after: str | None = None, limit: int = 100) -> DataSubscribersPage:
@@ -71,6 +81,14 @@ class HealthFrame:
 
 
 StdioFrame = ReadyFrame | HealthFrame
+
+
+class UnknownStdioFrameKind(WireError):
+    """A well-formed JSON object frame of a kind this build does not know (newer peer): skipped, never fatal."""
+
+    def __init__(self, kind: object) -> None:
+        super().__init__(WireCode.E_BAD_FRAME, f"unknown stdio frame kind: {kind!r}")
+        self.kind = kind
 
 
 def paginate_subscribers(
@@ -186,6 +204,12 @@ def encode_stdio_frame(frame: StdioFrame) -> bytes:
     if frame.config_sha256 is not None:
         # Omitted when unknown: frames stay byte-identical to those of a qp-data without the field.
         obj["config_sha256"] = frame.config_sha256
+    if isinstance(frame, HealthFrame):
+        # Same rule for the optional health fields.
+        if frame.cache is not None:
+            obj["cache"] = msgspec.to_builtins(frame.cache)
+        if frame.maint_ops:
+            obj["maint_ops"] = list(frame.maint_ops)
     raw = json.dumps(obj, separators=(",", ":"), sort_keys=True, ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(raw) + 1 > MAX_STDIO_LINE_BYTES:
         raise WireError(WireCode.E_FRAME_TOO_LARGE, f"stdio frame exceeds {MAX_STDIO_LINE_BYTES} bytes")
@@ -226,18 +250,51 @@ def decode_stdio_frame(line: bytes) -> StdioFrame:
             sources=tuple(_source_metrics_from_dict(s) for s in raw_sources),
             subscribers=tuple(_sub_from_dict(s) for s in raw_subs),
             config_sha256=check_config_sha256(raw.get("config_sha256")),
+            cache=_cache_from(raw.get("cache")),
+            maint_ops=_maint_ops_from(raw.get("maint_ops")),
         )
-    raise WireError(WireCode.E_BAD_FRAME, f"unknown stdio frame kind: {kind!r}")
+    raise UnknownStdioFrameKind(kind)
+
+
+def _cache_from(raw: object) -> DataCacheBriefView | None:
+    if raw is None:
+        return None
+    try:
+        return msgspec.convert(raw, DataCacheBriefView, strict=True)
+    except (msgspec.ValidationError, TypeError) as exc:
+        raise WireError(WireCode.E_BAD_FRAME, f"invalid cache: {exc}") from exc
+
+
+def _maint_ops_from(raw: object) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if (
+        not isinstance(raw, list)
+        or len(raw) > MAX_MAINT_OPS
+        or not all(isinstance(op, str) and is_valid("short_str", op) for op in raw)
+    ):
+        raise WireError(WireCode.E_BAD_FRAME, "maint_ops must be a short list of short strings")
+    return tuple(raw)
 
 
 class StdioFrameDecoder:
-    """Incremental line decoder for qp-data -> qp-exec stdio control frames."""
+    """Incremental line decoder for qp-data -> qp-exec stdio control frames.
 
-    __slots__ = ("_buf", "_max_line_bytes")
+    Each line stands alone: a malformed line (bad UTF-8/JSON, a float, wrong fields) or an over-long one is dropped
+    and counted in `rejected`, a well-formed frame of an unknown kind is skipped and counted in `unknown`, and the
+    other lines of the same chunk are still decoded. `feed` never raises. An over-long line is discarded up to its
+    terminating newline, so the decoder never buffers more than one line limit.
+    """
+
+    __slots__ = ("_buf", "_discarding", "_max_line_bytes", "last_error", "rejected", "unknown")
 
     def __init__(self, max_line_bytes: int = MAX_STDIO_LINE_BYTES) -> None:
         self._buf = bytearray()
         self._max_line_bytes = max_line_bytes
+        self._discarding = False
+        self.rejected = 0
+        self.unknown = 0
+        self.last_error: str | None = None
 
     def feed(self, chunk: bytes) -> list[StdioFrame]:
         self._buf.extend(chunk)
@@ -246,13 +303,33 @@ class StdioFrameDecoder:
             nl = self._buf.find(b"\n")
             if nl < 0:
                 if len(self._buf) > self._max_line_bytes:
-                    raise WireError(WireCode.E_FRAME_TOO_LARGE, "stdio line exceeds limit without newline")
+                    if not self._discarding:
+                        self._reject("stdio line exceeds limit without newline")
+                    self._discarding = True
+                    self._buf.clear()
                 break
             line = bytes(self._buf[: nl + 1])
             del self._buf[: nl + 1]
-            if line.strip():
+            if self._discarding:
+                self._discarding = False
+                continue
+            if not line.strip():
+                continue
+            if len(line) > self._max_line_bytes:
+                self._reject("stdio line exceeds limit")
+                continue
+            try:
                 out.append(decode_stdio_frame(line))
+            except UnknownStdioFrameKind as exc:
+                self.unknown += 1
+                self.last_error = str(exc)
+            except (WireError, KeyError, TypeError, ValueError) as exc:
+                self._reject(str(exc))
         return out
+
+    def _reject(self, error: str) -> None:
+        self.rejected += 1
+        self.last_error = error[:200]
 
 
 class StdioHealthReporter:
@@ -270,6 +347,8 @@ class StdioHealthReporter:
         write_fn: Callable[[bytes], Awaitable[None] | None],
         interval_s: float = 1.0,
         config_sha256: str | None = None,
+        cache_fn: Callable[[], DataCacheBriefView | None] | None = None,
+        maint_ops: Sequence[str] = (),
     ) -> None:
         if interval_s <= 0:
             raise ValueError("interval_s must be > 0")
@@ -285,6 +364,8 @@ class StdioHealthReporter:
         self._subscribers_fn = subscribers_fn
         self._write_fn = write_fn
         self._interval_s = interval_s
+        self._cache_fn = cache_fn
+        self._maint_ops = tuple(maint_ops)
         self._task: asyncio.Task[None] | None = None
 
     async def _emit_bytes(self, data: bytes) -> None:
@@ -312,6 +393,8 @@ class StdioHealthReporter:
             sources=self._sources_fn(),
             subscribers=self._subscribers_fn(),
             config_sha256=self._config_sha256,
+            cache=None if self._cache_fn is None else self._cache_fn(),
+            maint_ops=self._maint_ops,
         )
         await self._emit_bytes(encode_stdio_frame(frame))
         return frame

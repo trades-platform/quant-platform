@@ -344,7 +344,7 @@ class ExecRuntime:
                 ports.data_launch,
                 clock=self.clock,
                 on_ready=self._on_feed_ready,
-                options=DataChildOptions(j.boot_seq, ports.data_channel),
+                options=DataChildOptions(j.boot_seq, ports.data_channel, on_exit=self._on_data_exit),
             )
         service = CtlService(j, self, bus, clock=self.clock)
         ctl = CtlServer(
@@ -575,6 +575,12 @@ class ExecRuntime:
 
     def _on_feed_ready(self, feed: FeedEndpoint) -> None:
         self.c.hub.broadcast_feed_changed(feed)
+        self.c.bus.publish("module_changed", ("data",))
+
+    def _on_data_exit(self, run_id: str, feed_instance: str | None) -> None:
+        """The qp-data process exited: its last health frame no longer describes any running instance."""
+        if self.ports.data_health is not None:
+            self.ports.data_health.clear()
         self.c.bus.publish("module_changed", ("data",))
 
     # ------------------------------------------------------------------ link.TargetHandler

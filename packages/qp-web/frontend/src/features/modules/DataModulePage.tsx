@@ -19,6 +19,8 @@ import { CHILD_COLUMNS, ModuleCard } from './ModulesPage';
 import { PlannedSection } from './PlannedSection';
 import { SOURCE_COLUMNS, SubscribersSection } from './sourceColumns';
 
+const sha12 = (sha: string) => `${sha.slice(0, 12)}…`;
+
 /**
  * `/modules/data`: what qp-exec already reports about qp-data (instance, child process, sources, subscribers), the
  * read-through bar explorer and the restart action. Cache inspection and maintenance are fixed placeholders.
@@ -65,6 +67,11 @@ export function DataModulePage() {
                     ['进程', <ProcBadge state={d.data.proc_state} />],
                     ['run_id', d.data.run_id ? <code>{d.data.run_id}</code> : null],
                     ['DataFeed', d.data.feed_addr ? <code>{d.data.feed_addr}</code> : null],
+                    ['feed_instance', d.data.feed_instance ? <code>{d.data.feed_instance}</code> : null],
+                    [
+                      'config_sha256',
+                      d.data.config_sha256 ? <code title={d.data.config_sha256}>{sha12(d.data.config_sha256)}</code> : null,
+                    ],
                     ['行情源', <Num value={`${d.data.sources.length}`} />],
                   ]}
                 />

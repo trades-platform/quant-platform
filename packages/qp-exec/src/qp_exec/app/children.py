@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import IO, Any, Protocol
 
@@ -229,6 +229,8 @@ class StrategyChildren:
 
 
 DataReady = Callable[[FeedEndpoint], None]
+# (run_id, feed instance it announced or None): called once per qp-data process, right after it exited.
+DataExit = Callable[[str, str | None], None]
 DataChannel = Callable[[asyncio.StreamReader, asyncio.StreamWriter, DataReady], Coroutine[Any, Any, None]]
 
 
@@ -249,10 +251,15 @@ class DataChildOptions:
     channel: DataChannel | None = None
     backoff_ms: Sequence[int] = field(default=(500, 1_000, 2_000, 5_000, 10_000))
     stop_grace_ms: int = 5_000
+    on_exit: DataExit | None = None
 
 
 class DataChild:
-    """`qp-data` supervision: spawn, read `ready{feed_addr}` via an injected stdio channel, backoff restart."""
+    """`qp-data` supervision: spawn, read `ready{feed_addr}` via an injected stdio channel, backoff restart.
+
+    Every spawn appends `--run-id <boot_seq>:<n>` to the launch argv, so qp-data reports the same run id qp-exec
+    shows; `on_exit` runs once per process after it exited (and before any restart).
+    """
 
     def __init__(
         self,
@@ -273,6 +280,8 @@ class DataChild:
         self._restart = asyncio.Event()
         self._proc: asyncio.subprocess.Process | None = None
         self._task: asyncio.Task[None] | None = None
+        self._run_feed: FeedEndpoint | None = None
+        self.hook_errors = 0
         self.status = DataChildState()
 
     def start(self) -> None:
@@ -300,16 +309,19 @@ class DataChild:
         self.status.state = "EXITED"
 
     def _ready(self, feed: FeedEndpoint) -> None:
+        self._run_feed = feed
         self.status.feed = feed
         self.status.state = "LIVE"
         self._on_ready(feed)
 
     async def _run_once(self) -> int | None:
         self._seq += 1
-        self.status.run_id = f"{self._boot_seq}:{self._seq}"
+        run_id = f"{self._boot_seq}:{self._seq}"
+        self.status.run_id = run_id
         self.status.state = "STARTING"
         self.status.started_us = self._clock()
-        proc = await _spawn(self._spec)
+        self._run_feed = None
+        proc = await _spawn(replace(self._spec, argv=(*self._spec.argv, "--run-id", run_id)))
         self._proc = proc
         self.status.pid = proc.pid
         chan: asyncio.Task[None] | None = None
@@ -321,7 +333,18 @@ class DataChild:
             with contextlib.suppress(BaseException):
                 await chan
         self.status.last_exit = f"rc={rc}"
+        self._exited(run_id)
         return rc
+
+    def _exited(self, run_id: str) -> None:
+        on_exit = self._opts.on_exit
+        if on_exit is None:
+            return
+        feed = self._run_feed
+        try:
+            on_exit(run_id, None if feed is None else feed.instance)
+        except Exception:  # supervision must outlive a failing observer
+            self.hook_errors += 1
 
     def _is_stopping(self) -> bool:
         return self._stopping

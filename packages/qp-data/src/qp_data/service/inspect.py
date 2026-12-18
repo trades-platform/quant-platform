@@ -21,7 +21,7 @@ import msgspec
 
 from qp_contracts.enums import AdjustMode
 from qp_contracts.ids import RunId, SourceId, Symbol, TradingDay, is_valid
-from qp_contracts.model.ctl_views import DataSourceHealthView
+from qp_contracts.model.ctl_views import DataCacheBriefView, DataSourceHealthView
 from qp_contracts.model.data_inspect import (
     BLOCKS_PAGE_MAX,
     DATA_MAINT_OP_ID_PATTERN,
@@ -279,6 +279,21 @@ def summary(ctx: InspectContext) -> DataInspectSummary:
         observed_symbols=agg.observed_symbols,
         dropped_off_day=router.dropped_off_day,
         isolated_conns=ctx.isolated_conns,
+    )
+
+
+def cache_brief(router: SourceRouter) -> DataCacheBriefView:
+    """The fixed cache counters reported on every 1 Hz health frame."""
+    store = router.history_service.store
+    live_series, _rows, _gaps = router.cache.totals()
+    return DataCacheBriefView(
+        history_rows=store.rows,
+        history_max_rows=store.max_rows,
+        digests=store.digest_count,
+        max_digests=store.max_digests,
+        live_series=live_series,
+        staging_blocks=len(router.history_service.staged()),
+        loader_inflight=router.history_service.loader.inflight,
     )
 
 
