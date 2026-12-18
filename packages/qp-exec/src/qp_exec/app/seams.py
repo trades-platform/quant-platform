@@ -57,6 +57,14 @@ class DataHealthSource(Protocol):
 
     def subscribers(self) -> tuple[DataSubscriberView, ...]: ...
 
+    def clear(self) -> None:
+        """Forget the latest frame: the qp-data instance that sent it has exited."""
+        ...
+
+    def decode_counters(self) -> tuple[int, int]:
+        """`(rejected lines, unknown-kind frames)` on the stdio channel since qp-exec started."""
+        ...
+
 
 class ExecControlAdapter:
     """`ExecControlPort` for qp_monitor: freeze only (audited system write); never unfreezes or resumes."""

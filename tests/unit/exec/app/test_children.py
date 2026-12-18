@@ -44,3 +44,51 @@ def test_data_child_reports_ready_and_restarts_with_backoff(tmp_path: Path) -> N
 
     asyncio.run(main())
     assert {f.addr for f in feeds} == {"127.0.0.1:7001"}
+
+
+ECHO_RUN_ID = (
+    "import sys\n"
+    "run_id = sys.argv[sys.argv.index('--run-id') + 1]\n"
+    "sys.stdout.write(f'ready 127.0.0.1:7001 inst-{run_id}\\n'); sys.stdout.flush()\n"
+)
+
+
+async def _instance_channel(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, ready: DataReady) -> None:
+    line = (await reader.readline()).decode().split()
+    if line and line[0] == "ready":
+        ready(FeedEndpoint(addr=line[1], instance=line[2]))
+
+
+def test_data_child_passes_its_run_id_and_reports_every_exit(tmp_path: Path) -> None:
+    script = tmp_path / "qpdata_echo.py"
+    script.write_text(ECHO_RUN_ID, encoding="utf-8")
+    feeds: list[FeedEndpoint] = []
+    exits: list[tuple[str, str | None]] = []
+
+    def on_exit(run_id: str, instance: str | None) -> None:
+        exits.append((run_id, instance))
+        if len(exits) == 1:
+            raise RuntimeError("observer failure must not stop supervision")
+
+    async def main() -> DataChild:
+        child = DataChild(
+            LaunchSpec(argv=(sys.executable, str(script))),
+            clock=lambda: 1,
+            on_ready=feeds.append,
+            options=DataChildOptions(boot_seq=9, channel=_instance_channel, backoff_ms=(10,), on_exit=on_exit),
+        )
+        child.start()
+
+        async def two_exits() -> None:
+            while len(exits) < 2:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(two_exits(), 20)
+        await child.stop()
+        return child
+
+    child = asyncio.run(main())
+    # qp-data announces exactly the run id qp-exec assigned; each exit names the instance that process announced.
+    assert exits[:2] == [("9:1", "inst-9:1"), ("9:2", "inst-9:2")]
+    assert [f.instance for f in feeds[:2]] == ["inst-9:1", "inst-9:2"]
+    assert child.hook_errors == 1

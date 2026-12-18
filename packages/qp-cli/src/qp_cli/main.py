@@ -56,6 +56,14 @@ class _ConfigSub:
         return parser
 
 
+def _run_id(value: str) -> str:
+    from qp_contracts.ids import is_valid
+
+    if not is_valid("run_id", value):
+        raise argparse.ArgumentTypeError(f"invalid run id {value!r} (expected <boot_seq>:<n>)")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     from qp_cli.commands import account, admin, config_cmd, deploy, up
 
@@ -75,7 +83,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     data = wrapped.add_parser("data", help="qp-data process")
     ds = data.add_subparsers(dest="data_cmd", required=True)
-    ds.add_parser("run", help="run qp-data (normally spawned by qp-exec; stdout is its control channel)")
+    data_run = ds.add_parser("run", help="run qp-data (normally spawned by qp-exec; stdout is its control channel)")
+    data_run.add_argument(
+        "--run-id",
+        type=_run_id,
+        default=None,
+        help="instance id given by the supervising qp-exec (<boot_seq>:<n>); default <pid>:1",
+    )
 
     sec = wrapped.add_parser("secrets", help="manage secrets.toml entries (value read from stdin, never argv)")
     ss = sec.add_subparsers(dest="secrets_cmd", required=True)
@@ -191,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "data":
         from qp_cli.commands import data
 
-        return data.main_run(cfg)
+        return data.main_run(cfg, run_id=args.run_id)
     if args.cmd == "secrets":
         return _secrets(args, cfg.home)
     note(f"unknown command {args.cmd}")

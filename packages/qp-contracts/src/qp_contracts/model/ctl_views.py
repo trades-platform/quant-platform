@@ -196,6 +196,10 @@ class RuntimeDataView(QpStruct, frozen=True, kw_only=True):
     feed_instance: ShortStr | None = None
     cache: DataCacheBriefView | None = None
     maint_ops: tuple[ShortStr, ...] = ()
+    # qp-exec's own counters for the qp-data stdio channel this boot: lines it refused (malformed, too long, wrong
+    # fields) and well-formed frames of a kind it does not know (skipped). Each refused line is dropped alone.
+    stdio_rejected_frames: NonNegI64 = 0
+    stdio_unknown_frames: NonNegI64 = 0
 
 
 class ActorRuntimeView(QpStruct, frozen=True, kw_only=True):

@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import errno
 import importlib
+import logging
 import signal
 import sys
 import time
@@ -56,6 +57,7 @@ from qp_exec.journal.model import ExecDomain, JournalIdentity
 from qp_exec.link import SpawnRegistration
 
 Driver = Callable[[ExecRuntime], Coroutine[Any, Any, None]]
+_LOG = logging.getLogger("qp.exec")
 
 
 def fee_schedule(cfg: PlatformConfig) -> FeeSchedule:
@@ -167,10 +169,16 @@ def data_launch_spec(cfg: PlatformConfig) -> LaunchSpec:
 
 @dataclass
 class DataHealth:
-    """`qp_exec.app.DataHealthSource`: the latest qp-data stdio health frame (None until the first one)."""
+    """`qp_exec.app.DataHealthSource`: the latest qp-data stdio health frame (None until the first one).
+
+    `rejected` / `unknown` count, over every qp-data process of this qp-exec boot, the stdio lines that were refused
+    and the well-formed frames of an unknown kind that were skipped.
+    """
 
     latest: Any = None
     frames: int = 0
+    rejected: int = 0
+    unknown: int = 0
 
     def runtime_data(self) -> RuntimeDataView | None:
         frame = self.latest
@@ -180,18 +188,26 @@ class DataHealth:
         frame = self.latest
         return () if frame is None else tuple(frame.subscribers)
 
+    def clear(self) -> None:
+        self.latest = None
+
+    def decode_counters(self) -> tuple[int, int]:
+        return self.rejected, self.unknown
+
 
 def make_data_channel(health: DataHealth) -> Callable[..., Awaitable[None]]:
     from qp_data.service.stdio_health import HealthFrame, ReadyFrame, StdioFrameDecoder
 
     async def channel(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, ready: DataReady) -> None:
+        # One decoder per process; each refused line is dropped alone and the rest of the chunk still decodes.
         dec = StdioFrameDecoder()
         while chunk := await reader.read(65536):
-            try:
-                frames = dec.feed(chunk)
-            except Exception:
-                dec = StdioFrameDecoder()
-                continue
+            rejected, unknown = dec.rejected, dec.unknown
+            frames = dec.feed(chunk)
+            if dec.rejected != rejected or dec.unknown != unknown:
+                health.rejected += dec.rejected - rejected
+                health.unknown += dec.unknown - unknown
+                _LOG.warning("qp-data stdio: dropped a control line (%s)", dec.last_error)
             for fr in frames:
                 if isinstance(fr, ReadyFrame):
                     ready(FeedEndpoint(addr=fr.feed_addr, instance=fr.feed_instance))

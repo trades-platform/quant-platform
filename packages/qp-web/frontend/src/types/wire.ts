@@ -385,6 +385,23 @@ export interface RuntimeInfoData {
     }[];
     /** data_config_sha256 the running qp-data reported (null: not reported / older qp-data). */
     readonly config_sha256?: string | null;
+    /** DataFeed instance of the supervised qp-data (absent: not live / older qp-data). */
+    readonly feed_instance?: string | null;
+    /** Fixed cache counters from the latest health frame (absent: older qp-data). */
+    readonly cache?: {
+      readonly history_rows: DecStr;
+      readonly history_max_rows: DecStr;
+      readonly digests: DecStr;
+      readonly max_digests: DecStr;
+      readonly live_series: DecStr;
+      readonly staging_blocks: DecStr;
+      readonly loader_inflight: DecStr;
+    } | null;
+    /** Maintenance operations this qp-data instance serves (absent / empty: none). */
+    readonly maint_ops?: readonly string[];
+    /** qp-exec's counts of refused stdio lines and skipped unknown-kind frames this boot (absent: 0). */
+    readonly stdio_rejected_frames?: DecStr;
+    readonly stdio_unknown_frames?: DecStr;
   };
   readonly actors: readonly {
     readonly account_id: string;

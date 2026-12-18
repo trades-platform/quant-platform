@@ -80,6 +80,8 @@ flowchart TB
 ### 2.3 `qp-data` 子进程控制、无独立管理管道与 `feed_changed`
 
 - **控制通道**：`qp-data` 不暴露独立管理端口，经与父进程 `qp-exec` 的 stdio 控制通道上报 `ready{feed_addr, run_id}` 及 1 Hz 健康帧（自带 `qp-data` 自身 `sampled_us`、各源 `sources[]` 水位证明能力/按封窗方式计数/迟到条数与分页订阅者指标，qp-exec 原样转存供 `runtime_info` 与 `data_subscribers` 展示）。
+- **实例身份与帧归属**：qp-exec 每次派生 `qp-data` 都在命令行追加 `--run-id <boot_seq>:<n>`，`qp-data` 在 `ready` 与健康帧中原样上报，`runtime_info.data.run_id` 与 `qp-data` 自报的 `run_id` 因此一致（独立运行时缺省 `<pid>:1`）。健康帧只有在其 `feed_instance` 等于该进程 `ready` 宣告的实例时才归属于它（重启可能复用端口，绝不复用实例）。进程退出后，qp-exec 立即清空最近健康帧，然后才退避重启，旧实例的数据不会出现在新实例名下。健康帧另带可选的固定缓存计数 `cache`（历史行数/上限、摘要数/上限、`Live(D)` 序列数、暂存块数、加载器在途）与 `maint_ops`（本实例可执行的维护操作，缺省为空）；未设置时不上线，帧与旧版逐字节相同。
+- **控制帧逐行容错**：qp-exec 的 stdio 解码器逐行处理，单行出错只丢这一行，同一读块里的其余行照常解码。以下情况一律丢弃该行并计入 `stdio_rejected_frames`：非法 UTF-8/JSON、带浮点、已知帧的字段错误、超长（256 KiB；没有换行的超长内容一直丢到下一个换行为止，不在内存里累积）。格式合法但类型未知的帧（来自更新的对端）只跳过，计入 `stdio_unknown_frames`。两个计数都进 `runtime_info.data`，并记警告日志。
 - **换源与重启**：M1 `SIGNAL` 数据集静态绑定单一源；换源 = 改配置 + 经 `qp-ctl` 发 `data_restart(run_id)` 让 qp-exec 重启 `qp-data` 子进程（不连带 qp-exec）。重启后 qp-exec 通过 `qp-link` 有序控制帧 `feed_changed{addr, instance}` 通知全部策略宿主切换到新实例（以 **`instance` 变化**为准，即便端口复用亦丢弃旧实例迟到数据、重新订阅 `WindowFeed`、重置累计基线并向策略发 `GAP`，数据源变更另发 `SOURCE_CHANGED`）。
 - **M1 vs M2**：M1 用本机回环 TCP（`127.0.0.1`）+ 内存实时层与历史层（§2.5）+ 静态单源；M2 增加 `qp_data.store` 历史落盘（Parquet + DuckDB，与内存历史层一样只保存数据源给出的价格，平台永不本地计算复权）、ZMQ PUB/SUB 实时总线与带 `failback_stable_ms` 的优先级自动主备切换。
 
