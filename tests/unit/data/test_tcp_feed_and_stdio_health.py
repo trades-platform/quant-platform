@@ -497,7 +497,6 @@ def test_history_fallback_enforces_snapshot_fence_without_lookahead() -> None:
                 heavy_gate=False,
                 max_symbols_per_call=500,
                 native_bar_periods=frozenset({"5m"}),
-                stable_final_history=True,
             )
 
         async def history(self, req: HistoryRequest) -> BarBatch | TickBatch:

@@ -236,7 +236,6 @@ class QmtDataConfig:
     source_id: str = "qmt_qpd"
     roles: frozenset[DataRole] = frozenset({"SIGNAL", "REFERENCE"})
     max_symbols_per_call: int = 50
-    stable_final_history: bool = False
     supported_adjust_modes: frozenset[AdjustMode] = frozenset({"NONE"})
     tls: TlsClientSettings | None = field(default=None, repr=False)
     zmq: ZmqClientSettings | None = field(default=None, repr=False)

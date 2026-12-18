@@ -110,7 +110,7 @@ flowchart TB
 | 当日前缀 | `(source_id, symbol, period)` | `D` 当天开盘到 `cut` 的 `NONE` 定稿块，记下已取到的截止 | 是，按 `cut` 截取 | 丢弃 |
 
 - **容量**：`history_max_rows`（默认 400 万行）超出时按序列最近访问时间整序列淘汰，先核算再淘汰，放不下就原样不动；被淘汰的块留下 8 字节规范内容摘要（覆盖行、缺口和上卷子块的摘要），以后重新加载的块与摘要不一致报 `E_HISTORY_CONFLICT`。摘要表（`max_digests`，默认 100 万）在一个实例里不淘汰，满了以后不再淘汰任何块，需要腾空间的加载报 `E_CAPACITY`。单次读超过 `max_read_rows`（默认 20 万行）也报 `E_CAPACITY`。
-- **准入条件 `caps.stable_final_history`**：未声明时，需要交易日早于 `D` 的行或当日前缀的读一律报 `E_HISTORY_UNPROVABLE`（不是降低保证后照常返回），只需要 `Live(D)` 的读正常，也不做盘后暂存、读穿和上卷。判断顺序固定：读锚日（`E_CALENDAR`）→ 复权模式门控（`E_ADJUST_UNSUPPORTED`，02 §6.4）→ 周期来源（`E_UNSUPPORTED`）→ 准入条件（`E_HISTORY_UNPROVABLE`）。
+- **准入**：历史段与当日前缀只要周期可得即服务（`E_UNSUPPORTED` 除外）。判断顺序固定：读锚日（`E_CALENDAR`）→ 复权模式门控（`E_ADJUST_UNSUPPORTED`，02 §6.4）→ 周期来源（`E_UNSUPPORTED`）。
 - **周期来源**：周期在 `native_bar_periods` 里就直接拉原生的；`rollup_pairs` 里有 `(周期, 子周期)` 且子周期是原生的，就拉同一 `adjust_mode` 的子周期再用 `rules.rollup_bar` 同日汇总（`120m` 与 `1d` 都不跨交易日，同一天内各子 bar 的复权基准相同，汇总精确成立），子 bar 没铺满或不完整的父窗口记缺口；否则 `E_UNSUPPORTED`。上卷只用于历史层。
 
 **统一读路径**（`HistoryService.read`；七个周期的 `bars()` 与 `history()` 走同一个函数，结果由三段在时间上互不重叠的数据拼成）：
@@ -129,7 +129,7 @@ flowchart TB
 - 请求失败或答复不完整是“没拿到”（上游其他错误一律映射为 `E_HISTORY_UNAVAILABLE`），不记成空块；
 - 负责范围内数据里没有的窗口显式记成缺口，范围外的不碰：整日块负责全天，当日前缀负责结束时刻不晚于 `cut` 的窗口。
 
-**三个时点**（只在声明了 `stable_final_history` 时执行；都只影响 `SIGNAL` 侧，不阻塞定点触发、不冻结账户、不触发换源）：
+**三个时点**（都只影响 `SIGNAL` 侧，不阻塞定点触发、不冻结账户、不触发换源）：
 
 | 时点 | 做什么 | 失败时 |
 |---|---|---|
@@ -148,24 +148,21 @@ flowchart TB
 - **线协议次版本 `DATA_PROTO_MINOR = 1`**：`bars_req` / `history_req` 带 `adjust_mode`（缺省按 `NONE`，五项以外拒绝），`BarBatch` 带 `adjust_mode` 与 `anchor_day`；周期按七周期词表校验。
 - **客户端核对回显**：`adjust_mode` 与请求不符，或前复权批次的 `anchor_day` 不等于客户端用自己的日历算出的读锚日，按协议错误（`E_PROTOCOL`）处理，数据不交给策略；`tick` 答复了非 `NONE` 请求同样拒绝。这样即使对端是不认识 `adjust_mode` 的旧服务端，原价也不会被当成等比前复权价。
 - **`SourceRouter.dividend_factors`** 是只读直通，不落本地缓存；直通的 `history` 同样按 02 §6.4 门控，回显模式不符报 `E_BAD_DATA`。
-- **TickFlow 适配器**（`qp_data.sources.tickflow`）：历史走 REST `GET /v1/klines`，`adjust` 总是显式传（服务端默认是前复权），取值按 `rules.TICKFLOW_SDK_ADJUST_TYPE`。默认能力：`native_bar_periods = {1m, 5m, 15m, 30m, 60m, 1d}`、`rollup_pairs = {("120m", "60m")}`、`supported_adjust_modes = {NONE, FRONT_RATIO}`、`stable_final_history = False`——定稿不变尚未证实，所以默认只有 `Live(D)` 可读，历史段与当日前缀报 `E_HISTORY_UNPROVABLE`。该接口不返回定稿标志，适配器按“交易日早于今天，或窗口结束已过 `final_lag_us`（默认 60 秒）”置位；分钟线时间戳是窗口起点、日线是当日 00:00（UTC+8），对不上时段窗口的行整批拒收；答复行数达到 `kline_count` 上限视为可能不完整而拒收；原价必须恰好在 4 位小数以内，复权价按四舍五入转定点，非正价报 `E_ADJUST_RANGE`。
+- **TickFlow 适配器**（`qp_data.sources.tickflow`）：历史走 REST `GET /v1/klines`，`adjust` 总是显式传（服务端默认是前复权），取值按 `rules.TICKFLOW_SDK_ADJUST_TYPE`。默认能力：`native_bar_periods = {1m, 5m, 15m, 30m, 60m, 1d}`、`rollup_pairs = {("120m", "60m")}`、`supported_adjust_modes = {NONE, FRONT_RATIO}`。历史段与当日前缀默认可读（周期按上述能力）；`FRONT_RATIO` 是否开放只由 `supported_adjust_modes` 决定。该接口不返回定稿标志，适配器按“交易日早于今天，或窗口结束已过 `final_lag_us`（默认 60 秒）”置位；分钟线时间戳是窗口起点、日线是当日 00:00（UTC+8），对不上时段窗口的行整批拒收；答复行数达到 `kline_count` 上限视为可能不完整而拒收；原价必须恰好在 4 位小数以内，复权价按四舍五入转定点，非正价报 `E_ADJUST_RANGE`。
 - **TickFlow 部署配置 `[data.tickflow]`**（`qp_cli` 透传给 `TickFlowConfig`，均为可选）：
-  - `stable_final_history`（默认 `false`，只接受 TOML 布尔值，字符串 `"true"` 等被 `load_config` 拒绝）：不配或为 `false` 时行为不变，历史段与当日前缀仍报 `E_HISTORY_UNPROVABLE`；显式 `true` 才打开历史层与当日定稿前缀，`bars(count=N)` 跨日与 `history()` 可读。
   - `final_lag_ms`（默认 `60000`，须 `>= 0`）：映射为 `final_lag_us = final_lag_ms * 1000`，即当日 Bar 窗口结束后多久视为定稿。
-  - `adjust_modes`（缺省沿用适配器默认 `{NONE, FRONT_RATIO}`）：非空，只能取 `NONE`、`FRONT_RATIO`，且必须含 `NONE`；映射为 `supported_adjust_modes`。
-  - **部署者责任与连带开放**：TickFlow 接口不返回服务端版本或定稿保证，定稿由适配器启发式（交易日早于今天，或 `bar_end_us + final_lag_us <= now`）判定；把 `stable_final_history` 设为 `true`，即部署者对所接入的 TickFlow 数据服务承诺“定稿后的历史不再回溯修改”。若供应商事后修订，`HistoryStore` 的摘要淘汰机制报 `E_HISTORY_CONFLICT`，需 `data_restart`。由于 `supported_adjust_modes` 默认含 `FRONT_RATIO`，只打开 `stable_final_history = true` 而不配 `adjust_modes` 时，`FRONT_RATIO` 历史（`anchor_day = D` 的前复权块，受锚日完整性守卫约束）会随不复权历史一并开放；若只为不复权历史作承诺，必须同时写 `adjust_modes = ["NONE"]`，此后请求 `FRONT_RATIO` 一律报 `E_ADJUST_UNSUPPORTED`。
-  - **影响域仅限 `SIGNAL`**：这些开关只激活 `qp-data` 历史层的三个时点（盘后暂存、换日转正/清 `FRONT_RATIO`、盘前预热）及读穿与 `120m`←`60m` 上卷，不影响 `qp-exec` `RefCache`（`REFERENCE` 通道）、账户交易门、风控或 `sim` 模式。
+  - `adjust_modes`（缺省沿用适配器默认 `{NONE, FRONT_RATIO}`）：非空，只能取 `NONE`、`FRONT_RATIO`，且必须含 `NONE`；映射为 `supported_adjust_modes`。`FRONT_RATIO` 是否开放只由 `adjust_modes` 决定（TickFlow 默认含 `FRONT_RATIO`，受锚日完整性守卫约束）；写 `adjust_modes = ["NONE"]` 后请求 `FRONT_RATIO` 一律报 `E_ADJUST_UNSUPPORTED`。
+  - **影响域仅限 `SIGNAL`**：`final_lag_ms` 与 `adjust_modes` 只作用于 `qp-data` 历史层（当日定稿判定、复权模式门控，以及三个时点、读穿与 `120m`←`60m` 上卷），不影响 `qp-exec` `RefCache`（`REFERENCE` 通道）、账户交易门、风控或 `sim` 模式。
 
 ```toml
 [data.tickflow]
 base_url = "https://api.tickflow.org"
 token = "secret://data/tickflow_token"
-stable_final_history = true    # 部署者承诺定稿历史不再修改
 final_lag_ms = 60000
-adjust_modes = ["NONE"]        # 只为不复权历史作承诺时必须写；不写则 FRONT_RATIO 一并开放
+adjust_modes = ["NONE"]        # 不写则沿用默认 ["NONE", "FRONT_RATIO"]
 ```
 
-- **`qmt_qpd` 接入要求**（适配器在 `qp_broker_qmt`）：`adjust_mode` 按 `rules.QMT_DIVIDEND_TYPE` 映射为 `dividend_type`；显式传 `fill_data=False`；`1d` 用 8 位 `YYYYMMDD`、分钟线用 14 位 `YYYYMMDDHHMMSS` 时间边界；QMT 没有原生 `120m`，用 `rollup_pairs = {("120m", "60m")}` 上卷；`float64` 单元严格转定点，缺失或非正 OHLC 拒收；不返回定稿标志时只对早于 `D` 的整日历史置位。各项能力实测通过前保持默认关闭。
+- **`qmt_qpd` 接入要求**（适配器在 `qp_broker_qmt`）：`adjust_mode` 按 `rules.QMT_DIVIDEND_TYPE` 映射为 `dividend_type`；显式传 `fill_data=False`；`1d` 用 8 位 `YYYYMMDD`、分钟线用 14 位 `YYYYMMDDHHMMSS` 时间边界；QMT 没有原生 `120m`，用 `rollup_pairs = {("120m", "60m")}` 上卷；`float64` 单元严格转定点，缺失或非正 OHLC 拒收；不返回定稿标志时只对早于 `D` 的整日历史置位。原生周期由 `QPD_NATIVE_BAR_PERIODS` 声明、`120m` 由 `QPD_ROLLUP_PAIRS` 上卷，`NONE` 历史默认可读；复权模式只由 `[data.qmt].adjust_modes` 决定（默认 `["NONE"]`）。
 
 ### 2.7 QMT `SIGNAL` 源（`[data] source = "qmt"`）
 
@@ -182,7 +179,7 @@ accounts = ["a1"]                            # 必填，恰好 1 个账户
 # identity = "qpd-data-g1"                   # 默认 qpd-data-<execution_group>，必须以 qpd-data- 开头
 # gateway_id = "gw1"                         # 默认继承 [exec].gateway_id
 # channel_mode = "multiplexed"; channel_binding = "required"; max_symbols_per_call = 50   # 1..500
-# stable_final_history = false; adjust_modes = ["NONE"]   # 最多 ["NONE", "FRONT_RATIO"]，必须含 NONE
+# adjust_modes = ["NONE"]                  # 最多 ["NONE", "FRONT_RATIO"]，必须含 NONE
 # [data.qmt.tls]  ca_file / cert_file / key_file（相对 <qp_home>）/ server_cert_sha256 / min_version
 # [data.qmt.zmq]  server_public_key / quote_server_public_key / client_public_key / client_secret_key（secret://data/...）
 

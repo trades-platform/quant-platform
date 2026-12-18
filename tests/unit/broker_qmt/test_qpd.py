@@ -186,16 +186,15 @@ def _bars(batch: BarBatch | TickBatch) -> list[tuple[int, int]]:
 
 
 def test_caps_declare_native_periods_rollup_and_m1_capped_adjust_modes() -> None:
-    src, _ = _source(_cfg(stable_final_history=True, supported_adjust_modes=frozenset({"NONE", "FRONT_RATIO", "BACK"})))
+    src, _ = _source(_cfg(supported_adjust_modes=frozenset({"NONE", "FRONT_RATIO", "BACK"})))
     caps = src.caps()
     assert caps.native_bar_periods == frozenset({"1m", "5m", "15m", "30m", "60m", "1d"})
     assert caps.rollup_pairs == frozenset({("120m", "60m")})
-    assert caps.stable_final_history is True
     assert caps.supported_adjust_modes == frozenset({"NONE", "FRONT_RATIO"})
     assert (caps.source_id, caps.heavy_gate, caps.max_symbols_per_call) == ("qmt_qpd", True, 50)
     assert caps.supports_tick_history and caps.supports_download and not caps.has_native_seq
     default = _source()[0].caps()
-    assert default.stable_final_history is False and default.supported_adjust_modes == frozenset({"NONE"})
+    assert default.supported_adjust_modes == frozenset({"NONE"})
 
 
 @pytest.mark.parametrize("identity", ["qpx-main", "qpm-main", "main", "qpd-"])

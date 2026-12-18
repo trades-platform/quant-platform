@@ -41,9 +41,8 @@ class DataCaps(QpStruct, frozen=True, kw_only=True):
     - `native_bar_periods`: periods `history()` serves natively with `bar_windows` boundaries.
     - `rollup_pairs`: explicit `(target, child)` same-day history rollups; never inferred from native children,
       at most one per target, child strictly shorter than target.
-    - `stable_final_history`: finalised history never changes (admission rule of the history layer).
     - `supported_adjust_modes`: served modes; reads are further capped by `M1_ADJUST_MODES`.
-    Any wrapper re-building DataCaps must carry all four fields through.
+    Any wrapper re-building DataCaps must carry all three fields through.
     """
 
     source_id: SourceId
@@ -55,7 +54,6 @@ class DataCaps(QpStruct, frozen=True, kw_only=True):
     supports_download: bool = False
     native_bar_periods: frozenset[BarPeriod] = frozenset()
     rollup_pairs: frozenset[tuple[BarPeriod, BarPeriod]] = frozenset()
-    stable_final_history: bool = False
     supported_adjust_modes: frozenset[AdjustMode] = frozenset({"NONE"})
 
     def __post_init__(self) -> None:

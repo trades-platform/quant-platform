@@ -73,7 +73,6 @@ def signal_config(cfg: PlatformConfig, resolver: SecretResolver) -> QmtDataConfi
         accounts=q.accounts,
         roles=frozenset({"SIGNAL"}),
         max_symbols_per_call=q.max_symbols_per_call,
-        stable_final_history=q.stable_final_history,
         supported_adjust_modes=modes,
         tls=_tls(q.tls),
         zmq=_zmq(q.zmq, resolver),

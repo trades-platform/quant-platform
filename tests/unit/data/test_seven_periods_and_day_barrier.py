@@ -407,13 +407,12 @@ def test_heavy_gate_caps_carry_every_field_and_router_adjust_gating() -> None:
         max_symbols_per_call=500,
         native_bar_periods=frozenset({"1m", "5m", "60m", "1d"}),
         rollup_pairs=frozenset({("120m", "60m")}),
-        stable_final_history=True,
         supported_adjust_modes=frozenset({"NONE", "FRONT_RATIO"}),
     )
     inner = StubSource("qmt_qpd", caps=caps, batch=build_bar_batch(SYM, "60m", ()))
     guarded = HeavyGateGuard(inner).caps()
     assert guarded.native_bar_periods == caps.native_bar_periods and guarded.rollup_pairs == caps.rollup_pairs
-    assert guarded.stable_final_history and guarded.supported_adjust_modes == caps.supported_adjust_modes
+    assert guarded.supported_adjust_modes == caps.supported_adjust_modes
     assert guarded.max_symbols_per_call == 50
 
     router = SourceRouter(calendar=CAL, clock=FakeClock(t("16:00:00")))

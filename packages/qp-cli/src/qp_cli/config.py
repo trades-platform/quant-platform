@@ -44,7 +44,6 @@ file are refused. Relative paths are resolved against `[platform].home` (itself 
     [data.tickflow]
     base_url = "https://..."
     token = "secret://data/tickflow_token"
-    stable_final_history = false # true: deployer vouches finalised bars never change (opens history)
     final_lag_ms = 60000         # optional, >= 0: a bar of today is final this long after its window ends
     adjust_modes = ["NONE", "FRONT_RATIO"]  # optional subset of {NONE, FRONT_RATIO}; must include NONE
     [data.qmt]                   # source = "qmt": SIGNAL-only qmt-gateway session of qp-data
@@ -109,13 +108,6 @@ def _strs(t: Mapping[str, Any], key: str, *, where: str) -> tuple[str, ...]:
     if not isinstance(val, list) or not all(isinstance(v, str) for v in val):
         raise ConfigError(f"{where}.{key} must be a list of strings")
     return tuple(val)
-
-
-def _tickflow_stable(tick: Mapping[str, Any]) -> bool:
-    val = tick.get("stable_final_history", False)
-    if not isinstance(val, bool):
-        raise ConfigError("data.tickflow.stable_final_history must be a boolean (true/false)")
-    return val
 
 
 def _tickflow_final_lag_ms(tick: Mapping[str, Any]) -> int:
@@ -248,7 +240,6 @@ class QmtDataSectionCfg:
     channel_mode: Literal["multiplexed", "split"] = "multiplexed"
     channel_binding: Literal["required", "allow_none"] = "required"
     max_symbols_per_call: int = 50
-    stable_final_history: bool = False
     adjust_modes: tuple[str, ...] = ("NONE",)
     tls: QmtTlsCfg | None = None
     zmq: QmtZmqCfg | None = None
@@ -265,7 +256,6 @@ class DataCfg:
     tickflow_base_url: str | None = None
     tickflow_token: str | None = None
     qmt: QmtDataSectionCfg | None = None
-    tickflow_stable_final_history: bool = False
     tickflow_final_lag_ms: int = 60_000
     tickflow_adjust_modes: tuple[str, ...] | None = None
 
@@ -409,13 +399,6 @@ def reference_identity_of(cfg: PlatformConfig) -> str:
     return _reference_identity(cfg.exec, cfg.execution_group)
 
 
-def _bool(t: Mapping[str, Any], key: str, default: bool, *, where: str) -> bool:
-    val = t.get(key, default)
-    if not isinstance(val, bool):
-        raise ConfigError(f"{where}.{key} must be a boolean")
-    return val
-
-
 def _choice(t: Mapping[str, Any], key: str, default: str, choices: tuple[str, ...], *, where: str) -> str:
     val = _str(t, key, default, where=where)
     if val not in choices:
@@ -500,7 +483,6 @@ def _qmt_data(data: Mapping[str, Any], *, group: str, gateway_id: str, home: Pat
         channel_mode="split" if channel_mode == "split" else "multiplexed",
         channel_binding="allow_none" if channel_binding == "allow_none" else "required",
         max_symbols_per_call=max_symbols,
-        stable_final_history=_bool(q, "stable_final_history", False, where=w),
         adjust_modes=modes,
         tls=_qmt_tls(q, where=w, home=home),
         zmq=_qmt_zmq(q, where=w, section="data"),
@@ -620,7 +602,6 @@ def load_config(path: Path) -> PlatformConfig:
         tickflow_base_url=_opt_str(tick, "base_url", where="data.tickflow"),
         tickflow_token=_opt_str(tick, "token", where="data.tickflow"),
         qmt=_qmt_data(data, group=group, gateway_id=exec_cfg.gateway_id, home=home) if source == "qmt" else None,
-        tickflow_stable_final_history=_tickflow_stable(tick),
         tickflow_final_lag_ms=_tickflow_final_lag_ms(tick),
         tickflow_adjust_modes=_tickflow_adjust_modes(tick),
     )

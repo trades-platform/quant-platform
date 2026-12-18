@@ -71,7 +71,6 @@ def _register_sources(
             raise ValueError("data.source tickflow requires data.tickflow.token as a secret reference in section data")
         token = resolver.resolve(cfg.data.tickflow_token)
         opts: dict[str, Any] = {
-            "stable_final_history": cfg.data.tickflow_stable_final_history,
             "final_lag_us": cfg.data.tickflow_final_lag_ms * 1000,
         }
         if cfg.data.tickflow_base_url:

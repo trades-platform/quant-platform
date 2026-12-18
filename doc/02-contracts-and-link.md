@@ -248,10 +248,9 @@ class ExecProfile(QpStruct, kw_only=True):
 
 - `HistoryRequest.adjust_mode: AdjustMode = "NONE"`；
 - `BarBatch.adjust_mode: AdjustMode = "NONE"`、`BarBatch.anchor_day: TradingDay | None = None`：`adjust_mode` 回显请求的模式；`FRONT` / `FRONT_RATIO` 批次必须带 `anchor_day`（读锚日 D，即价格所用的基准日，见 05 §2.4），其余模式必须为 `None`，构造时即校验；
-- `DataCaps` 的四项历史能力（默认全关，按数据源实测后才打开）：
+- `DataCaps` 的三项历史能力（默认全关，由数据源按实测声明）：
   - `native_bar_periods: frozenset[BarPeriod] = frozenset()`：`history()` 原生给出、且边界符合 `bar_windows` 的周期；
   - `rollup_pairs: frozenset[tuple[BarPeriod, BarPeriod]] = frozenset()`：明确许可的同日历史上卷 `(目标周期, 子周期)`；子周期必须严格短于目标、同一目标至多一个许可（构造时即校验），不从“有原生子周期”推断；
-  - `stable_final_history: bool = False`：已定稿的历史不会再变，是历史层的准入条件；
   - `supported_adjust_modes: frozenset[AdjustMode] = frozenset({"NONE"})`：必须含 `NONE`。
   - 任何包装 `MarketDataSource` 的对象重建 `DataCaps` 时都要带上全部字段；`HeavyGateGuard.caps()` 逐字段透传，只覆盖 `heavy_gate` 与单次标的上限。
 
@@ -284,8 +283,7 @@ class ExecProfile(QpStruct, kw_only=True):
 | `E_SNAPSHOT_EXPIRED` | 快照早于当前交易日的屏障，或读的过程中换了代 | 之后的回调可以 |
 | `E_HISTORY_UNAVAILABLE` | 上游历史拉取失败、当日前缀拿不全，或 `FRONT_RATIO` 锚日核对失败 | 是 |
 | `E_HISTORY_CONFLICT` | 被淘汰后重新加载的历史块与摘要不一致 | 否，需要换实例 |
-| `E_HISTORY_UNPROVABLE` | 需要上游定稿历史，而数据源没有声明 `stable_final_history` | 否，需要数据源声明该能力 |
-| `E_UNSUPPORTED` | 需要上游定稿历史，而该周期既不是原生的也没有上卷许可；先于 `E_HISTORY_UNPROVABLE` 判断 | 否 |
+| `E_UNSUPPORTED` | 需要上游定稿历史，而该周期既不是原生的也没有上卷许可 | 否 |
 | `E_CAPACITY` | 单次读、历史层或摘要表超过上限；窗口订阅的格数超过 `max_window_cells` | 否 |
 | `E_CALENDAR` | 日历没有覆盖到今天，没有读锚日 | 日历更新后可以 |
 

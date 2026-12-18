@@ -216,7 +216,7 @@ def test_rollup_bar_same_day_tiling() -> None:
 def test_data_caps_history_defaults_closed_and_rollup_licences() -> None:
     c = caps()
     assert c.native_bar_periods == frozenset() and c.rollup_pairs == frozenset()
-    assert c.stable_final_history is False and c.supported_adjust_modes == frozenset({"NONE"})
+    assert c.supported_adjust_modes == frozenset({"NONE"})
     qmt = caps(native_bar_periods=frozenset({"1m", "5m", "60m", "1d"}), rollup_pairs=frozenset({("120m", "60m")}))
     assert history_period_source(qmt, "60m") == "NATIVE" and history_period_source(qmt, "120m") == "ROLLUP"
     assert rollup_child(qmt, "120m") == "60m"

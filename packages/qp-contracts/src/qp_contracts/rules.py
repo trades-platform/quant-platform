@@ -857,7 +857,6 @@ DATA_ERROR_RETRYABLE: Mapping[DataErrorCode, bool] = MappingProxyType(
         "E_SNAPSHOT_EXPIRED": True,
         "E_HISTORY_UNAVAILABLE": True,
         "E_HISTORY_CONFLICT": False,
-        "E_HISTORY_UNPROVABLE": False,
         "E_UNSUPPORTED": False,
         "E_CAPACITY": False,
         "E_CALENDAR": True,

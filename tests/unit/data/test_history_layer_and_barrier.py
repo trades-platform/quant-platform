@@ -67,7 +67,6 @@ def caps(**kw: Any) -> DataCaps:
         "max_symbols_per_call": 50,
         "native_bar_periods": frozenset({"5m", "60m", "1d"}),
         "rollup_pairs": frozenset({("120m", "60m")}),
-        "stable_final_history": True,
         "supported_adjust_modes": frozenset({"NONE", "FRONT_RATIO"}),
     }
     base.update(kw)
@@ -256,16 +255,16 @@ def test_admission_order_and_m1_ceiling() -> None:
         assert await code(router, period="5m", adjust_mode="FRONT", **hist) == "E_ADJUST_UNSUPPORTED"
         assert await code(router, period="15m", adjust_mode="NONE", **hist) == "E_UNSUPPORTED"
 
-        unstable = HistorySource(market(), caps_=caps(stable_final_history=False))
-        router2 = make_router(FakeClock(t("09:00:00")), unstable)
+        # The period capability alone admits history: cross-day bars(count) and history() are served.
+        plain = HistorySource(market(), caps_=caps())
+        router2 = make_router(FakeClock(t("09:00:00")), plain)
         await live_morning(router2, router2.clock)  # type: ignore[arg-type]
-        # Unsupported period is reported before the missing finalised-history declaration.
         assert await code(router2, period="15m", adjust_mode="NONE", **hist) == "E_UNSUPPORTED"
-        assert await code(router2, period="5m", adjust_mode="NONE", **hist) == "E_HISTORY_UNPROVABLE"
-        assert await code(router2, period="5m", adjust_mode="NONE", count=50) == "E_HISTORY_UNPROVABLE"
-        # Only Live(D) needed: served.
-        assert len((await read(router2, period="5m", adjust_mode="NONE", count=2)).sources) == 2
-        assert unstable.requests == []
+        crossed = await read(router2, period="5m", adjust_mode="NONE", count=50)
+        assert len(crossed.columns["bar_start_us"]) == 50 and crossed.columns["bar_start_us"][0] < t("00:00:00")
+        ranged = await read(router2, period="5m", adjust_mode="NONE", **hist)
+        assert ranged.columns["close_e4"] == (100_000,) * len(bar_windows(P, "5m"))
+        assert plain.requests
 
     asyncio.run(scenario())
 
@@ -418,6 +417,23 @@ def test_none_eviction_digest_conflict_and_capacity() -> None:
 
 
 # ---------------------------------------------------------------- day barrier
+
+
+def test_post_close_stage_needs_only_the_period_capability() -> None:
+    clock = FakeClock(t("09:00:00"))
+    data = market()
+    data[("NONE", "5m")] += day_bars(D, "5m", 92_000)
+    router = make_router(clock, HistorySource(data, caps_=caps()))
+    svc = router.history_service
+
+    async def scenario() -> None:
+        await live_morning(router, clock)
+        await read(router, period="5m", adjust_mode="NONE", count=50)
+        clock.t = t("15:31:00")
+        assert await svc.post_close_stage(router.generation) == 1
+        assert (SRC, SYM, "5m", "NONE", D) in svc.staged()
+
+    asyncio.run(scenario())
 
 
 def test_roll_drops_live_promotes_staging_and_clears_front_without_false_conflicts() -> None:
@@ -658,9 +674,7 @@ def test_tickflow_120m_front_ratio_rollup_through_the_read_path() -> None:
 
     assert len(hours) == 4
     clock = FakeClock(t("09:00:00"))
-    src, transport = tf(
-        {"v1/klines": route, "v1/klines/ex-factors": {"data": {}}}, t("09:00:00"), stable_final_history=True
-    )
+    src, transport = tf({"v1/klines": route, "v1/klines/ex-factors": {"data": {}}}, t("09:00:00"))
     router = SourceRouter(calendar=CAL, clock=clock)
     router.register_source(src, make_active=True)
 

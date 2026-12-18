@@ -63,9 +63,7 @@ class KlineTransport:
 def test_tcp_front_ratio_reads_stitch_history_and_live_day_on_d_basis() -> None:
     clock = FakeClock(at_us(D, "09:00:00"))
     transport = KlineTransport()
-    source = TickFlowSource(
-        TickFlowConfig(source_id="tickflow", stable_final_history=True), transport=transport, now_us_fn=clock.now_us
-    )
+    source = TickFlowSource(TickFlowConfig(source_id="tickflow"), transport=transport, now_us_fn=clock.now_us)
     router = SourceRouter(calendar=CAL, clock=clock)
     router.register_source(source, make_active=True)
     server = DataFeedServer(router=router, clock=clock, feed_instance="inst-stitch")

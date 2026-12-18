@@ -77,7 +77,7 @@ def test_qmt_data_section_defaults_and_reference_identity(tmp_path: Path, write_
         ("a1",),
         "secret://data/qmt_signal_secret",
     )
-    assert (q.adjust_modes, q.stable_final_history, q.max_symbols_per_call) == (("NONE",), False, 50)
+    assert (q.adjust_modes, q.max_symbols_per_call) == (("NONE",), 50)
     assert cfg.exec.reference_identity is None and reference_identity_of(cfg) == "qpd-g1"
     declared = _load(
         tmp_path / "b",
@@ -141,13 +141,13 @@ def test_signal_assembly_is_signal_only_with_seven_periods_and_gated_adjust_mode
     assert qcfg.tls is not None and qcfg.tls.ca_file == str(cfg.home / "certs/ca.pem")
     assert qcfg.zmq is not None and qcfg.zmq.secret_key == _Resolver().resolve("secret://data/zk").reveal()
     caps = QmtMarketDataSource(qcfg).caps()
-    assert caps.roles == frozenset({"SIGNAL"}) and caps.max_symbols_per_call == 20 and caps.stable_final_history
+    assert caps.roles == frozenset({"SIGNAL"}) and caps.max_symbols_per_call == 20
     assert caps.native_bar_periods == QPD_NATIVE_BAR_PERIODS and QPD_ROLLUP_PAIRS == frozenset({("120m", "60m")})
     assert caps.supported_adjust_modes == frozenset({"NONE", "FRONT_RATIO"})
     assert check_adjust_mode(caps, "120m", "FRONT_RATIO") is None
     assert check_adjust_mode(caps, "1m", "FRONT") is not None
     default = qmt_factory.signal_config(_load(tmp_path / "d", write_sim_config), _Resolver())
-    assert default.supported_adjust_modes == frozenset({"NONE"}) and not default.stable_final_history
+    assert default.supported_adjust_modes == frozenset({"NONE"})
 
 
 def test_builtin_reference_factory_uses_reference_identity_of(tmp_path: Path, write_sim_config: Any) -> None:

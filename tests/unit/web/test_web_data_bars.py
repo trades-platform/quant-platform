@@ -67,10 +67,9 @@ class _NoopSub:
 
 
 class StubSource:
-    """SIGNAL source; when `stable` its history is served (or held on `gate` to stall the server)."""
+    """SIGNAL source with native 5m history (held on `gate` to stall the server)."""
 
-    def __init__(self, *, stable: bool = False, gate: asyncio.Event | None = None) -> None:
-        self.stable = stable
+    def __init__(self, *, gate: asyncio.Event | None = None) -> None:
         self.gate = gate
 
     def caps(self) -> DataCaps:
@@ -80,7 +79,6 @@ class StubSource:
             heavy_gate=False,
             max_symbols_per_call=500,
             native_bar_periods=frozenset({"5m"}),
-            stable_final_history=self.stable,
         )
 
     async def history(self, req: HistoryRequest) -> BarBatch | TickBatch:
@@ -337,14 +335,14 @@ def test_bars_end_to_end_under_half_a_second_and_no_lingering_inspector() -> Non
     run(scenario())
 
 
-def test_cross_day_read_without_stable_history_maps_to_422_unprovable() -> None:
+def test_cross_day_read_is_served() -> None:
     async def scenario() -> None:
         async with real_feed(days=(PREV, DAY, "20261217")) as (_, addr, _):
             app, _ = make_app(addr)
             r = await get(app, f"symbol={SYM}&period=5m&count=50")
-            assert r.status == 422
-            assert r.json()["origin"] == "data" and r.json()["code"] == "E_HISTORY_UNPROVABLE"
-            assert "stable_final_history" in r.json()["detail"]
+            assert r.status == 200, r.body
+            rows = r.json()["batch"]["rows"]
+            assert [(row["close_e4"], row["source"]) for row in rows] == [("100000", "vendor_a")]
 
     run(scenario())
 
@@ -354,7 +352,7 @@ def test_stalled_inspector_is_closed_within_2s_while_other_clients_keep_their_fe
 
     async def scenario() -> None:
         gate = asyncio.Event()
-        async with real_feed(days=(PREV, DAY, "20261217"), source=StubSource(stable=True, gate=gate)) as (
+        async with real_feed(days=(PREV, DAY, "20261217"), source=StubSource(gate=gate)) as (
             server,
             addr,
             clock,
@@ -539,7 +537,7 @@ def test_every_mapped_qp_data_code(code: str, status: int, retry_after: int | No
 
 def test_mapping_table_is_the_fixed_one() -> None:
     assert {c: v[0] for c, v in DATA_ERROR_MAP.items()} == {
-        "E_ADJUST_UNSUPPORTED": 422, "E_HISTORY_UNPROVABLE": 422, "E_UNSUPPORTED": 422, "E_ADJUST_RANGE": 422,
+        "E_ADJUST_UNSUPPORTED": 422, "E_UNSUPPORTED": 422, "E_ADJUST_RANGE": 422,
         "E_BAD_REQUEST": 400, "E_HISTORY_CONFLICT": 409, "E_CALENDAR": 503, "E_HISTORY_UNAVAILABLE": 503,
         "E_CAPACITY": 503, "E_HEAVY_LIMIT": 503, "E_NO_SOURCE": 503, "E_UPSTREAM_IO": 503, "E_UPSTREAM_HTTP": 503,
         "E_INSTANCE_MISMATCH": 503, "E_SNAPSHOT_EXPIRED": 503, "E_SNAPSHOT_AHEAD": 503,

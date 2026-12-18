@@ -239,7 +239,6 @@ class QmtMarketDataSource:
             supports_download=True,
             native_bar_periods=QPD_NATIVE_BAR_PERIODS,
             rollup_pairs=QPD_ROLLUP_PAIRS,
-            stable_final_history=cfg.stable_final_history,
             supported_adjust_modes=cfg.supported_adjust_modes & M1_ADJUST_MODES,
         )
 
