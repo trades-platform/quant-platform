@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import gc
-import os
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -27,6 +26,7 @@ from qp_cli.commands import data as data_cmd
 from qp_cli.commands.data import data_secrets, run_data
 from qp_cli.commands.exec import DataHealth, make_data_channel
 from qp_cli.config import PlatformConfig, load_config, today_exchange_day
+from qp_cli.secrets import put_secret
 from qp_contracts.link.messages import FeedEndpoint
 
 SYM = "600519.SH"
@@ -66,9 +66,8 @@ accounts = ["a1"]
         encoding="utf-8",
     )
     cfg = load_config(path)
-    name = "qmt_signal_secret"
-    cfg.secrets_path.write_text(f'[data]\n{name} = "{SIGNAL_KEY}"\n', encoding="utf-8")
-    os.chmod(cfg.secrets_path, 0o600)
+    # The production writer: DPAPI blobs on Windows (plaintext is refused there), owner-only plaintext on POSIX.
+    put_secret(cfg.secrets_path, "data", "qmt_signal_secret", SIGNAL_KEY)
     return cfg
 
 

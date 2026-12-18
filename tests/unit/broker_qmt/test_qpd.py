@@ -472,7 +472,10 @@ def test_partially_rejected_subscription_unsubscribes_only_confirmed_symbols_and
         with pytest.raises(QmtDataSourceError):
             await src.subscribe_quotes([SYM, "000001.SZ"], on_quote)
         client = made[0]
-        await asyncio.sleep(0.01)  # the background unsubscribe fails and is logged, never left unretrieved
+        # The background unsubscribe fails and is logged, never left unretrieved. Wait for it deterministically,
+        # then yield once so its done-callback (which discards it from `_bg`) has run on every event loop.
+        await asyncio.gather(*list(src._bg), return_exceptions=True)
+        await asyncio.sleep(0)
         assert [kw for name, kw in client.calls if name == "unsubscribe_quotes"] == [{"symbols": [SYM]}]
         assert len(src._bg) == 0
         sub = await src.subscribe_quotes([SYM], on_quote)
