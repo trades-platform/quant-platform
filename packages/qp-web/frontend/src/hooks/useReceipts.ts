@@ -66,13 +66,7 @@ export class ReceiptFeed {
     this.setTimer = opts.setTimeoutImpl ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = opts.clearTimeoutImpl ?? ((id) => clearTimeout(id));
     this.autoRecover = opts.autoRecover ?? true;
-    if (opts.adoptOrphanedPending === true) {
-      for (const r of ledger.list()) {
-        if (r.state === 'PENDING') {
-          ledger.update(r.request_key, { state: 'UNKNOWN', note: '页面在等待执行响应时被刷新：结果未知，请查回执' });
-        }
-      }
-    }
+    if (opts.adoptOrphanedPending === true) ledger.promoteOrphanedPending();
     this.snap = ledger.list();
     this.sig = this.signature(this.snap);
   }

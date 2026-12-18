@@ -41,4 +41,4 @@ export {
   type ParseFixedOptions,
   type ParseFixedResult,
 } from './parse';
-export { cmpDecNullable, decSortingFn } from './compare';
+export { cmpDecNullable, decSortingFn, decSortingFnNullsLast, withDecNullsLast } from './compare';

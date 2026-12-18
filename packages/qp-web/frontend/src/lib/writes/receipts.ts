@@ -110,17 +110,43 @@ export class ReceiptLedger {
   }
 
   /**
-   * An unresolved UNKNOWN receipt for the same (action, scope_key) blocks re-opening that write,
-   * except pause and freeze which are always allowed as protective stop-loss actions.
-   * A PRIOR_BOOT audit outcome is resolved for this purpose and never blocks.
+   * Turn every PENDING receipt into UNKNOWN. sessionStorage is per tab, so a PENDING found when a page loads lost
+   * its in-flight POST to a reload: the write may or may not have taken effect. Returns the promoted receipts.
+   */
+  promoteOrphanedPending(note: string = ORPHANED_PENDING_NOTE): ReceiptRecord[] {
+    const promoted: ReceiptRecord[] = [];
+    const items = this.list().map((r) => {
+      if (r.state !== 'PENDING') return r;
+      const next: ReceiptRecord = { ...r, state: 'UNKNOWN', note };
+      promoted.push(next);
+      return next;
+    });
+    if (promoted.length > 0) this.save(items);
+    return promoted;
+  }
+
+  /**
+   * An unresolved receipt (PENDING still in flight, or UNKNOWN) for the same (action, scope_key) blocks re-opening
+   * that write. Only narrow protective stops (a non-GLOBAL pause, a freeze) are exempt; a GLOBAL pause is a
+   * global/lifecycle write and stays blocked like the others. A PRIOR_BOOT audit outcome is resolved and never blocks.
    */
   blocking(action: string, scopeKey: string): ReceiptRecord | null {
-    if (action === 'pause' || action === 'freeze') return null;
+    if (isNarrowStop(action, scopeKey)) return null;
     return (
       this.list().find(
         (r) =>
-          r.state === 'UNKNOWN' && r.action === action && r.scope_key === scopeKey && r.audit_outcome !== 'PRIOR_BOOT',
+          (r.state === 'PENDING' || (r.state === 'UNKNOWN' && r.audit_outcome !== 'PRIOR_BOOT')) &&
+          r.action === action &&
+          r.scope_key === scopeKey,
       ) ?? null
     );
   }
+}
+
+export const ORPHANED_PENDING_NOTE = '页面在等待执行响应时被刷新：结果未知，请查回执';
+
+/** Narrow protective stops that an unresolved receipt never blocks: ACCOUNT/STRATEGY/BOOK pause and any freeze. */
+export function isNarrowStop(action: string, scopeKey: string): boolean {
+  if (action === 'freeze') return true;
+  return action === 'pause' && scopeKey !== 'GLOBAL';
 }

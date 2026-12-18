@@ -10,6 +10,8 @@ import type { SubscriptionState } from './viewStore';
 
 export const SUB_DEBOUNCE_MS = 50;
 const MAX_REV_RETRIES = 3;
+/** Backoff for answers that carry no actionable code (network failure, 5xx, unparseable): retry, never stick. */
+export const SUB_RETRY_DELAYS_MS: readonly number[] = Object.freeze([1_000, 2_000, 5_000, 10_000, 30_000]);
 
 export interface SubscriptionCallbacks {
   readonly onKeyState: (key: string, state: SubscriptionState) => void;
@@ -64,6 +66,7 @@ export class SubscriptionManager {
   private inFlightFlag = false;
   private dirty = false;
   private revRetries = 0;
+  private failRetries = 0;
   private stopped = false;
 
   constructor(cb: SubscriptionCallbacks, opts: SubscriptionManagerOptions = {}) {
@@ -96,6 +99,7 @@ export class SubscriptionManager {
     this.clippedKeys.clear();
     this.clipLimit = null;
     this.revRetries = 0;
+    this.failRetries = 0;
     for (const k of this.desired) {
       this.cb.onKeyState(k, 'pending');
     }
@@ -172,6 +176,7 @@ export class SubscriptionManager {
     this.cb.onActivityChange(true);
 
     let resendImmediate = false;
+    let retryDelayMs: number | null = null;
     try {
       const res = await postJson(
         '/api/subscriptions',
@@ -188,6 +193,7 @@ export class SubscriptionManager {
 
       if (res.http === 200) {
         this.revRetries = 0;
+        this.failRetries = 0;
         this.accepted = true;
         this.acceptedRev = sentRev;
         this.acceptedKeys = new Set(toSend);
@@ -233,8 +239,13 @@ export class SubscriptionManager {
         return;
       }
 
+      // No actionable code (network failure, 5xx, unparseable, rev retries exhausted): not accepted for now, but
+      // retry with a bounded backoff instead of waiting for the next hello.
       this.accepted = false;
       this.cb.onAcceptedChange(false, this.acceptedRev);
+      this.revRetries = 0;
+      retryDelayMs = SUB_RETRY_DELAYS_MS[Math.min(this.failRetries, SUB_RETRY_DELAYS_MS.length - 1)] ?? 30_000;
+      this.failRetries += 1;
     } finally {
       this.inFlightFlag = false;
       this.cb.onActivityChange(false);
@@ -244,6 +255,8 @@ export class SubscriptionManager {
         } else if (this.dirty) {
           this.dirty = false;
           this.schedule(this.debounceMs);
+        } else if (retryDelayMs !== null) {
+          this.schedule(retryDelayMs);
         }
       }
     }

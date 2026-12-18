@@ -154,9 +154,10 @@ export function evaluateWriteGate(input: WriteGateInput): WriteGateResult {
     }
   }
 
-  // ---------------- Unresolved UNKNOWN receipt (never blocks pause/freeze)
-  if (action !== 'pause' && action !== 'freeze' && blockingReceipt) {
-    return deny(tier, `存在未决 UNKNOWN 回执（${blockingReceipt.request_key}），禁止重复发送，请先查询回执`);
+  // ---------------- Unresolved (PENDING / UNKNOWN) receipt: never blocks a Tier C narrow stop
+  if (tier !== 'C' && blockingReceipt) {
+    const what = blockingReceipt.state === 'PENDING' ? '发送中的' : '未决 UNKNOWN ';
+    return deny(tier, `存在${what}回执（${blockingReceipt.request_key}），禁止重复发送，请先查询回执`);
   }
 
   // ---------------- Narrow scope sanity for Tier C

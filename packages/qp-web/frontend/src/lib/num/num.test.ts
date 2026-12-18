@@ -12,6 +12,7 @@ import {
   cmpDecNullable,
   columnFracDigits,
   decSortingFn,
+  decSortingFnNullsLast,
   EM_DASH,
   fmtBp,
   fmtInt,
@@ -28,6 +29,7 @@ import {
   rawFixed,
   sumDec,
   toBig,
+  withDecNullsLast,
 } from './index';
 
 describe('lib/num', () => {
@@ -153,5 +155,50 @@ describe('lib/num', () => {
     expect(cmpDecNullable(null, undefined)).toBe(0);
     expect(cmpDecNullable(null, '0')).toBe(1);
     expect(cmpDecNullable('0', null)).toBe(-1);
+  });
+
+  it('cmpDec and prevDec handle null/undefined safely; malformed strings still throw', () => {
+    expect(cmpDec(null, '0')).toBe(1);
+    expect(cmpDec('0', undefined)).toBe(-1);
+    expect(cmpDec(null, undefined)).toBe(0);
+    const sorted = ['3', null, '-9007199254740993', undefined, '0'].sort(cmpDec);
+    expect(sorted.slice(0, 3)).toEqual(['-9007199254740993', '0', '3']);
+    expect(sorted.slice(3).every((v) => v === null || v === undefined)).toBe(true);
+    expect(() => cmpDec('1.5', '1')).toThrow(TypeError);
+    expect(prevDec(null)).toBeNull();
+    expect(prevDec(undefined)).toBeNull();
+    expect(prevDec('9007199254740993')).toBe('9007199254740992');
+    expect(() => prevDec('x')).toThrow(TypeError);
+  });
+
+  it('decSortingFnNullsLast keeps nulls last in both directions once TanStack negates descending results', () => {
+    const mkRow = (val: string | null) => ({ getValue: () => val }) as unknown as Row<{ v: string | null }>;
+    const values = ['2', null, '9007199254740993', 'bad', '-1'];
+    const order = (desc: boolean) => {
+      const fn = decSortingFnNullsLast<{ v: string | null }>(desc);
+      // TanStack's getSortedRowModel: a descending column multiplies the sorting function's result by -1.
+      const rows = values.map(mkRow).sort((a, b) => (desc ? -1 : 1) * fn(a, b, 'v'));
+      return rows.map((r) => r.getValue('v'));
+    };
+    expect(order(false).slice(0, 3)).toEqual(['-1', '2', '9007199254740993']);
+    expect(order(false).slice(3)).toEqual(expect.arrayContaining([null, 'bad']));
+    expect(order(true).slice(0, 3)).toEqual(['9007199254740993', '2', '-1']);
+    expect(order(true).slice(3)).toEqual(expect.arrayContaining([null, 'bad']));
+  });
+
+  it('withDecNullsLast rewrites only decSortingFn columns (grouped ones too) using the sorted direction', () => {
+    const plain = { accessorKey: 'name', header: 'n' };
+    const dec = { accessorKey: 'a.b', header: 'v', sortingFn: decSortingFn<{ name: string }> };
+    const group = { header: 'g', columns: [{ id: 'q', header: 'q', sortingFn: decSortingFn<{ name: string }> }] };
+    const out = withDecNullsLast<{ name: string }>([plain, dec, group], [{ id: 'a_b', desc: true }]);
+    expect(out[0]).toBe(plain);
+    expect(out[1]?.sortingFn).not.toBe(decSortingFn);
+    const mkRow = (val: string | null) => ({ getValue: () => val }) as unknown as Row<{ name: string }>;
+    const fn = out[1]?.sortingFn as (a: Row<{ name: string }>, b: Row<{ name: string }>, id: string) => number;
+    // Descending: a null is pre-inverted (-1) so TanStack's negation sends it to the bottom.
+    expect(fn(mkRow(null), mkRow('1'), 'a_b')).toBe(-1);
+    const inner = (out[2] as { columns: { sortingFn: unknown }[] }).columns[0]?.sortingFn as typeof fn;
+    expect(inner).not.toBe(decSortingFn);
+    expect(inner(mkRow(null), mkRow('1'), 'q')).toBe(1);
   });
 });

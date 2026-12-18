@@ -587,10 +587,7 @@ export function OverviewPage() {
                 return (
                   <div key={g.account_id} className="qp-rail-row">
                     <div className="min-w-0">
-                      <Link
-                        to={`/accounts/${encodeURIComponent(g.account_id)}`}
-                        className="font-mono text-[13px] font-semibold text-[var(--fg)] no-underline hover:text-[var(--brand)]"
-                      >
+                      <Link to={`/accounts/${encodeURIComponent(g.account_id)}`} className="qp-rail-link">
                         {g.account_id}
                       </Link>
                       <span className="qp-rail-meta">

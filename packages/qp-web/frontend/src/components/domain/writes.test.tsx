@@ -326,6 +326,22 @@ describe('domain/ReceiptDock audit-receipt recovery', () => {
     feed.voidMismatched({ web_instance: H32, build_id: H64, boot_seq: '8' });
     expect(feed.getSnapshot()[0]?.state).toBe('VOID');
   });
+
+  it('never hides a voided receipt: the dock stays open, counts it, announces it and explains it', async () => {
+    const ledger = new ReceiptLedger(memoryStorage());
+    ledger.add(unknownReceipt('web.was-unknown'));
+    const feed = new ReceiptFeed(ledger, { autoRecover: false });
+    await renderLive(createHarness(), <ReceiptDock feed={feed} />);
+    expect(screen.getByRole('button', { name: /回执 1/ }).getAttribute('aria-expanded')).toBe('true');
+    act(() => feed.voidMismatched({ web_instance: H32, build_id: H64, boot_seq: '8' }));
+    // No UNKNOWN is left, but the voided receipt keeps the dock expanded and visible.
+    expect(screen.getByRole('button', { name: /回执 1/ }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByTestId('receipt-void-count').textContent).toBe('作废 1');
+    expect(screen.getByTestId('receipt-void-status').getAttribute('role')).toBe('status');
+    const row = screen.getByTestId('receipt-row');
+    expect(row.getAttribute('data-state')).toBe('VOID');
+    expect(within(row).getByTestId('receipt-void-note').textContent).toContain('原写操作可能已生效');
+  });
 });
 
 // ---------------------------------------------------------------- ResumeManualDialog (double lock)

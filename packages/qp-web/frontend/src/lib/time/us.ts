@@ -69,6 +69,20 @@ export function fmtAgeMs(ms: number | null | undefined): string {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
 }
 
+/** Character width of the fixed top-bar age slot (matches `.qp-fresh-value { min-width: 7ch }`). */
+export const AGE_SLOT_CH = 7;
+const FIGURE_SPACE = '\u2007';
+
+/**
+ * `fmtAgeMs` left-padded with figure spaces (as wide as a digit under tabular/monospace figures) to exactly
+ * `AGE_SLOT_CH` characters, so "9.9s" → "10s" → "1m 05s" → "2h 01m" never change the rendered width. Ages of
+ * 100 hours or more would not fit and collapse to ">99h".
+ */
+export function fmtAgeMsSlot(ms: number | null | undefined): string {
+  const text = fmtAgeMs(ms);
+  return (text.length > AGE_SLOT_CH ? '>99h' : text).padStart(AGE_SLOT_CH, FIGURE_SPACE);
+}
+
 /** Stopwatch "mm:ss" (hours roll into minutes). */
 export function fmtStopwatchMs(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return EM_DASH;

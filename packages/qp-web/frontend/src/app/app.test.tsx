@@ -83,13 +83,46 @@ describe('app/AppShell', () => {
   it('the freshness ticker sits in a fixed-width, right-aligned tabular slot (no per-second jitter)', () => {
     renderApp('/orders');
     const value = screen.getByTestId('freshness').querySelector('.qp-fresh-value');
-    expect(value?.textContent).toBe('—');
+    // Always AGE_SLOT_CH characters: left-padded with digit-wide figure spaces.
+    expect(value?.textContent).toBe('\u2007'.repeat(6) + '—');
     const css = readFileSync(resolve(process.cwd(), 'src/styles/components.css'), 'utf8').replace(/\s+/g, ' ');
     const rule = /\.qp-fresh-value \{([^}]*)\}/.exec(css)?.[1] ?? '';
     expect(rule).toMatch(/min-width: \d+ch/);
     expect(rule).toContain('text-align: right');
     expect(rule).toContain('tabular-nums');
     expect(/\.qp-stopwatch \{([^}]*)\}/.exec(css)?.[1]).toContain('tabular-nums');
+  });
+
+  it('lets the content column fill wide screens (no 1520px centring above 1728px) and keeps narrow screens capped', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/styles/components.css'), 'utf8').replace(/\s+/g, ' ');
+    expect(/\.qp-main \{ max-width: 1520px; margin-inline: auto;/.test(css)).toBe(true);
+    expect(css).toContain('@media (min-width: 1729px) { .qp-main { max-width: none; } }');
+  });
+
+  it('replaces the whole console with a full-screen banner on a fatal host rejection (421)', async () => {
+    const reject: FetchLike = async () =>
+      new Response(JSON.stringify({ origin: 'web', code: 'E_BAD_HOST' }), { status: 421 });
+    const engine = new RealtimeEngine({
+      fetchImpl: reject,
+      eventSourceFactory: () => new SilentEventSource(),
+      documentRef: null,
+      scheduleRaf: null,
+    });
+    render(
+      <RealtimeProvider engine={engine}>
+        <MemoryRouter initialEntries={['/orders']}>
+          <AppShell>
+            <AppRoutes />
+          </AppShell>
+        </MemoryRouter>
+      </RealtimeProvider>,
+    );
+    const banner = await screen.findByTestId('fatal-host');
+    expect(banner.getAttribute('role')).toBe('alert');
+    expect(banner.textContent).toContain('http://127.0.0.1:<port>/');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('控制台访问地址不受信任');
+    expect(screen.queryByTestId('topbar')).toBeNull();
+    expect(engine.getLinkSnapshot().writesLocked).toBe(true);
   });
 
   it('opens the narrow-screen navigation drawer as a modal dialog and closes it on navigation', async () => {

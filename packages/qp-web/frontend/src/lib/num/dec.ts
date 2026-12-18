@@ -51,7 +51,19 @@ export function toBig(s: DecStr | string): bigint {
   return BigInt(s);
 }
 
-export function cmpDec(a: DecStr | string, b: DecStr | string): -1 | 0 | 1 {
+/**
+ * Exact BigInt comparison. `null` / `undefined` are accepted and always order after every value (two of them are
+ * equal), so `cmpDec` is safe as an Array#sort comparator over nullable wire fields. Any other non-canonical string
+ * still throws a TypeError: a malformed wire value is a bug, never silently reordered.
+ */
+export function cmpDec(
+  a: DecStr | string | null | undefined,
+  b: DecStr | string | null | undefined,
+): -1 | 0 | 1 {
+  if (isNullish(a) || isNullish(b)) {
+    if (isNullish(a) && isNullish(b)) return 0;
+    return isNullish(a) ? 1 : -1;
+  }
   const x = toBig(a);
   const y = toBig(b);
   return x < y ? -1 : x > y ? 1 : 0;
@@ -65,7 +77,11 @@ export function incDec(a: DecStr | string): DecStr {
   return (toBig(a) + 1n).toString() as DecStr;
 }
 
-export function prevDec(a: DecStr | string): DecStr {
+/** `a - 1` exactly; a missing value (`null` / `undefined`) has no predecessor and yields `null`. */
+export function prevDec(a: DecStr | string): DecStr;
+export function prevDec(a: DecStr | string | null | undefined): DecStr | null;
+export function prevDec(a: DecStr | string | null | undefined): DecStr | null {
+  if (isNullish(a)) return null;
   return (toBig(a) - 1n).toString() as DecStr;
 }
 
