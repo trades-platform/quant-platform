@@ -39,7 +39,7 @@ from qp_exec.app import FactRouter, read_status
 from qp_exec.app import status as status_mod
 from qp_exec.app.drain import _pages
 from qp_exec.app.pump import ActorHost
-from qp_exec.journal import Journal, LockConflictError, pauses
+from qp_exec.journal import BootPreflightError, ExecDbLock, Journal, LockConflictError, pauses
 from qp_exec.journal.errors import IdentityMismatchError
 from qp_exec.journal.model import JournalIdentity
 from qp_exec.link import LinkSessionInfo
@@ -255,6 +255,56 @@ def test_second_exec_on_same_db_is_refused_by_the_lifecycle_lock(stack_factory: 
         assert st.runtime.journal.boot_seq == 1
 
     _run(stack_factory, body)
+
+
+@pytest.mark.parametrize("variant", ["cap-lowered", "account-removed"])
+def test_capital_cap_below_activated_allocation_refuses_boot_without_side_effects(
+    stack_factory: Any, variant: str
+) -> None:
+    async def body(st: Any) -> None:
+        st.deploy_and_activate()
+        cli = await Ctl.open(st.runtime.c.ctl.address)
+        await cli.ok("shutdown", ShutdownParams(reason="eod"))
+        await asyncio.wait_for(st.runtime.wait_stopped(), 20)
+        await cli.close()
+
+    st = _run(stack_factory, body)
+    status_before = st.config.status_path.read_bytes()
+    db_before = st.config.db_path.read_bytes()
+    stopped = read_status(st.config.status_path)
+    assert stopped is not None and stopped.lifecycle_state == "STOPPED_CLEAN"
+    cap = st.config.accounts[0].capital_cap_e4  # the activated route allocates exactly this much
+
+    refused = stack_factory(cap=cap - 1) if variant == "cap-lowered" else stack_factory(accounts=("a2",))
+    with pytest.raises(BootPreflightError) as info:
+        asyncio.run(refused.runtime.start())
+    assert info.value.code == "E_CAPITAL_CAP_BELOW_ALLOCATION"
+    (detail,) = info.value.details
+    assert detail == {
+        "account_id": "a1",
+        "total_allocation_e4": cap,
+        "capital_cap_e4": cap - 1 if variant == "cap-lowered" else None,
+        "strategies": ["s1"],
+    }
+    assert refused.runtime.status.current.status_ver == 0  # STARTING was never published
+    assert st.config.status_path.read_bytes() == status_before
+    assert st.config.db_path.read_bytes() == db_before
+    with ExecDbLock.acquire(st.config.db_path):
+        pass
+
+    fixed = stack_factory(boot_seq=2)
+
+    async def reboot() -> None:
+        await fixed.runtime.start()
+        try:
+            j = fixed.runtime.journal
+            assert (j.cold_start_report.branch, j.boot_seq) == ("CLEAN", 2)
+            kinds = [p.kind for p in pauses.list_active(j.conn) if p.scope.scope_type == "GLOBAL"]
+            assert "EMERGENCY" not in kinds and j.cold_start_report.held_accounts == ()
+        finally:
+            await fixed.runtime.close()
+
+    asyncio.run(reboot())
 
 
 def _orders(rt: Any) -> list[tuple[Any, ...]]:
