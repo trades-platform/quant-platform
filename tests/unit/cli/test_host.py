@@ -377,6 +377,86 @@ def test_incomplete_window_full_target_is_blocked_and_feed_changed_is_forwarded(
     assert rc == exitcodes.OK
 
 
+NEXT = "20260402"
+
+
+class JumpClock(RealtimeClock):
+    def jump_to(self, start_us: int) -> None:
+        self._start, self._t0 = start_us, _now()
+
+
+class SwitchingDataClient(FakeDataClient):
+    """Each qp-data instance serves its own trusted calendar (i2 is the refreshed one that covers NEXT)."""
+
+    CALENDARS = {"i1": (DAY,), "i2": (DAY, NEXT)}
+
+    async def session_calendar(self, clock: Any) -> Any:
+        days = self.CALENDARS[self.feed_instance or "i1"]
+        return FeedSessionCalendar(TradingCalendar(market="CN_A", days=days), clock)
+
+
+async def _wait_logs(path: Path, kind: str, count: int, timeout: float = 10.0) -> list[dict[str, Any]]:
+    async def loop() -> list[dict[str, Any]]:
+        while len(recs := [r for r in _log(path) if r["kind"] == kind]) < count:
+            await asyncio.sleep(0.01)
+        return recs
+
+    return await asyncio.wait_for(loop(), timeout)
+
+
+def test_feed_changed_refreshes_calendar_and_schedule_book_across_days(strategy_site: Any, tmp_path: Path) -> None:
+    out = tmp_path / "out.jsonl"
+    clock = JumpClock(at_us(DAY, "10:00:00") - 300_000)
+    clients: list[SwitchingDataClient] = []
+
+    def factory(client_id: str, clk: Any) -> SwitchingDataClient:
+        clients.append(SwitchingDataClient(clk))
+        return clients[-1]
+
+    async def body(srv: FakeServer, host: StrategyHost) -> None:
+        await srv.start(make_init({"out": str(out), "schedule_at": "10:00:00"}, feed="127.0.0.1:1"))
+        await srv.welcome()
+        (first,) = await _wait_logs(out, "schedule", 1)
+        assert first["scheduled_us"] == at_us(DAY, "10:00:00")
+        assert host.calendar is not None and host.calendar.next_trading_day(DAY) is None
+
+        # The old calendar is exhausted; the day rolls over and the switched feed brings a calendar covering NEXT.
+        clock.jump_to(at_us(NEXT, "10:00:00") - 300_000)
+        await srv.send(FeedChanged(addr="127.0.0.1:2", instance="i2"))
+        recs = await _wait_logs(out, "schedule", 2)
+        assert recs[1]["scheduled_us"] == at_us(NEXT, "10:00:00")
+        assert clients[0].changed == [("127.0.0.1:2", "i2")]
+        assert host.calendar.is_trading_day(NEXT) and host.triggers.book.day == NEXT
+        assert host.triggers.slot("s1") == "DONE" and host.counters.dispatched == 2
+        srv.conn.close(LinkCode.E_NORMAL, "bye", now_us=_now())
+        await srv.flush()
+
+    rc, _ = run_host(body, data_client_factory=factory, clock=clock)
+    assert rc == exitcodes.OK
+
+
+def test_halted_schedules_resume_once_feed_changed_attaches_a_calendar(strategy_site: Any, tmp_path: Path) -> None:
+    out = tmp_path / "out.jsonl"
+    clock = RealtimeClock(at_us(DAY, "10:00:00") - 1_500_000)
+
+    async def body(srv: FakeServer, host: StrategyHost) -> None:
+        await srv.start(make_init({"out": str(out), "schedule_at": "10:00:00"}))
+        await srv.welcome()
+        for _ in range(200):
+            if host.triggers.slot("s1") == "HALTED":
+                break
+            await asyncio.sleep(0.01)
+        assert host.triggers.slot("s1") == "HALTED" and host.calendar is None
+        await srv.send(FeedChanged(addr="127.0.0.1:2", instance="i1"))
+        (rec,) = await _wait_logs(out, "schedule", 1)
+        assert rec["scheduled_us"] == at_us(DAY, "10:00:00") and host.triggers.slot("s1") == "DONE"
+        srv.conn.close(LinkCode.E_NORMAL, "bye", now_us=_now())
+        await srv.flush()
+
+    rc, _ = run_host(body, data_client_factory=lambda _cid, clk: SwitchingDataClient(clk), clock=clock)
+    assert rc == exitcodes.OK
+
+
 class RecordingFeed(FakeFeed):
     """Snapshot feed that records every pull exactly as the strategy issued it, then answers or raises."""
 

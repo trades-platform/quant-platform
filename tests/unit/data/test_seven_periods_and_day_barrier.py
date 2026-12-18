@@ -563,6 +563,107 @@ def test_tcp_adjust_mode_capacity_and_echo_checks() -> None:
     asyncio.run(scenario())
 
 
+def test_feed_changed_refreshes_calendar_so_cross_day_anchor_is_not_stale() -> None:
+    """An instance switch after the old calendar ran out must check the new anchor day on the new calendar."""
+    clock = FakeClock(t("09:29:00"))
+    old_cal = TradingCalendar(market="CN_A", days=(DAY,))
+    router1 = SourceRouter(calendar=old_cal, clock=clock)
+    router1.register_source(StubSource(), make_active=True)
+    server1 = DataFeedServer(router=router1, clock=clock, feed_instance="inst-day1")
+    router2 = SourceRouter(calendar=CAL, clock=clock)
+    router2.register_source(StubSource(), make_active=True)
+    server2 = DataFeedServer(router=router2, clock=clock, feed_instance="inst-day2")
+    client = TcpDataClient(client_id="strat_cal", now_us_fn=clock.now_us)
+
+    def anchored(day: TradingDay) -> BarBatch:
+        return BarBatch(
+            symbol=SYM,
+            period="1d",
+            columns={},
+            sources=(),
+            derivations=(),
+            segments=(),
+            adjust_mode="FRONT_RATIO",
+            anchor_day=day,
+        )
+
+    async def scenario() -> None:
+        addr1 = await server1.start(host="127.0.0.1", port=0)
+        await client.connect(addr1, expected_instance="inst-day1")
+        try:
+            scal = await client.session_calendar(clock)
+            assert scal.next_trading_day(DAY) is None
+            await client._check_echo(anchored(DAY), "FRONT_RATIO")
+            await client.subscribe_windows(
+                group_id="g", symbols=[SYM], periods=["5m"], on_close=_noop_close, on_status=_noop_status
+            )
+
+            clock.t = t("09:29:00", NEXT)
+            addr2 = await server2.start(host="127.0.0.1", port=0)
+            await client.handle_feed_changed(addr=addr2, instance="inst-day2")
+            assert client.feed_instance == "inst-day2"
+            assert client._calendar == CAL
+
+            await client._check_echo(anchored(NEXT), "FRONT_RATIO")
+            with pytest.raises(DataClientError) as stale:
+                await client._check_echo(anchored(DAY), "FRONT_RATIO")
+            assert stale.value.code == "E_PROTOCOL"
+        finally:
+            await client.close()
+            await server1.stop()
+            await server2.stop()
+
+    asyncio.run(scenario())
+
+
+def test_reconnect_drops_cached_calendar_even_when_eager_refresh_fails() -> None:
+    clock = FakeClock(t("09:29:00"))
+    router1 = SourceRouter(calendar=TradingCalendar(market="CN_A", days=(DAY,)), clock=clock)
+    router1.register_source(StubSource(), make_active=True)
+    server1 = DataFeedServer(router=router1, clock=clock, feed_instance="inst-a")
+    router2 = SourceRouter(calendar=CAL, clock=clock)
+    router2.register_source(StubSource(), make_active=True)
+    server2 = DataFeedServer(router=router2, clock=clock, feed_instance="inst-b")
+    client = TcpDataClient(client_id="strat_cal2", now_us_fn=clock.now_us)
+
+    async def scenario() -> None:
+        await client.connect(await server1.start(host="127.0.0.1", port=0), expected_instance="inst-a")
+        try:
+            await client.calendar()
+            real_calendar = client.calendar
+            calls = 0
+
+            async def failing_once() -> TradingCalendar:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise DataClientError("E_TIMEOUT", "calendar_req timed out")
+                return await real_calendar()
+
+            client.calendar = failing_once  # type: ignore[method-assign]
+            clock.t = t("09:29:00", NEXT)
+            await client.handle_feed_changed(addr=await server2.start(host="127.0.0.1", port=0), instance="inst-b")
+            assert client.feed_instance == "inst-b" and client._calendar is None
+            batch = BarBatch(
+                symbol=SYM,
+                period="1d",
+                columns={},
+                sources=(),
+                derivations=(),
+                segments=(),
+                adjust_mode="FRONT_RATIO",
+                anchor_day=NEXT,
+            )
+            await client._check_echo(batch, "FRONT_RATIO")
+            assert calls == 2 and client._calendar == CAL
+        finally:
+            await client.close()
+            await server1.stop()
+            await server2.stop()
+
+    asyncio.run(scenario())
+
+
 def test_oversized_window_close_isolates_only_that_connection() -> None:
     clock = FakeClock(t("09:29:00"))
     router = SourceRouter(calendar=CAL, clock=clock)

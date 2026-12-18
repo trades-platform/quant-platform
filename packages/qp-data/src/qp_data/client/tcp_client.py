@@ -223,6 +223,8 @@ class TcpDataClient:
             self._base_feed_seq = int(welcome_env.p["base_feed_seq"])
             self._delivered_upto = int(welcome_env.p["delivered_upto"])
             self._session_template_ver = str(welcome_env.p.get("session_template_ver", ""))
+            # The cached calendar belongs to the previous instance; never check a new feed's anchor day against it.
+            self._calendar = None
             self._reader = reader
             self._writer = writer
             self._closed = False
@@ -233,12 +235,17 @@ class TcpDataClient:
             raise
 
     async def handle_feed_changed(self, *, addr: str, instance: str) -> None:
-        """Switch to a new qp-data instance (even if port is reused), resubscribe, and emit GAP (+SOURCE_CHANGED)."""
+        """Switch to a new qp-data instance (even if port is reused), re-fetch its trading calendar, resubscribe,
+        and emit GAP (+SOURCE_CHANGED)."""
         if instance == self._feed_instance:
             return
         old_source = self._active_source
         await self._disconnect_transport()
         await self.connect(addr, expected_instance=instance)
+        try:
+            await self.calendar()
+        except Exception as exc:  # resubscription must still happen; `_check_echo` re-fetches lazily
+            _LOGGER.warning("calendar refresh after feed_changed failed: %s: %s", type(exc).__name__, exc)
         new_source = self._active_source
         now = self._now_us()
         source_changed = old_source is not None and new_source is not None and new_source != old_source
