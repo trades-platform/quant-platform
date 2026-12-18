@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -15,7 +14,7 @@ from qp_broker_qmt.data_source import QPD_NATIVE_BAR_PERIODS, QPD_ROLLUP_PAIRS, 
 from qp_cli.commands.data import SignalSubscriber, data_secrets, subscribe_backoff_s
 from qp_cli.config import ConfigError, PlatformConfig, load_config, reference_identity_of, today_exchange_day
 from qp_cli.factories import qmt as qmt_factory
-from qp_cli.secrets import SecretError, SecretValue
+from qp_cli.secrets import SecretError, SecretValue, put_secret
 from qp_contracts.ids import SourceId
 from qp_contracts.model.market import TradingCalendar
 from qp_contracts.rules import check_adjust_mode
@@ -53,10 +52,9 @@ def _load(home: Path, write_sim_config: Any, **kw: Any) -> PlatformConfig:
 
 
 def _write_secrets(cfg: PlatformConfig) -> None:
-    exec_name, data_name = "qmt_ref", "qmt_signal_secret"
-    text = f'[exec]\n{exec_name} = "synthetic-exec-val"\n[data]\n{data_name} = "{SIGNAL_KEY}"\n'
-    cfg.secrets_path.write_text(text, encoding="utf-8")
-    os.chmod(cfg.secrets_path, 0o600)
+    # The production writer: DPAPI blobs on Windows (plaintext is refused there), owner-only plaintext on POSIX.
+    put_secret(cfg.secrets_path, "exec", "qmt_ref", "synthetic-exec-val")
+    put_secret(cfg.secrets_path, "data", "qmt_signal_secret", SIGNAL_KEY)
 
 
 class _Resolver:
