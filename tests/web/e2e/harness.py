@@ -44,6 +44,35 @@ from qp_web.views import parse_full_key
 __all__ = ["FROZEN_NOW_US", "SCENARIOS", "HarnessServer", "HarnessState", "build_fake_exec", "pick_free_port"]
 
 
+# A real qp.toml for the `qp account` CLI driven by the onboarding page (account_onboarding=True).
+ACCOUNT_QP_TOML = """
+[platform]
+env = "sim"
+execution_group = "FIXTURE"
+home = "."
+trading_day = "20260401"
+
+[exec]
+db = "data/exec.db"
+broker_id = "sim"
+gateway_id = "gw1"
+identity = "qpx-FIXTURE"
+monitor_identity = "qpm-FIXTURE"
+
+[[exec.accounts]]
+account_id = "acc_alpha"
+account_type = "STOCK"
+entity_id = "ent_cn_1"
+capital_cap_e4 = 100000000000
+
+[exec.fees]
+schedule_id = "cn_a"
+
+[sim]
+calendar = ["20260401"]
+"""
+
+
 def pick_free_port() -> int:
     """Allocate an ephemeral loopback TCP port (never collides with :8790/:8791)."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -218,6 +247,7 @@ async def _serve_async(
     qp_home: Path,
     *,
     on_started: Any | None = None,
+    account_onboarding: bool = False,
 ) -> None:
     _prepare_qp_home(qp_home, state)
     fx: FakeExec | None = None
@@ -245,6 +275,11 @@ async def _serve_async(
         else None
     )
 
+    account_cmd = None
+    if account_onboarding:
+        (qp_home / "qp.toml").write_text(ACCOUNT_QP_TOML, encoding="utf-8")
+        account_cmd = (sys.executable, "-m", "qp_cli", "account", "--config", str(qp_home / "qp.toml"))
+
     cfg = WebConfig(
         port=port,
         expected=expected,
@@ -252,6 +287,7 @@ async def _serve_async(
         ctl_port=ctl_port,
         timing=timing,
         deploy_command=deploy_cmd,
+        account_command=account_cmd,
     )
     app = create_app(port=port, expected=expected, config=cfg)
     rt: WebRuntime = app.state.runtime
@@ -316,6 +352,7 @@ class HarnessServer:
         start_blocked: bool = False,
         welcome_lifecycle_state: ExecLifecycleState | None = None,
         port: int | None = None,
+        account_onboarding: bool = False,
     ) -> None:
         if scenario not in SCENARIOS:
             raise ValueError(f"unknown scenario {scenario!r}; expected one of {SCENARIOS}")
@@ -325,6 +362,7 @@ class HarnessServer:
             start_blocked=start_blocked,
             welcome_lifecycle_state=welcome_lifecycle_state,
         )
+        self.account_onboarding = account_onboarding
         self.port = port if port is not None else pick_free_port()
         self.base_url = f"http://127.0.0.1:{self.port}"
         self._tmpdir = tempfile.TemporaryDirectory(prefix=f"qp-e2e-{scenario}-")
@@ -352,7 +390,15 @@ class HarnessServer:
 
         def _run() -> None:
             try:
-                asyncio.run(_serve_async(self.port, self.state, self.qp_home, on_started=_on_started))
+                asyncio.run(
+                    _serve_async(
+                        self.port,
+                        self.state,
+                        self.qp_home,
+                        on_started=_on_started,
+                        account_onboarding=self.account_onboarding,
+                    )
+                )
             except BaseException as exc:  # noqa: BLE001
                 self._err = exc
                 self._ready.set()

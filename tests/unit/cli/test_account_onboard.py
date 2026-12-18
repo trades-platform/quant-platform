@@ -1,0 +1,384 @@
+"""`qp account`: append-only onboarding, injection refusals, CAS, idempotency, acceptance gate and rollback."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import sys
+import tomllib
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from qp_cli import exitcodes
+from qp_cli.commands import account as acc
+from qp_cli.commands import exec as exec_commands
+from qp_cli.commands.up import accept_config_precheck, web_argv
+from qp_cli.config import ConfigError, PlatformConfig, load_config
+from qp_cli.main import main
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _rk() -> str:
+    return f"web.{uuid.uuid4()}"
+
+
+def _params(**over: Any) -> dict[str, Any]:
+    p: dict[str, Any] = {
+        "account_id": "a2",
+        "account_type": "STOCK",
+        "entity_id": "E2",
+        "capital_cap_e4": "3000000000",
+        "enabled_biz": ["SELL", "BUY"],
+        "expected_fee_schedule_id": "cn_a",
+        "fee_schedule_confirmed": True,
+        "gateway_authorized_confirmed": True,
+    }
+    p.update(over)
+    return {k: v for k, v in p.items() if v is not None}
+
+
+def _req(cfg: PlatformConfig, **over: Any) -> dict[str, Any]:
+    return {"request_key": _rk(), "expected_config_sha256": _sha(cfg.path), "params": _params(**over)}
+
+
+def _audits(cfg: PlatformConfig) -> list[dict[str, Any]]:
+    return acc.read_audits(cfg)
+
+
+@pytest.fixture
+def cfg(tmp_path: Path, write_sim_config: Any) -> PlatformConfig:
+    return load_config(write_sim_config(tmp_path))
+
+
+def _refused(cfg: PlatformConfig, raw: Any) -> acc.OnboardError:
+    before = _sha(cfg.path)
+    with pytest.raises(acc.OnboardError) as exc:
+        acc.onboard(cfg, raw)
+    assert _sha(cfg.path) == before  # never a single config byte on refusal
+    return exc.value
+
+
+def test_onboard_appends_exactly_one_account_and_audits(cfg: PlatformConfig) -> None:
+    old_bytes = cfg.path.read_bytes()
+    req = _req(cfg)
+    res = acc.onboard(cfg, req)
+    new_bytes = cfg.path.read_bytes()
+    assert res["ok"] and not res["idempotent"] and res["prev_config_sha256"] == hashlib.sha256(old_bytes).hexdigest()
+    assert res["new_config_sha256"] == _sha(cfg.path)
+    assert new_bytes.startswith(old_bytes)  # every original byte untouched
+    old, new = tomllib.loads(old_bytes.decode()), tomllib.loads(new_bytes.decode())
+    added = new["exec"]["accounts"].pop()
+    assert new == old and added == {
+        "account_id": "a2",
+        "account_type": "STOCK",
+        "entity_id": "E2",
+        "capital_cap_e4": 3000000000,
+        "enabled_biz": ["BUY", "SELL"],
+    }
+    assert [a.account_id for a in load_config(cfg.path).exec.accounts] == ["a1", "a2"]
+    backup = cfg.path.with_name(res["backup"])
+    assert backup.read_bytes() == old_bytes and res["backup"].startswith(
+        f"qp.toml.bak.{res['prev_config_sha256'][:12]}."
+    )
+    (rec,) = _audits(cfg)
+    assert rec["action"] == "ONBOARD_ACCOUNT" and rec["request_key"] == req["request_key"]
+    assert rec["new_config_sha256"] == res["new_config_sha256"] and rec["capital_cap_e4"] == "3000000000"
+    assert f"request_key={req['request_key']}" in new_bytes.decode()
+
+
+@pytest.mark.parametrize(
+    ("where", "value"),
+    [
+        ("params.entity_id", 'E2\n[web]\nargv = ["/bin/sh"]'),
+        ("params.entity_id", 'E2"'),
+        ("params.entity_id", "E2]"),
+        ("params.entity_id", "[web] argv="),
+        ("params.account_id", "a2\n[web]"),
+        ("params.account_id", 'a2"'),
+        ("params.account_id", "a2]"),
+        ("request_key", 'web.x\n[web] argv=["sh"]'),
+        ("request_key", 'web."'),
+    ],
+)
+def test_toml_syntax_in_request_fields_is_refused_and_audited(cfg: PlatformConfig, where: str, value: str) -> None:
+    raw = _req(cfg)
+    if where == "request_key":
+        raw["request_key"] = value
+    else:
+        raw["params"][where.split(".", 1)[1]] = value
+    err = _refused(cfg, raw)
+    assert (err.status, err.code, err.field) == (400, "E_INVALID_PARAMS", where)
+    (rec,) = _audits(cfg)
+    assert rec["action"] == "REJECT_INJECTION" and rec["rejected_field"] == where
+    assert rec["rejected_value"] == json.dumps(value)[:256] and "\n" not in rec["rejected_value"]
+    assert rec["new_config_sha256"] is None
+
+
+def test_injection_audit_value_is_escaped_and_truncated(cfg: PlatformConfig) -> None:
+    raw = _req(cfg, entity_id="#" * 1000)
+    _refused(cfg, raw)
+    (rec,) = _audits(cfg)
+    assert len(rec["rejected_value"]) == 256
+
+
+def test_os_user_with_newline_is_sanitized_not_refused(cfg: PlatformConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(acc.getpass, "getuser", lambda: "bob\n[web]\nargv=[1]")
+    old = tomllib.loads(cfg.path.read_text())
+    acc.onboard(cfg, _req(cfg))
+    text = cfg.path.read_text()
+    assert "os_user=unknown\n" in text and "bob" not in text
+    new = tomllib.loads(text)
+    new["exec"]["accounts"].pop()
+    assert new == old
+    (rec,) = _audits(cfg)
+    assert rec["os_user"] == "unknown" and rec["os_user_sanitized"] is True and rec["action"] == "ONBOARD_ACCOUNT"
+
+
+def test_semantic_check_refuses_any_extra_or_changed_key(cfg: PlatformConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    old = tomllib.loads(cfg.path.read_text())
+    expected = {
+        "account_id": "a2",
+        "account_type": "STOCK",
+        "entity_id": "E2",
+        "capital_cap_e4": 1,
+        "enabled_biz": ["BUY"],
+    }
+    ok = json.loads(json.dumps(old))
+    ok["exec"]["accounts"].append(dict(expected))
+    assert acc.semantic_append_ok(old, ok, expected)
+    for mutate in (
+        lambda d: d.setdefault("web", {}).update(argv=["sh"]),
+        lambda d: d["exec"].update(identity="qpx-evil"),
+        lambda d: d["exec"]["accounts"][0].update(capital_cap_e4=1),
+        lambda d: d["exec"]["accounts"][-1].update(extra=1),
+    ):
+        bad = json.loads(json.dumps(ok))
+        mutate(bad)
+        assert not acc.semantic_append_ok(old, bad, expected)
+
+    # Even if a value slipped past validation, the templated text is checked semantically before any write.
+    real = acc.render_account
+    monkeypatch.setattr(acc, "render_account", lambda req, **kw: real(req, **kw) + '[web]\nargv = ["sh"]\n')
+    err = _refused(cfg, _req(cfg))
+    assert (err.status, err.code) == (422, "E_CONFIG_INJECTION")
+    (rec,) = _audits(cfg)
+    assert rec["action"] == "REJECT_INJECTION" and rec["rejected_field"] == "config"
+
+
+def test_inline_accounts_layout_is_refused(cfg: PlatformConfig) -> None:
+    text = cfg.path.read_text()
+    start = text.index("[[exec.accounts]]")
+    end = text.index("[exec.fees]")
+    inline = 'accounts = [{account_id = "a1", account_type = "STOCK", entity_id = "E1", capital_cap_e4 = 5000000000}]\n'
+    text = text[:start] + text[end:]
+    text = text.replace("ctl_port = 0\n", f"ctl_port = 0\n{inline}")
+    cfg.path.write_text(text)
+    cfg2 = load_config(cfg.path)
+    err = _refused(cfg2, _req(cfg2))
+    assert (err.status, err.code) == (422, "E_CONFIG_LAYOUT")
+
+
+@pytest.mark.parametrize(
+    ("over", "field"),
+    [
+        ({"account_type": None}, "params.account_type"),
+        ({"account_type": ""}, "params.account_type"),
+        ({"entity_id": None}, "params.entity_id"),
+        ({"entity_id": ""}, "params.entity_id"),
+        ({"capital_cap_e4": None}, "params.capital_cap_e4"),
+        ({"capital_cap_e4": ""}, "params.capital_cap_e4"),
+        ({"capital_cap_e4": "0"}, "params.capital_cap_e4"),
+        ({"capital_cap_e4": str(2**63)}, "params.capital_cap_e4"),
+        ({"capital_cap_e4": 5000}, "params.capital_cap_e4"),
+        ({"enabled_biz": []}, "params.enabled_biz"),
+        ({"enabled_biz": ["BUY", "BUY"]}, "params.enabled_biz"),
+        ({"enabled_biz": ["COLLATERAL_BUY"]}, "params.enabled_biz"),
+        (
+            {"account_type": "CREDIT", "enabled_biz": ["BUY"], "credit_failclosed_acknowledged": True},
+            "params.enabled_biz",
+        ),
+        (
+            {"account_type": "CREDIT", "enabled_biz": ["MARGIN_BUY"], "credit_failclosed_acknowledged": True},
+            "params.enabled_biz",
+        ),
+        ({"fee_schedule_confirmed": None}, "params.fee_schedule_confirmed"),
+        ({"fee_schedule_confirmed": "true"}, "params.fee_schedule_confirmed"),
+        ({"gateway_authorized_confirmed": None}, "params.gateway_authorized_confirmed"),
+        ({"gateway_authorized_confirmed": False}, "params.gateway_authorized_confirmed"),
+        ({"account_type": "CREDIT", "enabled_biz": ["COLLATERAL_BUY"]}, "params.credit_failclosed_acknowledged"),
+        (
+            {"account_type": "CREDIT", "enabled_biz": ["COLLATERAL_BUY"], "credit_failclosed_acknowledged": False},
+            "params.credit_failclosed_acknowledged",
+        ),
+        ({"credit_failclosed_acknowledged": True}, "params.credit_failclosed_acknowledged"),
+        ({"surprise": "x"}, "params"),
+    ],
+)
+def test_dangerous_fields_have_no_defaults(cfg: PlatformConfig, over: dict[str, Any], field: str) -> None:
+    err = _refused(cfg, _req(cfg, **over))
+    assert (err.status, err.code, err.field) == (400, "E_INVALID_PARAMS", field)
+    assert _audits(cfg) == []  # no TOML syntax involved: no injection audit
+
+
+def test_credit_account_needs_failclosed_ack_and_gets_collateral_biz_only(cfg: PlatformConfig) -> None:
+    res = acc.onboard(
+        cfg,
+        _req(
+            cfg,
+            account_type="CREDIT",
+            enabled_biz=["COLLATERAL_SELL", "COLLATERAL_BUY"],
+            credit_failclosed_acknowledged=True,
+        ),
+    )
+    (credit,) = [a for a in load_config(cfg.path).exec.accounts if a.account_id == "a2"]
+    assert res["account_type"] == "CREDIT" and credit.enabled_biz == ("COLLATERAL_BUY", "COLLATERAL_SELL")
+
+
+def test_body_shape_fee_schedule_cas_and_existing_account(cfg: PlatformConfig) -> None:
+    raw = _req(cfg)
+    assert _refused(cfg, {**raw, "ctx": None}).code == "E_INVALID_BODY"
+    err = _refused(cfg, _req(cfg, expected_fee_schedule_id="other"))
+    assert (err.status, err.code, err.field) == (409, "E_CONFLICT", "params.expected_fee_schedule_id")
+    err = _refused(cfg, {**raw, "expected_config_sha256": "0" * 64})
+    assert (err.status, err.code, err.extra["disk_config_sha256"]) == (409, "E_CONFLICT", _sha(cfg.path))
+    err = _refused(cfg, _req(cfg, account_id="a1"))
+    assert (err.status, err.code) == (409, "E_ACCOUNT_EXISTS")
+
+
+def test_same_request_key_is_idempotent_and_a_different_digest_conflicts(cfg: PlatformConfig) -> None:
+    raw = _req(cfg)
+    first = acc.onboard(cfg, raw)
+    after = _sha(cfg.path)
+    again = acc.onboard(cfg, raw)
+    assert again["idempotent"] and again["audit_id"] == first["audit_id"] and _sha(cfg.path) == after
+    other = {**raw, "params": _params(capital_cap_e4="1")}
+    err = _refused(cfg, other)
+    assert (err.status, err.code, err.field) == (409, "E_CONFLICT", "request_key")
+
+
+def test_exec_run_refuses_an_unaccepted_onboarding_until_accept_config(
+    cfg: PlatformConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    acc.onboard(cfg, _req(cfg))
+    cfg2 = load_config(cfg.path)
+    assert exec_commands.main_run(cfg2) == exitcodes.BOOT_REFUSED
+    err = capsys.readouterr().err
+    assert "+ account a2 (STOCK, entity E2" in err and "qp up --accept-config" in err
+    assert accept_config_precheck(cfg2, accept=False) == exitcodes.REFUSED
+    assert json.loads(capsys.readouterr().out)["config"] == "ACCEPT_REQUIRED"
+    assert accept_config_precheck(cfg2, accept=True) is None
+    out = json.loads(capsys.readouterr().out)
+    assert out["config"] == "ACCEPTED" and acc.pending_acceptance(cfg2) == []
+    assert _audits(cfg)[-1]["action"] == "ACCEPT_CONFIG"
+    assert accept_config_precheck(cfg2, accept=False) is None  # nothing pending any more
+
+
+def test_manual_edits_are_not_gated(cfg: PlatformConfig) -> None:
+    cfg.path.write_text(cfg.path.read_text() + "\n# hand edit\n")
+    assert acc.pending_acceptance(load_config(cfg.path)) == []
+
+
+def test_rollback_cas_positive_and_negative(cfg: PlatformConfig) -> None:
+    prev = _sha(cfg.path)
+    res = acc.onboard(cfg, _req(cfg))
+    with pytest.raises(acc.OnboardError) as wrong:
+        acc.rollback(cfg, "f" * 64)
+    assert (
+        wrong.value.code == "E_ROLLBACK_CAS" and wrong.value.extra["current_config_sha256"] == res["new_config_sha256"]
+    )
+
+    # A backup whose bytes do not hash to the requested sha is never restored.
+    backup = cfg.path.with_name(res["backup"])
+    good = backup.read_bytes()
+    backup.write_bytes(good + b"\n# tampered\n")
+    with pytest.raises(acc.OnboardError) as tampered:
+        acc.rollback(cfg, prev)
+    assert tampered.value.code == "E_BACKUP_MISSING" and _sha(cfg.path) == res["new_config_sha256"]
+    backup.write_bytes(good)
+
+    out = acc.rollback(cfg, prev)
+    assert out["new_config_sha256"] == prev == _sha(cfg.path) and out["account_id"] == "a2"
+    assert _audits(cfg)[-1]["action"] == "ROLLBACK_ONBOARD"
+    # The restored config is itself a change to accept; a second rollback has no matching onboarding.
+    assert [r["action"] for r in acc.pending_acceptance(load_config(cfg.path))] == ["ROLLBACK_ONBOARD"]
+    with pytest.raises(acc.OnboardError) as again:
+        acc.rollback(cfg, prev)
+    assert again.value.code == "E_ROLLBACK_CAS"
+
+
+def test_rollback_refuses_when_disk_changed_after_onboarding(cfg: PlatformConfig) -> None:
+    prev = _sha(cfg.path)
+    acc.onboard(cfg, _req(cfg))
+    cfg.path.write_text(cfg.path.read_text() + "\n# edited after onboarding\n")
+    with pytest.raises(acc.OnboardError) as exc:
+        acc.rollback(cfg, prev)
+    assert exc.value.code == "E_ROLLBACK_CAS"
+
+
+def _cli(argv: list[str], monkeypatch: pytest.MonkeyPatch, stdin: bytes = b"") -> int:
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin)))
+    return main(argv)
+
+
+def test_cli_state_onboard_accept_round_trip(
+    cfg: PlatformConfig, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = ["account", "--config", str(cfg.path)]
+    assert _cli([*base, "onboard-state"], monkeypatch) == exitcodes.OK
+    state = json.loads(capsys.readouterr().out)
+    assert state["gateway_identities"] == ["qpx-g1", "qpm-g1", "qpd-g1"]
+    assert state["gateway_discovery"]["state"] == "UNOBSERVED" and state["accept_pending"] is None
+    assert (
+        state["fee_schedule"]["schedule_id"] == "cn_a" and state["disk_accounts"][0]["capital_cap_e4"] == "5000000000"
+    )
+
+    bad = json.dumps(_req(cfg, entity_id="x\n[web]")).encode()
+    assert _cli([*base, "onboard"], monkeypatch, bad) == exitcodes.REFUSED
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"ok": False, "status": 400, "code": "E_INVALID_PARAMS", "field": "params.entity_id"}
+    assert _cli([*base, "onboard"], monkeypatch, b"not json") == exitcodes.REFUSED
+    assert json.loads(capsys.readouterr().out)["code"] == "E_INVALID_BODY"
+
+    assert _cli([*base, "onboard"], monkeypatch, json.dumps(_req(cfg)).encode()) == exitcodes.OK
+    res = json.loads(capsys.readouterr().out)
+    assert _cli([*base, "onboard-state"], monkeypatch) == exitcodes.OK
+    state = json.loads(capsys.readouterr().out)
+    assert state["accept_pending"]["sha256"] == res["new_config_sha256"] == state["disk_config_sha256"]
+    assert [r["action"] for r in state["recent_audits"]] == ["REJECT_INJECTION", "ONBOARD_ACCOUNT"]
+    assert all("request_digest" not in r for r in state["recent_audits"])
+
+    assert _cli([*base, "accept", "--sha", "0" * 64], monkeypatch) == exitcodes.REFUSED
+    assert json.loads(capsys.readouterr().out)["code"] == "E_CONFLICT"
+    assert _cli([*base, "accept", "--sha", res["new_config_sha256"]], monkeypatch) == exitcodes.OK
+    assert json.loads(capsys.readouterr().out)["accepted"] is True
+    assert _cli([*base, "rollback", "--to", "e" * 64], monkeypatch) == exitcodes.REFUSED
+    assert json.loads(capsys.readouterr().out)["code"] == "E_ROLLBACK_CAS"
+
+
+def test_account_onboarding_flag_adds_the_account_command(tmp_path: Path, write_sim_config: Any) -> None:
+    path = write_sim_config(tmp_path)
+    assert "--account-command" not in web_argv(load_config(path))
+    path.write_text(path.read_text() + "account_onboarding = true\n")
+    argv = web_argv(load_config(path))
+    cmd = json.loads(argv[argv.index("--account-command") + 1])
+    assert cmd[-3:] == ["account", "--config", str(path.resolve())] and argv.index("--qp-home") < argv.index(
+        "--account-command"
+    )
+    path.write_text(path.read_text().replace("account_onboarding = true", 'account_onboarding = "yes"'))
+    with pytest.raises(ConfigError, match="account_onboarding"):
+        load_config(path)
+
+
+def test_gateway_identities_use_the_declared_reference_identity(tmp_path: Path, write_sim_config: Any) -> None:
+    path = write_sim_config(tmp_path)
+    path.write_text(path.read_text() + '\n[exec.reference]\nidentity = "qpd-ref-g1"\n')
+    cfg = load_config(path)
+    assert acc.gateway_identities(cfg) == ["qpx-g1", "qpm-g1", "qpd-ref-g1"]
+    assert acc.onboard_state(cfg)["gateway_identities"][-1] == "qpd-ref-g1"

@@ -56,6 +56,7 @@ file are refused. Relative paths are resolved against `[platform].home` (itself 
     [web]
     port = 8780
     argv = ["qp-web"]            # executable launched detached by `qp up` (never imported)
+    account_onboarding = false   # true: qp-web gets `--account-command` (account onboarding page writes qp.toml)
 
     [deploy]
     mode = "offline"             # "offline" | "online"
@@ -273,6 +274,7 @@ class DataCfg:
 class WebCfg:
     port: int = 8780
     argv: tuple[str, ...] = ()
+    account_onboarding: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -536,6 +538,13 @@ def _check_identity_collisions(exec_cfg: ExecCfg, group: str, data_cfg: DataCfg)
         seen[identity] = name
 
 
+def _web_bool(t: Mapping[str, Any], key: str) -> bool:
+    val = t.get(key, False)
+    if not isinstance(val, bool):
+        raise ConfigError(f"web.{key} must be a boolean")
+    return val
+
+
 def load_config(path: Path) -> PlatformConfig:
     import hashlib
 
@@ -630,7 +639,11 @@ def load_config(path: Path) -> PlatformConfig:
         exec=exec_cfg,
         sim=sim_cfg,
         data=data_cfg,
-        web=WebCfg(port=_int(web, "port", 8780, where="web"), argv=_strs(web, "argv", where="web")),
+        web=WebCfg(
+            port=_int(web, "port", 8780, where="web"),
+            argv=_strs(web, "argv", where="web"),
+            account_onboarding=_web_bool(web, "account_onboarding"),
+        ),
         deploy=DeployCfg(
             mode="online" if mode == "online" else "offline",
             wheelhouse=home / _str(dep, "wheelhouse", "wheelhouse", where="deploy"),
