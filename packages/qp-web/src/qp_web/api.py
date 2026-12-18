@@ -35,6 +35,7 @@ from qp_contracts.ctl.scope import parse_scope_key
 from qp_contracts.enums import M1_ADJUST_MODES, AdjustMode, BarPeriod, ExecLifecycleState, FreezeReason, PauseKind
 from qp_contracts.ids import REQUEST_KEY_PATTERN, SYMBOL_PATTERN
 from qp_contracts.model.ctl_views import PlatformConfigView, ResumePreviewView, RuntimeInfoView
+from qp_contracts.model.data_inspect import DATA_MAINT_OP_ID_PATTERN, DataInspectSummary, DataMaintResultView
 from qp_web.ctlconn import CtlDisconnected
 from qp_web.datafeed import DataFeedBusy, DataFeedError, browser_batch
 from qp_web.intcodec import IntCodecError, from_wire, to_wire
@@ -121,6 +122,7 @@ WRITE_ROUTES: tuple[WriteRoute, ...] = (
     WriteRoute("shutdown", "shutdown"),
     WriteRoute("shutdown-abort", "shutdown_abort"),
     WriteRoute("data-restart", "data_restart"),
+    WriteRoute("data-maint", "data_maint", ("scoped_writes", "data_maint")),
     WriteRoute("resume-manual", "resume", ("scoped_writes", "resume_preview")),
     WriteRoute("strat-deploy", "strat_deploy"),
     WriteRoute("strat-switch", "strat_switch", ("scoped_writes", "switch_cas")),
@@ -295,11 +297,20 @@ def parse_data_query(raw_q: str) -> DataQuery:
     )
 
 
-def data_error(code: str, detail: Any) -> Response:
-    status, retry_after = DATA_ERROR_MAP[code]
+# Inspection reads add one code to the cached-bar mapping; `E_UNKNOWN_MSG` (an older qp-data) is answered by web.
+INSPECT_ERROR_MAP: dict[str, tuple[int, int | None]] = {**DATA_ERROR_MAP, "E_NOT_FOUND": (404, None)}
+_OP_ID = re.compile(DATA_MAINT_OP_ID_PATTERN)
+
+
+def data_error(code: str, detail: Any, table: dict[str, tuple[int, int | None]] = DATA_ERROR_MAP) -> Response:
+    status, retry_after = table[code]
     headers = None if retry_after is None else {"retry-after": str(retry_after)}
     text = detail[:DATA_DETAIL_MAX] if isinstance(detail, str) else None
     return jresp({"origin": "data", "code": code, "detail": text}, status, headers)
+
+
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
 
 
 class Api:
@@ -393,6 +404,73 @@ class Api:
             }
         )
 
+    # ---------------- qp-data inspection (read-only, cache direct; same short-connection channel as data_bars)
+    async def data_inspect_summary(self, request: Request) -> Response:
+        return await self._inspect(request, "inspect_summary_req", {}, "summary", DataInspectSummary, {})
+
+    async def data_inspect_maint(self, request: Request) -> Response:
+        op_id = request.path_params["op_id"]
+        if not _OP_ID.fullmatch(op_id):
+            return web_error(400, "E_INVALID_PARAMS", field="op_id")
+        return await self._inspect(
+            request, "maint_result_req", {"op_id": op_id}, "result", DataMaintResultView, {"op_id": op_id}
+        )
+
+    async def _inspect(
+        self, request: Request, req_type: str, payload: dict[str, Any], key: str, dto: type[Any], echo: dict[str, str]
+    ) -> Response:
+        if request.headers.getlist("x-qp-web") != ["1"]:
+            return web_error(403, "E_MISSING_HEADER")
+        raw_q = request.scope.get("query_string", b"").decode("latin-1")
+        if raw_q:
+            return web_error(400, "E_INVALID_PARAMS", field="query")
+        rt = self.rt
+        if rt.inspector.busy or not rt.inspect_bucket.take():
+            return web_error(503, "E_VIEW_PENDING", retry_after=1)
+        try:
+            target = rt.data_target()
+        except ViewError as exc:
+            return view_error(exc)
+        try:
+            answer = await rt.inspector.query(target.feed_addr, req_type, payload)
+        except DataFeedBusy:
+            return web_error(503, "E_VIEW_PENDING", retry_after=1)
+        except DataFeedError as exc:
+            return web_error(exc.status, exc.code)
+        p = answer.p
+        if p.get("status") == "ERR":
+            code = p.get("code")
+            if code == "E_UNKNOWN_MSG":
+                return web_error(501, "E_DATA_INSPECT_UNSUPPORTED")
+            if isinstance(code, str) and code in INSPECT_ERROR_MAP:
+                return data_error(code, p.get("detail"), INSPECT_ERROR_MAP)
+            return web_error(502, "E_DATA_PROTOCOL")
+        gen, as_of = p.get("generation"), p.get("as_of_us")
+        if p.get("status") != "OK" or not isinstance(gen, dict) or not _is_int(as_of):
+            return web_error(502, "E_DATA_PROTOCOL")
+        day, rolls = gen.get("day"), gen.get("rolls")
+        if (day is not None and not isinstance(day, str)) or not _is_int(rolls):
+            return web_error(502, "E_DATA_PROTOCOL")
+        try:
+            body = msgspec.convert(p.get(key), dto, strict=True)
+        except (msgspec.ValidationError, TypeError, ValueError):
+            return web_error(502, "E_DATA_PROTOCOL")
+        if isinstance(body, DataInspectSummary) and body.feed_instance != answer.feed_instance:
+            return web_error(502, "E_DATA_PROTOCOL")
+        if any(getattr(body, k) != v for k, v in echo.items()):
+            return web_error(502, "E_DATA_PROTOCOL")
+        return jresp(
+            {
+                "origin": "data",
+                "feed_instance": answer.feed_instance,
+                "run_id": target.run_id,
+                "as_of_us": str(as_of),
+                "generation": {"day": day, "rolls": str(rolls)},
+                "request": echo,
+                "body": to_wire(body),
+            }
+        )
+
     # ---------------- subscriptions & events
     async def subscriptions(self, request: Request) -> Response:
         try:
@@ -444,6 +522,9 @@ class Api:
         gated = self._gate(pw)
         if gated is not None:
             return gated
+        bucket = self.rt.write_buckets.get(route.path)
+        if bucket is not None and not bucket.take():
+            return web_error(429, "E_RATE", retry_after=bucket.retry_after_s())
         conn = self.rt.link.write
         assert conn is not None  # noqa: S101 - checked by _gate
         meta = CtlRequestMeta(scope_key=pw.scope_key, ctx=pw.ctx, request_key=pw.request_key)
@@ -1060,6 +1141,8 @@ def routes(api: Api) -> list[Route]:
         Route("/api/views/{name}", api.view, methods=["GET"]),
         Route("/api/events", api.events, methods=["GET"]),
         Route("/api/data/bars", api.data_bars, methods=["GET", "HEAD"]),
+        Route("/api/data/inspect/summary", api.data_inspect_summary, methods=["GET", "HEAD"]),
+        Route("/api/data/inspect/maint/{op_id}", api.data_inspect_maint, methods=["GET", "HEAD"]),
         Route("/api/subscriptions", api.subscriptions, methods=["POST"]),
         Route("/api/receipts/{request_key}", api.receipt, methods=["GET"]),
         Route("/api/actions/audit-receipt", api.audit_receipt, methods=["POST"]),

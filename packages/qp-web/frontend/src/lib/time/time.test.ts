@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { EM_DASH } from '@/lib/num';
 import {
   AGE_SLOT_CH,
+  calendarSpanDays,
+  dateInputToDay,
+  isCalendarDay,
   ageMsBetween,
   diffUsToMs,
   fmtAgeDec,
@@ -67,5 +70,19 @@ describe('lib/time', () => {
     mono = 500;
     expect(clk.estimatedUs()).toBeNull();
     expect(clk.ageMsSince('1000500000')).toBeNull();
+  });
+});
+
+describe('lib/time calendar days', () => {
+  it('accepts only real Gregorian YYYYMMDD days and counts inclusive spans', () => {
+    expect(isCalendarDay('20240229')).toBe(true);
+    expect(isCalendarDay('20260230')).toBe(false);
+    expect(isCalendarDay('2026-12-01')).toBe(false);
+    expect(calendarSpanDays('20261201', '20261201')).toBe(1);
+    expect(calendarSpanDays('20251201', '20261201')).toBe(366);
+    expect(calendarSpanDays('20261202', '20261201')).toBeNull();
+    expect(calendarSpanDays('20261201', '20261340')).toBeNull();
+    expect(dateInputToDay('2026-12-01')).toBe('20261201');
+    expect(dateInputToDay('')).toBe('');
   });
 });

@@ -8,7 +8,8 @@ Every query is exactly one connection, bounded by ``QUERY_TIMEOUT_S`` end to end
 
 1. connect to ``127.0.0.1:<port>`` and send ``hello{client_id="qp-web-inspector", expected_instance=None}``;
 2. the first frame must be ``welcome`` (``reject`` -> unavailable) and names the instance to address;
-3. send exactly one ``bars_req`` / ``history_req`` with ``req_id=1`` and ``visible_seq=None`` (never subscribe);
+3. send exactly one read-only request (``bars_req`` / ``history_req`` / ``inspect_summary_req`` /
+   ``maint_result_req``) with ``req_id=1`` and ``visible_seq=None`` (never subscribe);
 4. skip ``heartbeat`` frames until the matching ``*_resp`` (an ``ERR`` status is still the answer);
 5. close the connection ourselves at once: the server never hangs up after answering.
 
@@ -41,7 +42,8 @@ CLOSE_WAIT_S: Final[float] = 0.2
 MAX_JSON_DEPTH: Final[int] = 32
 INT64_MIN: Final[int] = -(2**63)
 INT64_MAX: Final[int] = 2**63 - 1
-REQUEST_TYPES: Final[frozenset[str]] = frozenset({"bars_req", "history_req"})
+# Read-only requests only: bars/history (cached-bar view) and the two inspection reads (summary, maintenance result).
+REQUEST_TYPES: Final[frozenset[str]] = frozenset({"bars_req", "history_req", "inspect_summary_req", "maint_result_req"})
 
 INT_COLUMNS: Final[tuple[str, ...]] = (
     "bar_start_us",

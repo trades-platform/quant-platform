@@ -286,7 +286,7 @@ def test_data_maint_is_a_global_cas_long_operation_with_an_accepted_receipt() ->
     assert (spec.kind, spec.idempotency, spec.long_op) == ("write", "cas", True)
     assert spec.params_type is DataMaintParams and spec.result_type is AcceptedOpResult
     assert spec.scope_kinds == frozenset({"GLOBAL"}) and spec.scope_source == "FIXED_GLOBAL"
-    assert spec.web_allowed is False  # opened to qp-web together with its write route
+    assert spec.web_allowed is True  # POST /api/actions/data-maint
     assert expected_scope_key("data_maint", msgspec.convert(_params(), DataMaintParams)) == "GLOBAL"
     assert RECEIPT_FIELD_BY_ACTION["data_maint"] == "accepted"
     assert "data_maint" in CTL_CAPABILITIES

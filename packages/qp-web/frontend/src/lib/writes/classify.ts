@@ -62,9 +62,9 @@ export function classify(httpStatus: number | null, body: ApiEnvelope | Readonly
 export const ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
   E_STALE_CONTEXT: '平台实例已变化（重启或切换），此确认已作废，未做任何修改。',
   E_CONFLICT: '对象已被修改（版本不符），未做任何修改。',
-  E_BUSY: '该策略已有进行中的长动作。',
+  E_BUSY: '已有进行中的长动作（同一对象同一时刻只允许一个），未执行。',
   E_STOPPING: '平台停机中，拒绝写入。',
-  E_RATE: 'qp-exec 繁忙，本次未执行；不会自动重试。',
+  E_RATE: '请求过于频繁（限频），本次未执行；不会自动重试。',
   E_BACKPRESSURE: 'qp-exec 繁忙，本次未执行；不会自动重试。',
   E_INVALID_PARAMS: '参数无效。',
   E_SCOPE: '范围不符。',

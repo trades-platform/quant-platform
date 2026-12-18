@@ -1,4 +1,4 @@
-import { ArrowRight, Gauge, History, Layers, Radio, RadioTower, Wrench } from 'lucide-react';
+import { ArrowRight, Gauge, History, Layers, Radio, RadioTower } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router';
 
 import { KeyValueList } from '@/components/domain/KeyValueList';
@@ -12,15 +12,18 @@ import { DATA_MODULE_HREF } from '@/lib/domain';
 import { fmtTsUs } from '@/lib/time';
 import type { RuntimeInfoData } from '@/types/wire';
 
+import { DataMaintLog } from './DataMaintLog';
+import { DataMaintPanel } from './DataMaintPanel';
 import { PlannedSection } from './PlannedSection';
 import { SourceRole, SourceStatus } from './sourceColumns';
+import { useDataSummary } from './useDataSummary';
 
 const TABS = [
   { value: 'overview', label: '概览' },
   { value: 'history', label: '历史缓存' },
   { value: 'live', label: '当日实时' },
   { value: 'staging', label: '暂存与前缀' },
-  { value: 'ops', label: '维护记录' },
+  { value: 'ops', label: '手动维护' },
 ] as const;
 
 type SourceTab = (typeof TABS)[number]['value'];
@@ -81,6 +84,16 @@ function SourceOverview({ sourceId }: { sourceId: string }) {
   );
 }
 
+function SourceMaintTab({ sourceId }: { sourceId: string }) {
+  const summary = useDataSummary();
+  return (
+    <div className="qp-stack">
+      <DataMaintPanel sourceId={sourceId} summary={summary} />
+      <DataMaintLog summary={summary} sourceId={sourceId} testId="source-maint" />
+    </div>
+  );
+}
+
 /** `/modules/data/sources/:sourceId`: one qp-data market-data source (id already validated by the route matcher). */
 export function DataSourcePage({ sourceId }: { sourceId: string }) {
   const [params, setParams] = useSearchParams();
@@ -134,7 +147,7 @@ export function DataSourcePage({ sourceId }: { sourceId: string }) {
             id="history"
             icon={History}
             title="历史缓存"
-            detail="按序列查看已缓存与已淘汰的日块和缓存行（不读穿），并对当前绑定的 SIGNAL 源手动校验重拉（VERIFY）或预热（PREFETCH）"
+            detail="按序列查看已缓存与已淘汰的日块和缓存行（不读穿）；手动校验重拉 / 预热见「手动维护」页签"
           />
         </TabsContent>
         <TabsContent value="live">
@@ -144,7 +157,7 @@ export function DataSourcePage({ sourceId }: { sourceId: string }) {
           <PlannedSection id="staging" icon={Layers} title="暂存与当日前缀" detail="盘后暂存块与当日前缀，只读" />
         </TabsContent>
         <TabsContent value="ops">
-          <PlannedSection id="source-maint" icon={Wrench} title="维护记录" detail="本源的 VERIFY / PREFETCH 长动作与逐日明细" />
+          <SourceMaintTab sourceId={sourceId} />
         </TabsContent>
       </Tabs>
     </section>

@@ -428,7 +428,7 @@ flowchart TB
 | `strat_start`（长） | 版本 CAS | `strategy_id`, `generation`, `expected_desired_ver` | Web + CLI |
 | `strat_stop` / `strat_restart`（长） | 版本 CAS | `strategy_id`, `generation`, `expected_desired_ver`, `run_id` | Web + CLI |
 | `withdraw` / `data_restart` | 版本/实例绑定 | 完整目标键 / `qp-data` `run_id` | Web + CLI |
-| `data_maint`（长） | 实例绑定 | `qp-data` `run_id` + `feed_instance` | CLI（Web 路由随 qp-web 写路径开放） |
+| `data_maint`（长） | 实例绑定 | `qp-data` `run_id` + `feed_instance` | Web（`POST /api/actions/data-maint`，限频 6 次/分）+ CLI |
 | `pause` / `freeze` | 状态幂等 | —（`pause(cancel_open=true)` 遇无撤单旧暂停必增 `pause_ver` 并撤单；`freeze` 新证据必增 `state_ver`） | Web + CLI |
 | `shutdown`（长） / `shutdown_abort` | 状态幂等 / 轮次绑定 | — / `shutdown_attempt`（仅 `DRAINING` 接受） | Web + CLI |
 | `resume`（`MANUAL`） | 版本 CAS | `pause_id`, `pause_ver`, `require_kind="MANUAL"`（qp-exec 核对库内真实 `kind`） | Web（带预览）+ CLI |

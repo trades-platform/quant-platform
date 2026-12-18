@@ -23,6 +23,7 @@ export type GatedAction =
   | 'shutdown'
   | 'shutdown-abort'
   | 'data-restart'
+  | 'data-maint'
   | 'resume-manual'
   | 'strat-deploy'
   | 'strat-switch'
@@ -68,6 +69,7 @@ export function requiredCapabilities(action: GatedAction, cancelOpen = false): r
   const caps: string[] = ['scoped_writes'];
   if (action === 'resume-manual') caps.push('resume_preview');
   if (action === 'strat-switch') caps.push('switch_cas');
+  if (action === 'data-maint') caps.push('data_maint');
   if (action === 'pause' && cancelOpen) caps.push('pause_cancel_open');
   return caps;
 }
