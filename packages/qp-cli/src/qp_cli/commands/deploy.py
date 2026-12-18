@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import subprocess
 import sys
 from pathlib import Path
@@ -20,7 +21,7 @@ from qp_cli.config import PlatformConfig
 from qp_cli.ctlclient import CtlCallError, CtlSession, CtlUnavailable
 from qp_cli.deploy.builder import BuildError, BuildRequest, EnvBuilder, env_python, verify_env
 from qp_cli.deploy.gc import list_candidates
-from qp_cli.deploy.jobs import read_job, request_cancel
+from qp_cli.deploy.jobs import JobRecorder, read_job, request_cancel
 from qp_cli.deploy.wheelhouse import scan_wheelhouse
 from qp_cli.output import emit, note
 from qp_cli.procs import lower_priority_background
@@ -140,7 +141,18 @@ def run_deploy(cfg: PlatformConfig, args: argparse.Namespace) -> int:
     return exitcodes.USAGE
 
 
+E_DEPLOY_MODE_LOCKED = "E_DEPLOY_MODE_LOCKED"
+
+
 def _build(cfg: PlatformConfig, args: argparse.Namespace) -> int:
+    if args.mode == "online" and cfg.deploy.mode == "offline":
+        error = f"{E_DEPLOY_MODE_LOCKED}: [deploy].mode is offline; an online build cannot be requested"
+        note(error)
+        if args.job_id is not None:
+            # qp-web only follows jobs/<id>/state.json: record the refusal there so the code reaches it verbatim.
+            with contextlib.suppress(OSError, ValueError):
+                JobRecorder(cfg.home, args.job_id, "build-env").finish("FAILED", error=error)
+        return exitcodes.REFUSED
     try:
         wheel = _resolve_wheel(cfg, args.wheel)
     except FileNotFoundError as exc:

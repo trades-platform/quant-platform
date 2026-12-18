@@ -17,6 +17,7 @@ from qp_cli.commands import up as up_cmd
 from qp_cli.commands.admin import AdminUsageError, build_request, check_barrier_target, load_evidence
 from qp_cli.commands.up import ensure_web, request_exec_start, run_down, stop_web, web_argv, web_running
 from qp_cli.config import PlatformConfig, load_config
+from qp_cli.main import build_parser
 from qp_cli.procs import is_alive, process_create_us, wait_gone
 from qp_cli.runstate import ExecStatusFile, LaunchRecord, classify_exec, write_json_atomic
 from qp_contracts.model.ctl_views import BarrierRowView, BarriersView
@@ -139,7 +140,7 @@ def test_up_records_launch_attempt_and_reports_lock_refusal(tmp_path: Path, writ
 def test_down_never_kills_unreachable_exec(tmp_path: Path, write_sim_config: Any) -> None:
     cfg = load_config(write_sim_config(tmp_path))
     lock = _lock(cfg.path)
-    args = _ns(web=False, wait=0.0, reason="r")
+    args = _ns(web=False, web_only=False, wait=0.0, reason="r")
     _status(cfg.path, pid=2**22 + 4321, proc_create_us=1, lifecycle_state="STOPPED_CLEAN")
     assert run_down(cfg, args) == exitcodes.OK
     with socket.socket() as s:
@@ -183,6 +184,33 @@ def test_web_only_starts_once_and_down_web_stops_it(tmp_path: Path, write_sim_co
     if sys.platform != "win32":
         os.waitpid(rec["pid"], 0)  # reap the zombie of our own (detached) child; Windows has no zombies
     assert web_running(cfg) is None
+
+
+def test_down_web_only_stops_web_and_never_asks_exec_to_shut_down(
+    tmp_path: Path, write_sim_config: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_path = write_sim_config(tmp_path)
+    script = json.dumps([sys.executable, "-c", "import time; time.sleep(60)"])
+    cfg_path.write_text(cfg_path.read_text().replace('argv = ["/nonexistent/qp-web"]', "argv = " + script))
+    cfg = load_config(cfg_path)
+    assert ensure_web(cfg, required=True) == exitcodes.OK
+    rec = web_running(cfg)
+    assert rec is not None
+    me = os.getpid()
+    _status(cfg.path, pid=me, proc_create_us=process_create_us(me), ctl_addr="127.0.0.1:9")  # a live qp-exec
+
+    async def no_shutdown(*_a: Any, **_kw: Any) -> int:
+        raise AssertionError("`qp down --web-only` must never ask qp-exec to shut down")
+
+    monkeypatch.setattr(up_cmd, "_shutdown_exec", no_shutdown)
+    assert run_down(cfg, _ns(web=False, web_only=True, wait=0.0, reason="r")) == exitcodes.OK
+    assert wait_gone(rec["pid"], rec["proc_create_us"], timeout_s=30)
+    if sys.platform != "win32":
+        os.waitpid(rec["pid"], 0)
+    assert web_running(cfg) is None
+    assert run_down(cfg, _ns(web=False, web_only=True, wait=0.0, reason="r")) == exitcodes.OK  # already stopped
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["down", "--config", str(cfg.path), "--web", "--web-only"])
 
 
 @pytest.mark.parametrize("web_only", [False, True], ids=["up", "web-only"])

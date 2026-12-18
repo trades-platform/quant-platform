@@ -7,7 +7,8 @@
   config sha change and the accounts involved and refuses unless `--accept-config` is given (which records the
   acceptance; `qp exec run` refuses such a config on its own as well).
 - `qp down` asks qp-exec for a drained `shutdown` over qp-ctl; qp-web keeps running. `qp down --web` also stops the
-  qp-web process this tool launched.
+  qp-web process this tool launched. `qp down --web-only` stops only that qp-web process and never asks qp-exec to
+  shut down (e.g. to relaunch qp-web with new arguments while trading continues).
 
 The only arbiter of "may qp-exec start" is qp-exec's own `<exec_db>.lock`: nothing here kills qp-exec, deletes the
 lock, or offers a "force" path. Liveness is always PID + creation time.
@@ -277,6 +278,8 @@ async def _shutdown_exec(cfg: PlatformConfig, status: ExecStatusFile, *, reason:
 
 
 def run_down(cfg: PlatformConfig, args: argparse.Namespace) -> int:
+    if args.web_only:
+        return exitcodes.OK if stop_web(cfg) else exitcodes.FAILED
     status = ExecStatusFile.load(cfg.status_path)
     rc = exitcodes.OK
     if status is None or not status.process_alive():
@@ -303,6 +306,10 @@ def add_parsers(sub: Any) -> None:
         help="accept a qp.toml written by `qp account onboard`/`rollback` (audited) before starting qp-exec",
     )
     down = sub.add_parser("down", help="drained qp-exec shutdown over qp-ctl (qp-web keeps running)")
-    down.add_argument("--web", action="store_true", help="also stop the qp-web process launched by `qp up`")
+    which = down.add_mutually_exclusive_group()
+    which.add_argument("--web", action="store_true", help="also stop the qp-web process launched by `qp up`")
+    which.add_argument(
+        "--web-only", action="store_true", help="only stop the qp-web launched by `qp up`; qp-exec keeps running"
+    )
     down.add_argument("--wait", type=float, default=0.0, help="seconds to wait for qp-exec to finish draining")
     down.add_argument("--reason", default="qp down")

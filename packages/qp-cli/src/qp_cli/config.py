@@ -72,7 +72,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
 
+import msgspec
+
 from qp_cli.secrets import is_secret_ref
+from qp_contracts.rules import FeeComponent
 
 _SECRET_KEYS = ("token", "password", "passwd", "secret", "api_key")
 _TICKFLOW_ADJUST_MODES = frozenset({"NONE", "FRONT_RATIO"})
@@ -290,6 +293,7 @@ class PlatformConfig:
     # Fingerprint of the effective [data] config; qp-data reports it on its ready/health frames so the console can tell
     # whether a data config change is live. None until the config layer computes it (nothing is reported then).
     data_config_sha256: str | None = None
+    warnings: tuple[str, ...] = ()
 
     @property
     def is_sim(self) -> bool:
@@ -340,12 +344,19 @@ def _fees(ex: Mapping[str, Any]) -> tuple[str, tuple[FeeComponentCfg, ...]]:
         w = f"exec.fees.components[{i}]"
         if not isinstance(c, dict):
             raise ConfigError(f"{w} must be a table")
-        comps.append(
-            FeeComponentCfg(
-                _str(c, "name", where=w), _str(c, "side", "BOTH", where=w), _int(c, "rate_e8", where=w),
-                _int(c, "min_e4", 0, where=w),
-            )
+        comp = FeeComponentCfg(
+            _str(c, "name", where=w), _str(c, "side", "BOTH", where=w), _int(c, "rate_e8", where=w),
+            _int(c, "min_e4", 0, where=w),
         )
+        # The contract struct is the single source of the allowed names/sides and non-negative amounts; building it
+        # directly (as the exec wiring does) would skip that validation.
+        try:
+            msgspec.convert(
+                {"name": comp.name, "side": comp.side, "rate_e8": comp.rate_e8, "min_e4": comp.min_e4}, FeeComponent
+            )
+        except msgspec.ValidationError as exc:
+            raise ConfigError(f"{w}: {exc}") from None
+        comps.append(comp)
     return _str(fees, "schedule_id", "default", where="exec.fees"), tuple(comps)
 
 
@@ -369,6 +380,13 @@ def _instruments(sim: Mapping[str, Any]) -> tuple[InstrumentCfg, ...]:
                 ref_px_e4=_int(it, "ref_px_e4", where=w) if "ref_px_e4" in it else None,
             )
         )
+        inst = out[-1]
+        if inst.tick_e4 <= 0:
+            raise ConfigError(f"{w}.tick_e4 must be > 0")
+        if inst.lot <= 0:
+            raise ConfigError(f"{w}.lot must be > 0")
+        if inst.down_limit_e4 > inst.up_limit_e4:
+            raise ConfigError(f"{w}.down_limit_e4 must be <= up_limit_e4")
     return tuple(out)
 
 
@@ -580,6 +598,12 @@ def load_config(path: Path) -> PlatformConfig:
         reference_url=ref_url,
         reference_secret=ref_secret,
     )
+    warnings: list[str] = []
+    if env == "live" and "sim" in doc:
+        warnings.append(
+            "[sim] has no effect on live trading (platform.env = 'live'); only its calendar may still serve as the "
+            "[data].calendar fallback"
+        )
     sim_cfg: SimCfg | None = None
     if "sim" in doc or env == "sim":
         sim = _table(doc, "sim")
@@ -634,4 +658,5 @@ def load_config(path: Path) -> PlatformConfig:
             host_wheels=home / _str(dep, "host_wheels", "wheelhouse/host", where="deploy"),
         ),
         raw_sha256=hashlib.sha256(raw).hexdigest(),
+        warnings=tuple(warnings),
     )

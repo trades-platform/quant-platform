@@ -97,7 +97,7 @@ def test_qp_up_launches_exec_which_launches_qp_data_then_down_stops_clean(
     finally:
         import argparse
 
-        rc = run_down(cfg, argparse.Namespace(web=False, wait=30.0, reason="test"))
+        rc = run_down(cfg, argparse.Namespace(web=False, web_only=False, wait=30.0, reason="test"))
     assert rc == exitcodes.OK
     final = ExecStatusFile.load(cfg.status_path)
     assert final is not None and final.lifecycle_state == "STOPPED_CLEAN"
