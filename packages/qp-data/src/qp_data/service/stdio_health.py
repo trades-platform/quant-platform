@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
@@ -23,6 +24,16 @@ from qp_contracts.wire.errors import WireCode, WireError
 from qp_data.service.router import SourceHealthMetrics
 
 MAX_STDIO_LINE_BYTES: int = 256 * 1024
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def check_config_sha256(value: object) -> str | None:
+    """`config_sha256` of a frame: None or 64 lowercase hex digits."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or _SHA256_RE.fullmatch(value) is None:
+        raise WireError(WireCode.E_BAD_FRAME, "config_sha256 must be 64 lowercase hex digits")
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +42,8 @@ class ReadyFrame:
     feed_instance: str
     run_id: RunId
     ts_us: int
+    # Data config fingerprint this qp-data instance was started with (optional, backward compatible).
+    config_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +54,7 @@ class HealthFrame:
     sampled_us: int
     sources: tuple[SourceHealthMetrics, ...]
     subscribers: tuple[DataSubscriberView, ...]
+    config_sha256: str | None = None
 
     def to_runtime_data_view(self, *, proc_state: ProcState = "LIVE") -> RuntimeDataView:
         return RuntimeDataView(
@@ -49,6 +63,7 @@ class HealthFrame:
             run_id=self.run_id,
             feed_addr=self.feed_addr,
             sources=tuple(m.health for m in self.sources[:16]),
+            config_sha256=self.config_sha256,
         )
 
     def paginate_subscribers(self, *, after: str | None = None, limit: int = 100) -> DataSubscribersPage:
@@ -168,6 +183,9 @@ def encode_stdio_frame(frame: StdioFrame) -> bytes:
             "sources": [_source_metrics_to_dict(m) for m in frame.sources],
             "subscribers": [_sub_to_dict(s) for s in frame.subscribers],
         }
+    if frame.config_sha256 is not None:
+        # Omitted when unknown: frames stay byte-identical to those of a qp-data without the field.
+        obj["config_sha256"] = frame.config_sha256
     raw = json.dumps(obj, separators=(",", ":"), sort_keys=True, ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(raw) + 1 > MAX_STDIO_LINE_BYTES:
         raise WireError(WireCode.E_FRAME_TOO_LARGE, f"stdio frame exceeds {MAX_STDIO_LINE_BYTES} bytes")
@@ -193,6 +211,7 @@ def decode_stdio_frame(line: bytes) -> StdioFrame:
             feed_instance=str(raw["feed_instance"]),
             run_id=str(raw["run_id"]),
             ts_us=int(raw["ts_us"]),
+            config_sha256=check_config_sha256(raw.get("config_sha256")),
         )
     if kind == "health":
         raw_sources = raw.get("sources", [])
@@ -206,6 +225,7 @@ def decode_stdio_frame(line: bytes) -> StdioFrame:
             sampled_us=int(raw["sampled_us"]),
             sources=tuple(_source_metrics_from_dict(s) for s in raw_sources),
             subscribers=tuple(_sub_from_dict(s) for s in raw_subs),
+            config_sha256=check_config_sha256(raw.get("config_sha256")),
         )
     raise WireError(WireCode.E_BAD_FRAME, f"unknown stdio frame kind: {kind!r}")
 
@@ -249,9 +269,14 @@ class StdioHealthReporter:
         subscribers_fn: Callable[[], tuple[DataSubscriberView, ...]],
         write_fn: Callable[[bytes], Awaitable[None] | None],
         interval_s: float = 1.0,
+        config_sha256: str | None = None,
     ) -> None:
         if interval_s <= 0:
             raise ValueError("interval_s must be > 0")
+        try:
+            self._config_sha256 = check_config_sha256(config_sha256)
+        except WireError as exc:
+            raise ValueError(str(exc)) from None
         self._run_id = run_id
         self._feed_instance = feed_instance
         self._feed_addr = feed_addr
@@ -273,6 +298,7 @@ class StdioHealthReporter:
             feed_instance=self._feed_instance,
             run_id=self._run_id,
             ts_us=self._clock.now_us(),
+            config_sha256=self._config_sha256,
         )
         await self._emit_bytes(encode_stdio_frame(frame))
         return frame
@@ -285,6 +311,7 @@ class StdioHealthReporter:
             sampled_us=self._clock.now_us(),
             sources=self._sources_fn(),
             subscribers=self._subscribers_fn(),
+            config_sha256=self._config_sha256,
         )
         await self._emit_bytes(encode_stdio_frame(frame))
         return frame

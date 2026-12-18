@@ -287,6 +287,9 @@ class PlatformConfig:
     web: WebCfg = field(default_factory=WebCfg)
     deploy: DeployCfg = field(default_factory=DeployCfg)
     raw_sha256: str = "0" * 64
+    # Fingerprint of the effective [data] config; qp-data reports it on its ready/health frames so the console can tell
+    # whether a data config change is live. None until the config layer computes it (nothing is reported then).
+    data_config_sha256: str | None = None
 
     @property
     def is_sim(self) -> bool:

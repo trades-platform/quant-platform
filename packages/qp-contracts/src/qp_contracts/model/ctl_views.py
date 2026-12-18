@@ -178,6 +178,8 @@ class RuntimeDataView(QpStruct, frozen=True, kw_only=True):
     run_id: RunId | None = None
     feed_addr: ShortStr | None = None
     sources: tuple[DataSourceHealthView, ...] = ()
+    # Fingerprint of the data config the reporting qp-data instance runs with (None: not reported / older qp-data).
+    config_sha256: Sha256Hex | None = None
 
 
 class ActorRuntimeView(QpStruct, frozen=True, kw_only=True):

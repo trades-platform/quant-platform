@@ -201,7 +201,10 @@ async def run_data(
     write_fn: Callable[[bytes], Awaitable[None] | None],
     stop: asyncio.Event,
     tick_s: float = 1.0,
+    config_sha256: str | None = None,
 ) -> int:
+    """Serve until `stop`; `config_sha256` (default `cfg.data_config_sha256`) is reported on ready/health frames."""
+    reported_sha = cfg.data_config_sha256 if config_sha256 is None else config_sha256
     clock = _WallClock()
     calendar = TradingCalendar(market="CN_A", days=tuple(sorted(set(cfg.data.calendar))))
     router = SourceRouter(calendar=calendar, clock=clock, allowed_lateness_us=cfg.data.allowed_lateness_ms * 1000)
@@ -227,6 +230,7 @@ async def run_data(
             sources_fn=router.source_metrics,
             subscribers_fn=server.subscribers_snapshot,
             write_fn=write_fn,
+            config_sha256=reported_sha,
         )
         await reporter.start()
         if subscriber is not None:
