@@ -21,6 +21,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from qp_cli import exitcodes
 from qp_cli.config import PlatformConfig
@@ -69,7 +70,15 @@ def _register_sources(
         if cfg.data.tickflow_token is None or resolver is None:
             raise ValueError("data.source tickflow requires data.tickflow.token as a secret reference in section data")
         token = resolver.resolve(cfg.data.tickflow_token)
-        tf_cfg = TickFlowConfig(base_url=cfg.data.tickflow_base_url) if cfg.data.tickflow_base_url else TickFlowConfig()
+        opts: dict[str, Any] = {
+            "stable_final_history": cfg.data.tickflow_stable_final_history,
+            "final_lag_us": cfg.data.tickflow_final_lag_ms * 1000,
+        }
+        if cfg.data.tickflow_base_url:
+            opts["base_url"] = cfg.data.tickflow_base_url
+        if cfg.data.tickflow_adjust_modes is not None:
+            opts["supported_adjust_modes"] = frozenset(cfg.data.tickflow_adjust_modes)
+        tf_cfg = TickFlowConfig(**opts)
         source = TickFlowSource(tf_cfg, token_provider=token.reveal)
         reg = router.register_source(source, is_external=True, role="SIGNAL", make_active=True)
         return SignalSourceHandle(reg.source_id)

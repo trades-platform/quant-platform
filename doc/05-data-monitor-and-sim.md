@@ -149,6 +149,22 @@ flowchart TB
 - **客户端核对回显**：`adjust_mode` 与请求不符，或前复权批次的 `anchor_day` 不等于客户端用自己的日历算出的读锚日，按协议错误（`E_PROTOCOL`）处理，数据不交给策略；`tick` 答复了非 `NONE` 请求同样拒绝。这样即使对端是不认识 `adjust_mode` 的旧服务端，原价也不会被当成等比前复权价。
 - **`SourceRouter.dividend_factors`** 是只读直通，不落本地缓存；直通的 `history` 同样按 02 §6.4 门控，回显模式不符报 `E_BAD_DATA`。
 - **TickFlow 适配器**（`qp_data.sources.tickflow`）：历史走 REST `GET /v1/klines`，`adjust` 总是显式传（服务端默认是前复权），取值按 `rules.TICKFLOW_SDK_ADJUST_TYPE`。默认能力：`native_bar_periods = {1m, 5m, 15m, 30m, 60m, 1d}`、`rollup_pairs = {("120m", "60m")}`、`supported_adjust_modes = {NONE, FRONT_RATIO}`、`stable_final_history = False`——定稿不变尚未证实，所以默认只有 `Live(D)` 可读，历史段与当日前缀报 `E_HISTORY_UNPROVABLE`。该接口不返回定稿标志，适配器按“交易日早于今天，或窗口结束已过 `final_lag_us`（默认 60 秒）”置位；分钟线时间戳是窗口起点、日线是当日 00:00（UTC+8），对不上时段窗口的行整批拒收；答复行数达到 `kline_count` 上限视为可能不完整而拒收；原价必须恰好在 4 位小数以内，复权价按四舍五入转定点，非正价报 `E_ADJUST_RANGE`。
+- **TickFlow 部署配置 `[data.tickflow]`**（`qp_cli` 透传给 `TickFlowConfig`，均为可选）：
+  - `stable_final_history`（默认 `false`，只接受 TOML 布尔值，字符串 `"true"` 等被 `load_config` 拒绝）：不配或为 `false` 时行为不变，历史段与当日前缀仍报 `E_HISTORY_UNPROVABLE`；显式 `true` 才打开历史层与当日定稿前缀，`bars(count=N)` 跨日与 `history()` 可读。
+  - `final_lag_ms`（默认 `60000`，须 `>= 0`）：映射为 `final_lag_us = final_lag_ms * 1000`，即当日 Bar 窗口结束后多久视为定稿。
+  - `adjust_modes`（缺省沿用适配器默认 `{NONE, FRONT_RATIO}`）：非空，只能取 `NONE`、`FRONT_RATIO`，且必须含 `NONE`；映射为 `supported_adjust_modes`。
+  - **部署者责任与连带开放**：TickFlow 接口不返回服务端版本或定稿保证，定稿由适配器启发式（交易日早于今天，或 `bar_end_us + final_lag_us <= now`）判定；把 `stable_final_history` 设为 `true`，即部署者对所接入的 TickFlow 数据服务承诺“定稿后的历史不再回溯修改”。若供应商事后修订，`HistoryStore` 的摘要淘汰机制报 `E_HISTORY_CONFLICT`，需 `data_restart`。由于 `supported_adjust_modes` 默认含 `FRONT_RATIO`，只打开 `stable_final_history = true` 而不配 `adjust_modes` 时，`FRONT_RATIO` 历史（`anchor_day = D` 的前复权块，受锚日完整性守卫约束）会随不复权历史一并开放；若只为不复权历史作承诺，必须同时写 `adjust_modes = ["NONE"]`，此后请求 `FRONT_RATIO` 一律报 `E_ADJUST_UNSUPPORTED`。
+  - **影响域仅限 `SIGNAL`**：这些开关只激活 `qp-data` 历史层的三个时点（盘后暂存、换日转正/清 `FRONT_RATIO`、盘前预热）及读穿与 `120m`←`60m` 上卷，不影响 `qp-exec` `RefCache`（`REFERENCE` 通道）、账户交易门、风控或 `sim` 模式。
+
+```toml
+[data.tickflow]
+base_url = "https://api.tickflow.org"
+token = "secret://data/tickflow_token"
+stable_final_history = true    # 部署者承诺定稿历史不再修改
+final_lag_ms = 60000
+adjust_modes = ["NONE"]        # 只为不复权历史作承诺时必须写；不写则 FRONT_RATIO 一并开放
+```
+
 - **`qmt_qpd` 接入要求**（适配器在 `qp_broker_qmt`）：`adjust_mode` 按 `rules.QMT_DIVIDEND_TYPE` 映射为 `dividend_type`；显式传 `fill_data=False`；`1d` 用 8 位 `YYYYMMDD`、分钟线用 14 位 `YYYYMMDDHHMMSS` 时间边界；QMT 没有原生 `120m`，用 `rollup_pairs = {("120m", "60m")}` 上卷；`float64` 单元严格转定点，缺失或非正 OHLC 拒收；不返回定稿标志时只对早于 `D` 的整日历史置位。各项能力实测通过前保持默认关闭。
 
 ### 2.7 QMT `SIGNAL` 源（`[data] source = "qmt"`）
