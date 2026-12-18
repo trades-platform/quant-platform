@@ -176,7 +176,11 @@ class _FakeGatewayServer:
             "qpx-g1": TEST_KEY,
             "qpd-g1": TEST_KEY,
             "qpm-g1": TEST_KEY,
+            "qpd-data-g1": TEST_KEY,
         }
+        # duplicate_session="reject": a hello for an identity that still holds a session gets E_DUPLICATE_SESSION.
+        self.reject_duplicate: bool = False
+        self.rejected_hellos: int = 0
         self.observe_all: dict[str, bool] = {
             "qpx-g1": False,
             "qpd-g1": False,
@@ -219,8 +223,8 @@ class _FakeGatewayServer:
     def url(self) -> str:
         return f"tcp://127.0.0.1:{self.port}"
 
-    async def start(self) -> None:
-        self._server = await asyncio.start_server(self._handle_client, "127.0.0.1", 0)
+    async def start(self, port: int = 0) -> None:
+        self._server = await asyncio.start_server(self._handle_client, "127.0.0.1", port)
         sock = self._server.sockets[0]
         self.port = int(sock.getsockname()[1])
 
@@ -334,6 +338,12 @@ class _FakeGatewayServer:
             env, _codec = decode_envelope(hello_raw, strict_inbound=True)
             assert env.t == gw_const.MSG_HELLO and isinstance(env.p, msgspec.Raw)
             hello = msgspec.json.decode(env.p, type=w.Hello)
+            if self.reject_duplicate and any(c.strategy_id == hello.strategy_id and not c.closed for c in self._conns):
+                self.rejected_hellos += 1
+                fail = {"v": 1, "t": gw_const.MSG_AUTH_FAIL, "ts_us": _wall_us(), "e": {"code": "E_DUPLICATE_SESSION"}}
+                writer.write(encode_frame(msgspec.json.encode(fail)))
+                await writer.drain()
+                return
 
             secret = self.secrets[hello.strategy_id]
             key = nb_auth.derive_key(secret)
@@ -1795,5 +1805,200 @@ def test_qpm_monitor_observe_all_privilege_and_unauthorized_owner_capture(tmp_pa
             await rt.close()
             await qpd.close()
             await gw.stop()
+
+    asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------
+# 5. qp-data `[data] source = "qmt"`: SIGNAL session `qpd-data-g1` off the startup path
+# ---------------------------------------------------------------------------
+
+
+class _DataSecrets:
+    def resolve(self, ref: str) -> Any:
+        from qp_cli.secrets import SecretValue
+
+        assert ref == "secret://data/qmt_signal_secret"
+        return SecretValue(TEST_KEY)
+
+
+def _qmt_data_cfg(tmp_path: Path, url: str) -> Any:
+    from qp_cli.config import load_config, today_exchange_day
+
+    today = today_exchange_day()
+    path = tmp_path / "qp.toml"
+    path.write_text(
+        f"""
+[platform]
+env = "live"
+execution_group = "g1"
+home = "."
+trading_day = "{today}"
+[exec]
+broker_id = "qmt"
+gateway_id = "{GW_ID}"
+identity = "qpx-g1"
+monitor_identity = "qpm-g1"
+[[exec.accounts]]
+account_id = "{ACC}"
+entity_id = "E1"
+capital_cap_e4 = 5000000000
+[data]
+enabled = true
+source = "qmt"
+symbols = ["{SYM}"]
+calendar = ["{today}"]
+[data.qmt]
+url = "{url}"
+secret = "secret://data/qmt_signal_secret"
+accounts = ["{ACC}"]
+""",
+        encoding="utf-8",
+    )
+    return load_config(path)
+
+
+def _live_snap() -> gw_models.QuoteSnapshot:
+    now = _wall_us()
+    return gw_models.QuoteSnapshot(
+        symbol=SYM,
+        level="LEVEL_1",
+        exch_ts_ms=now // 1000,
+        recv_us=now,
+        last_e4=105_000,
+        pre_close_e4=104_000,
+        bid_px_e4=[104_900],
+        bid_vol=[100],
+        ask_px_e4=[105_000],
+        ask_vol=[100],
+        stale=False,
+    )
+
+
+class _DataProc:
+    """One in-process `qp data run` with its stdio channel decoded into DataHealth."""
+
+    def __init__(self, cfg: Any) -> None:
+        from qp_cli.commands.data import run_data
+        from qp_cli.commands.exec import DataHealth, make_data_channel
+
+        self.stop = asyncio.Event()
+        self.health = DataHealth()
+        self.ready: list[Any] = []
+        self._pipe = asyncio.StreamReader()
+        loop = asyncio.get_running_loop()
+        self._channel = loop.create_task(make_data_channel(self.health)(self._pipe, None, self.ready.append))
+        self.task = loop.create_task(
+            run_data(cfg, resolver=_DataSecrets(), write_fn=self._pipe.feed_data, stop=self.stop, tick_s=0.05)
+        )
+
+    def status(self) -> str | None:
+        view = self.health.runtime_data()
+        return view.sources[0].status if view is not None and view.sources else None
+
+    async def finish(self) -> int:
+        self.stop.set()
+        rc = await asyncio.wait_for(self.task, 20)
+        self._pipe.feed_eof()
+        await asyncio.wait_for(self._channel, 5)
+        return int(rc)
+
+
+async def _push_until_ok(gw: _FakeGatewayServer, proc: _DataProc, *, timeout: float = 20.0) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while proc.status() != "OK":
+        assert loop.time() < deadline, f"qp-data never turned OK (status {proc.status()})"
+        gw.push_quote(_live_snap())
+        await asyncio.sleep(0.1)
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def test_qp_data_qmt_gateway_down_at_boot_reports_ready_stale_then_live(tmp_path: Path) -> None:
+    port = _free_port()
+    cfg = _qmt_data_cfg(tmp_path, f"tcp://127.0.0.1:{port}")
+
+    async def run() -> None:
+        errors: list[dict[str, Any]] = []
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, ctx: errors.append(ctx))
+        gw = _FakeGatewayServer()
+        proc = _DataProc(cfg)
+        try:
+            await _wait_until(lambda: proc.ready, "ready while the gateway is down")
+            await _wait_until(lambda: proc.status() == "STALE", "STALE health frame", timeout=5)
+            await asyncio.sleep(0.5)
+            assert not proc.task.done()
+            await gw.start(port=port)
+            await _wait_until(
+                lambda: any(SYM in c.subscribed_symbols for c in gw.active_conns("qpd-data-g1")),
+                "SIGNAL subscription after the gateway came up",
+                timeout=25,
+            )
+            (conn,) = gw.active_conns("qpd-data-g1")
+            assert conn.accounts == (ACC,) and not conn.observe_all
+            await _push_until_ok(gw, proc)
+            view = proc.health.runtime_data()
+            assert view is not None and [(s.source_id, s.role) for s in view.sources] == [("qmt_qpd", "SIGNAL")]
+            assert await proc.finish() == 0
+        finally:
+            if not proc.task.done():
+                proc.stop.set()
+                await asyncio.gather(proc.task, return_exceptions=True)
+            await gw.stop()
+        assert errors == []
+
+    asyncio.run(run())
+
+
+def test_qp_data_qmt_restart_race_retries_until_old_session_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from qmt_gateway.sdk import backoff as sdk_backoff
+
+    monkeypatch.setattr(sdk_backoff, "AUTH_DELAY_S", 0.2)
+    monkeypatch.setattr(sdk_backoff, "AUTH_JITTER_S", 0.05)
+
+    async def run() -> None:
+        errors: list[dict[str, Any]] = []
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, ctx: errors.append(ctx))
+        gw = _FakeGatewayServer()
+        await gw.start()
+        gw.reject_duplicate = True
+        cfg = _qmt_data_cfg(tmp_path, gw.url)
+        old = _DataProc(cfg)
+        new: _DataProc | None = None
+        try:
+            await _wait_until(
+                lambda: any(SYM in c.subscribed_symbols for c in gw.active_conns("qpd-data-g1")), "old subscribed"
+            )
+            await _push_until_ok(gw, old)
+            # data_restart before the old session is released: the new process is refused but keeps running.
+            new = _DataProc(cfg)
+            await _wait_until(lambda: new is not None and new.ready, "new process ready")
+            await _wait_until(lambda: gw.rejected_hellos >= 2, "duplicate session refusals")
+            assert new.status() in (None, "STALE") and not new.task.done()
+            assert await old.finish() == 0
+            await _wait_until(
+                lambda: any(SYM in c.subscribed_symbols for c in gw.active_conns("qpd-data-g1")),
+                "new process subscribed after the old session was released",
+                timeout=25,
+            )
+            await _push_until_ok(gw, new)
+            assert not new.task.done()
+            assert await new.finish() == 0
+        finally:
+            for proc in (old, new):
+                if proc is not None and not proc.task.done():
+                    proc.stop.set()
+                    await asyncio.gather(proc.task, return_exceptions=True)
+            await gw.stop()
+        assert errors == []
 
     asyncio.run(run())

@@ -59,7 +59,7 @@ flowchart TB
 |---|---|---|
 | **qp-exec `REFERENCE`（交易日历、合约、qp-exec 定价/护栏报价）** | 仅 `qp-exec` 内 `RefCache`（交易网关侧） | 外部源在任何里程碑均禁作 `REFERENCE`；适配器自报 `REFERENCE` 启动即拒启 |
 | **策略侧参考与历史兜底** | `qmt_qpd`（`qpd-<group>`） | 遵循 Gateway `heavy_concurrency=2` 限流：单次 ≤50 标的，`tick` ≤1 天、分钟线 ≤31 天、日线 ≤3660 天，盘中禁用离线重拉 |
-| **`SIGNAL`（历史 K 线、高频实时行情、信号 Bar）** | M1 静态绑定 `tickflow`（或 `qmt_qpd`） | 卸载 QMT heavy gate 与 L1 覆盖缓冲；故障仅发 `STALE`/`GAP`，**绝不冻结账户** |
+| **`SIGNAL`（历史 K 线、高频实时行情、信号 Bar）** | M1 静态绑定 `tickflow`（或 `qmt_qpd`，`[data] source = "qmt"`，独立身份 `qpd-data-<group>`，见 §2.7） | 卸载 QMT heavy gate 与 L1 覆盖缓冲；故障仅发 `STALE`/`GAP`，**绝不冻结账户** |
 
 ### 2.2 `src_gen`/`src_seq`、唯一聚合与四步防混料协议
 
@@ -150,6 +150,43 @@ flowchart TB
 - **`SourceRouter.dividend_factors`** 是只读直通，不落本地缓存；直通的 `history` 同样按 02 §6.4 门控，回显模式不符报 `E_BAD_DATA`。
 - **TickFlow 适配器**（`qp_data.sources.tickflow`）：历史走 REST `GET /v1/klines`，`adjust` 总是显式传（服务端默认是前复权），取值按 `rules.TICKFLOW_SDK_ADJUST_TYPE`。默认能力：`native_bar_periods = {1m, 5m, 15m, 30m, 60m, 1d}`、`rollup_pairs = {("120m", "60m")}`、`supported_adjust_modes = {NONE, FRONT_RATIO}`、`stable_final_history = False`——定稿不变尚未证实，所以默认只有 `Live(D)` 可读，历史段与当日前缀报 `E_HISTORY_UNPROVABLE`。该接口不返回定稿标志，适配器按“交易日早于今天，或窗口结束已过 `final_lag_us`（默认 60 秒）”置位；分钟线时间戳是窗口起点、日线是当日 00:00（UTC+8），对不上时段窗口的行整批拒收；答复行数达到 `kline_count` 上限视为可能不完整而拒收；原价必须恰好在 4 位小数以内，复权价按四舍五入转定点，非正价报 `E_ADJUST_RANGE`。
 - **`qmt_qpd` 接入要求**（适配器在 `qp_broker_qmt`）：`adjust_mode` 按 `rules.QMT_DIVIDEND_TYPE` 映射为 `dividend_type`；显式传 `fill_data=False`；`1d` 用 8 位 `YYYYMMDD`、分钟线用 14 位 `YYYYMMDDHHMMSS` 时间边界；QMT 没有原生 `120m`，用 `rollup_pairs = {("120m", "60m")}` 上卷；`float64` 单元严格转定点，缺失或非正 OHLC 拒收；不返回定稿标志时只对早于 `D` 的整日历史置位。各项能力实测通过前保持默认关闭。
+
+### 2.7 QMT `SIGNAL` 源（`[data] source = "qmt"`）
+
+```toml
+[data]
+enabled = true
+source = "qmt"                               # "none" | "tickflow" | "qmt"
+symbols = ["600519.SH"]
+
+[data.qmt]
+url = "tcp://127.0.0.1:9000"                 # 必填（tcp/tls/ws/wss/unix/npipe）
+secret = "secret://data/qmt_signal_secret"   # 必填，必须在 secrets.toml 的 [data] 段
+accounts = ["a1"]                            # 必填，恰好 1 个账户
+# identity = "qpd-data-g1"                   # 默认 qpd-data-<execution_group>，必须以 qpd-data- 开头
+# gateway_id = "gw1"                         # 默认继承 [exec].gateway_id
+# channel_mode = "multiplexed"; channel_binding = "required"; max_symbols_per_call = 50   # 1..500
+# stable_final_history = false; adjust_modes = ["NONE"]   # 最多 ["NONE", "FRONT_RATIO"]，必须含 NONE
+# [data.qmt.tls]  ca_file / cert_file / key_file（相对 <qp_home>）/ server_cert_sha256 / min_version
+# [data.qmt.zmq]  server_public_key / quote_server_public_key / client_public_key / client_secret_key（secret://data/...）
+
+[exec.reference]                             # 可选；live 下 qp-exec REFERENCE 会话
+identity = "qpd-g1"                          # 默认 qpd-<execution_group>；必须 qpd- 开头且不得 qpd-data- 开头
+url = "tcp://127.0.0.1:9000"                 # 仅内置工厂 qp_cli.factories.qmt:reference 读取
+secret = "secret://exec/qmt_reference_secret"
+```
+
+- **身份与命名空间**：`qp-data` 用独立 `SIGNAL` 身份 `qpd-data-<execution_group>`；`qp-exec` 的 `REFERENCE` 身份由 `[exec.reference].identity` 显式声明（默认 `qpd-<execution_group>`），唯一取值函数是 `qp_cli.config.reference_identity_of(cfg)`。`qpd-data-` 前缀专供 `SIGNAL`：`load_config()` 在所有 env 下拒绝以 `data-` 开头的 `execution_group`、拒绝以 `qpd-data-` 开头的 reference 身份；`exec.identity`、`exec.monitor_identity`、`reference_identity_of(cfg)` 与 `data.qmt.identity` 任意两者相同即 `ConfigError`。最终唯一性由网关 `gateway.yaml` 的 `strategy_id` 唯一键兜底。
+- **reference 工厂契约**：`[exec].reference_factory` 以 `(cfg, resolver)` 调用；内置 `qp_cli.factories.qmt:reference` 只用 `reference_identity_of(cfg)` 作会话身份（角色仅 `REFERENCE`，账户取 `[[exec.accounts]]`）。第三方工厂**必须**同样使用 `reference_identity_of(cfg)`，否则加载期防撞检查失效。
+- **独立秘钥与最小权限**：`qp-data` 只解密 `secrets.toml` 的 `[data]` 段，解不开 `[exec]` 交易区秘钥；`[data.qmt].secret` 必须是 `secret://data/...`，严禁复用 `secret://exec/...`。网关只读类方法不校验 `can_trade` 且会话至少要 1 个账户，所以该身份不能做到与账户完全无关：口令泄露时最坏只暴露 `accounts` 里那 1 个账户的只读信息。
+- **装配**：`qp_cli` 组装 `QmtDataConfig(roles={"SIGNAL"})` + `QmtMarketDataSource`，以 `register_source(is_external=False, role="SIGNAL", make_active=True, exclusive_role=True)` 注册——声明了 `SIGNAL` 以外角色的源直接拒绝，`qp-data` 永不承担 `REFERENCE`。七周期、`120m`←`60m` 上卷与 `NONE`/`FRONT_RATIO` 门控同 §2.6（`adjust_modes` 与 `M1_ADJUST_MODES` 取交集）。`router.close()` 先关报价订阅，再逐个关闭全部已注册源（单个失败不跳过其余）。
+- **启动不依赖网关在线**：`qp data run` 先起 `DataFeed` 并上报 `ready`，再由后台订阅循环订阅 `symbols`。失败按 1 s → 2 s → 5 s → 10 s → 30 s（封顶）退避重试，异常永不冒出 `run_data`；源连接恢复 `LIVE` 时立即重订阅（先建新订阅再关旧订阅，不发退订）。注册后即显式标 `STALE`，订阅失败、断连、会话被拒都重新标 `STALE`（写 `last_error`）；订阅成功**不**置 `OK`，由首个非 stale 报价自动转 `OK`。TickFlow 走同一循环。首订失败只删除本地订阅条目，不对未确认的标的发 `unsubscribe_quotes`，后台退订任务吞掉并记录异常，`close()` 取消并等待它们结束；客户端进入终态（`REPLACED`/`FAILED`）时下一次调用换新客户端并按退避重订阅。
+- **故障域**：断连、心跳超时、网关 `E_AGENT_OFFLINE`/`E_TIMEOUT`、`history` 失败只在 `qp-data` 侧表现为 `STALE`/`GAP`/`E_HISTORY_UNAVAILABLE`（UI 琥珀色“仅影响信号，不冻账户”）；`qp-exec` 的 `RefCache`（REFERENCE 身份）、`BrokerPort`（`qpx-<group>`）与账户交易门零影响，两进程各自独立 `GatewayClient`、绝不共享连接；`qp-data` 源注册或首连失败不阻塞 `qp-exec` 启动或撤单；`sim` 模式不受影响。
+- **网关条目运维清单**（平台无法校验）：
+  1. 一个身份一个 `gateway.yaml` 条目、一份口令，不跨执行组复用；
+  2. `qpd-data-<group>`：`can_trade=false`、`observe_all=false`、`allow_download=false`，`allowed_accounts` 只放 `[data.qmt].accounts` 那 1 个账户；
+  3. `qpd-data-<group>` 配 `duplicate_session="replace"`，`data_restart` 时新进程直接接管旧会话；平台不依赖此项——会话被拒时同样退避重试，旧会话释放即成功；
+  4. `reference_identity_of(cfg)` 条目的 `allowed_accounts` 覆盖全部 `[[exec.accounts]]`。
 
 ## 3. `qp_monitor`：进程内独立对账器与机外死人开关
 

@@ -351,6 +351,89 @@ def test_source_router_switch_vs_reconnect_and_require_single_source() -> None:
     asyncio.run(scenario())
 
 
+class _SubscribingSource(FakeMarketSource):
+    """Records subscriptions; `fail_next` makes the next subscribe raise; `close_error` makes close() raise."""
+
+    def __init__(self, source_id: str, **kw: Any) -> None:
+        super().__init__(source_id, **kw)
+        self.subs: list[_FakeSub] = []
+        self.fail_next = False
+        self.close_error = False
+
+    async def subscribe_quotes(
+        self, symbols: Sequence[Symbol], on_quote: Callable[[Quote], Awaitable[None]]
+    ) -> _FakeSub:
+        if self.fail_next:
+            self.fail_next = False
+            raise DataSourceError("E_SESSION_CLOSED", "gateway down")
+        sub = _FakeSub()
+        self.subs.append(sub)
+        return sub
+
+    async def close(self) -> None:
+        self.closed = True
+        if self.close_error:
+            raise RuntimeError("close failed")
+
+
+def _live_quote(source: str, *, stale: bool = False) -> Quote:
+    return Quote(
+        symbol=SYM, exch_ts_ms=at_us(DAY, "09:31:00") // 1000, recv_us=at_us(DAY, "09:31:00"), last_e4=100_000,
+        source=source, src_gen=1, stale=stale,
+    )
+
+
+def test_router_mark_source_stale_until_first_non_stale_quote_and_trusted_signal_only_role() -> None:
+    clock = FakeClock(at_us(DAY, "09:31:00"))
+    router = SourceRouter(calendar=CAL, clock=clock)
+    both = FakeMarketSource("qmt_both", roles=frozenset({"SIGNAL", "REFERENCE"}))
+    with pytest.raises(DataSourceError) as exc:
+        router.register_source(both, is_external=False, role="SIGNAL", exclusive_role=True)
+    assert exc.value.code == "E_ROLE"
+    src = _SubscribingSource("qmt_qpd", heavy_gate=True)
+    reg = router.register_source(src, is_external=False, role="SIGNAL", make_active=True, exclusive_role=True)
+    assert reg.status == "OK" and router.active_signal_source_id == "qmt_qpd"
+    router.mark_source_stale("qmt_qpd", "awaiting subscription")
+    assert [(m.health.status, m.health.last_error) for m in router.source_metrics()] == [
+        ("STALE", "awaiting subscription")
+    ]
+
+    async def scenario() -> None:
+        await router.subscribe_signal_quotes([SYM])
+        assert router.source_metrics()[0].health.status == "STALE"  # subscribed is not healthy yet
+        await router.ingest_quote(_live_quote("qmt_qpd", stale=True))
+        assert router.source_metrics()[0].health.status == "STALE"
+        await router.ingest_quote(_live_quote("qmt_qpd"))
+        assert router.source_metrics()[0].health.status == "OK"
+        assert router.active_signal_source_id == "qmt_qpd"  # no failover side effect
+
+    asyncio.run(scenario())
+
+
+def test_router_resubscribe_is_make_before_break_and_close_reaches_every_source() -> None:
+    clock = FakeClock(at_us(DAY, "09:31:00"))
+    router = SourceRouter(calendar=CAL, clock=clock)
+    src = _SubscribingSource("vendor_a")
+    other = _SubscribingSource("vendor_b")
+    router.register_source(src, is_external=True, role="SIGNAL", make_active=True)
+    router.register_source(other, is_external=True, role="SIGNAL")
+
+    async def scenario() -> None:
+        await router.subscribe_signal_quotes([SYM])
+        first = src.subs[0]
+        src.fail_next = True
+        with pytest.raises(DataSourceError):
+            await router.subscribe_signal_quotes([SYM])
+        assert not first.closed  # the failed resubscribe keeps the existing subscription
+        await router.subscribe_signal_quotes([SYM])
+        assert first.closed and not src.subs[1].closed
+        src.close_error = True
+        await router.close()
+        assert src.closed and other.closed and src.subs[1].closed
+
+    asyncio.run(scenario())
+
+
 def test_memory_bar_cache_seq_frozen_reads_and_m2_store_stub() -> None:
     cache = MemoryBarCache(max_bars_per_series=10)
     b1 = _sample_bar("vendor_a", "09:30:00", "09:35:00", close_e4=100_000)
