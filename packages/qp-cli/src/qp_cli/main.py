@@ -65,12 +65,13 @@ def _run_id(value: str) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from qp_cli.commands import account, admin, config_cmd, deploy, up
+    from qp_cli.commands import account, admin, config_cmd, deploy, ops, up
 
     parser = argparse.ArgumentParser(prog="qp", description="quant-platform operations CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
     wrapped = _ConfigSub(sub)
     up.add_parsers(wrapped)
+    ops.add_parsers(wrapped)
     admin.add_parser(wrapped)
     deploy.add_parser(wrapped)
     account.add_parser(wrapped)
@@ -154,8 +155,9 @@ def main(argv: list[str] | None = None) -> int:
     from qp_cli.output import note
 
     # Repair paths run on the qp.toml layer even when qp.managed.toml is broken: `qp config *` (inspect, revert,
-    # rollback, ...) and `qp up/down --web-only` ([web] is never overridden), so the console can always be brought up.
-    if args.cmd == "config" or (args.cmd in ("up", "down") and getattr(args, "web_only", False)):
+    # rollback, ...), the read-only `qp status`/`qp logs`, and `qp up/down --web-only` ([web] is never overridden),
+    # so the platform can always be inspected and the console brought up.
+    if args.cmd in ("config", "status", "logs") or (args.cmd in ("up", "down") and getattr(args, "web_only", False)):
         try:
             layers = load_config_layers(args.config)
         except ConfigError as exc:
@@ -169,6 +171,10 @@ def main(argv: list[str] | None = None) -> int:
             from qp_cli.commands.config_cmd import run_config
 
             return run_config(layers, args)
+        if args.cmd in ("status", "logs"):
+            from qp_cli.commands.ops import run_logs, run_status
+
+            return run_status(layers, args) if args.cmd == "status" else run_logs(layers.cfg, args)
         from qp_cli.commands.up import run_down, run_up
 
         return run_up(layers.base_cfg, args) if args.cmd == "up" else run_down(layers.base_cfg, args)

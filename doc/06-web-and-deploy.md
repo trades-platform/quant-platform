@@ -53,6 +53,33 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
 
 `GET /api/meta` 以 `exec.state ∈ {connecting, live, unresponsive, lost, stopped_clean, not_running}` 给出上表结论：`connecting` 为进程启动后首次连接尚无结果；`unresponsive` 为 TCP 仍连着但 `web 当前时间 − exec_fresh_us > 5 s`（`exec_fresh_us` = 读连接上最近一次收到任何 S2C 帧的 qp-web 时刻）。是否允许从页面启动平台由 `exec.start{allowed, reason}` 唯一给出；`observed_boot_seq` 取同一 `db_id` 下已知的最新非空 `boot_seq`。页面到 qp-web 不通是第五种“控制台已断开”覆盖态，不得显示成 qp-exec 停机。
 
+#### 只读运维命令：`qp status` 与 `qp logs`
+
+- **`qp status [--config qp.toml] [--brief]`**：
+  - 严格只读：不取锁、不写任何文件、不读密钥、不启停任何进程；qp-ctl 上只发一次读请求 `runtime_info`。
+  - 与 `qp config` 同属修复路径，`qp.managed.toml` 损坏时仍按 `qp.toml` 层运行，并在 `config.managed_error` 中报告。
+  - 输出一个 JSON 文档 `schema = "qp-status/1"`：
+    - `exec.state` 按上表判定（`LIVE`/`UNREACHABLE`/`STOPPED_CLEAN`/`NOT_RUNNING`/`NEVER_STARTED`）；
+    - `exec.last_known` 来自状态文件（`stale: true`）；`exec.live` 为 `runtime_info` 摘要（生命周期、`boot_seq`、`db_id`、qp-data 进程与观测、对账器观测、交易门开放账户数、运行中策略数）；
+    - `launch` 为最近一次启动尝试，以及该尝试是否仍在进行；
+    - `boot_refusal` 仅在没有状态文件、或拒绝记录的 `ts_us` 晚于状态文件 `sampled_us` 时给出；
+    - `web` 表示 qp-web 是否在运行；`config` 为接受门是否待接受、待接受条数与覆盖文件错误。
+  - 局部失败只写在对应字段、不中断输出：
+    - 接受门读取出现 `OSError` → `config.error`；
+    - qp-ctl 超时、调用错误或断开 → `exec.ctl_error`，`exec.state` 按离线语义判定。
+  - `--brief` 另在 stderr 打一行摘要。退出码：`LIVE` 为 0；其余状态为 4（与 `qp admin status` 一致）；`qp.toml` 无法加载为 2。
+- **`qp logs [NAME] [-n N] [--follow] [--list] [--config qp.toml]`**：只读 `<qp_home>/logs/` 中的文件，同样走修复路径。
+  - **NAME**：`exec`/`web`/`web-launch`/`data` 分别对应 `qp-exec.log`/`qp-web.log`/`qp-web-launch.log`/`qp-data.crash.log`；`strategy:<sid>` 取该策略最新一轮 `<sid>-<boot_seq>_<n>.log`；`strategy:<sid>:crash` 取 `<sid>.crash.log`。其余 NAME 按 `logs/` 下的文件名处理；省略时为 `exec`。不提供部署任务日志（位于 `logs/` 之外）。
+  - **失败即拒绝**，退出码 2：
+    - `sid` 未通过 `strategy_id` 校验；
+    - 含路径分隔符、`..`、盘符或 `:`；
+    - 在任何 `resolve()` **之前**发现是符号链接或目录联接（junction）；
+    - 解析后不是直接位于 `logs/` 下的普通文件。
+    - 文件不存在为 1。
+  - **有界输出**：默认 `-n 200`，上限 10000，最多读末尾 8 MiB（窗口截断处的残行舍去）。字节原样写到 stdout，不解码、不脱敏。
+  - **`--follow`**：每 0.5 s 轮询，文件变短（被截断）时从头重读，`Ctrl+C` 退出码 0；只读共享打开，从不加锁或轮转。
+  - **`--list`**：输出 `[{name, size, mtime_us}]`（按名称排序、不递归），跳过符号链接、联接与子目录。
+
 ## 2. 9 路由页面与全模块可观测
 
 通用展示铁律：定点数右对齐等宽（`--font-mono` + `tabular-nums`）；`null` 一律显示 `—` 绝不填 `0`；过期视图整块变灰标 `STALE`（只熄灭安心色，`UNKNOWN` / `MANUAL_HOLD` 等危险标识保留并注“最近已知”，不靠降低透明度）；模块状态严格区分 `DISABLED` / `UNOBSERVED` / `OK` / `STALE`。未协商能力、`UNOBSERVED`、`null`、`0 / false / []`、未加载、截断、`STALE` 七种情况各有不同的文字，不得互相替代；契约里没有的字段显示「未接入（M1）」，不与 `UNOBSERVED` 混用。
