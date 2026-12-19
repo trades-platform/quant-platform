@@ -141,7 +141,7 @@ export function GenerationsSection({ d, actions }: { d: StrategyDetailData; acti
   const activeRow = byGen(active);
 
   return (
-    <DetailSection num="02" id="generations" title="激活代次与代次差异" icon={<UiIcon icon={GitCompare} size={16} />}>
+    <DetailSection id="generations" title="激活代次与代次差异" icon={<UiIcon icon={GitCompare} size={16} />}>
       <Kv
         label="激活代次"
         rows={[

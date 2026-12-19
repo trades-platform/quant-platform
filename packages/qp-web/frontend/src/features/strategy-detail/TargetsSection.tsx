@@ -111,7 +111,7 @@ export function TargetsSection({ d }: { d: StrategyDetailData }) {
   const targets = d.ses?.current_targets ?? [];
   const ledgerStale = d.ledger.stale && d.ledger.meta !== null;
   return (
-    <DetailSection num="04" id="targets" title="运行目标、子账本与活动单" icon={<UiIcon icon={Crosshair} size={16} />}>
+    <DetailSection id="targets" title="运行目标、子账本与活动单" icon={<UiIcon icon={Crosshair} size={16} />}>
       <DataTable
         data={targets}
         columns={TARGET_COLUMNS}

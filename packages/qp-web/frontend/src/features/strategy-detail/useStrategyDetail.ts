@@ -56,6 +56,15 @@ export interface StrategyDetailData {
   readonly accounts: readonly string[];
 }
 
+/** Active pauses whose scope covers this strategy (its STRATEGY key, its BOOK keys, or GLOBAL). */
+export function strategyPauses(d: StrategyDetailData) {
+  return (d.rq.data?.pauses ?? []).filter(
+    (p) =>
+      p.state === 'ACTIVE' &&
+      (p.scope_key === d.scopeKey || p.scope_key.startsWith(`BOOK:${d.sid}:`) || p.scope_key === 'GLOBAL'),
+  );
+}
+
 export function strategyViewKeys(sid: string) {
   return {
     catalog: viewKey('strategy_catalog', { strategy_id: sid }),

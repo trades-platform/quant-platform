@@ -57,7 +57,7 @@ export function RunSection({ d }: { d: StrategyDetailData }) {
   const child = (d.ri.data?.children ?? []).find((c) => c.kind === 'strategy' && c.name === d.sid) ?? null;
 
   return (
-    <DetailSection num="03" id="run" title="触发计划与运行会话" icon={<UiIcon icon={CalendarClock} size={16} />}>
+    <DetailSection id="run" title="触发计划与运行会话" icon={<UiIcon icon={CalendarClock} size={16} />}>
       <TriggerPlanPanel plan={ses?.plan_summary} counters={ses?.triggers} planHash={ses?.plan_hash} />
 
       {ses ? (

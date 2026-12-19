@@ -11,8 +11,7 @@ import { fmtTsUs } from '@/lib/time';
 import type { AuditEntryRow, BarrierRow, PauseRow } from '@/types/wire';
 
 import { DetailSection, Kv } from './Kv';
-import { strategyPauses } from './SummarySection';
-import type { StrategyDetailData } from './useStrategyDetail';
+import { strategyPauses, type StrategyDetailData } from './useStrategyDetail';
 
 const PAUSE_COLUMNS: ColumnDef<PauseRow, unknown>[] = [
   { id: 'id', header: 'pause_id', enableSorting: false, cell: (c) => <code className="font-mono">{c.row.original.pause_id}</code> },
@@ -104,7 +103,7 @@ export function GuardsSection({ d }: { d: StrategyDetailData }) {
   const child = (d.ri.data?.children ?? []).find((c) => c.kind === 'strategy' && c.name === d.sid) ?? null;
 
   return (
-    <DetailSection num="05" id="guards" title="暂停、屏障、审计与退出记录" icon={<UiIcon icon={ShieldAlert} size={16} />}>
+    <DetailSection id="guards" title="暂停、屏障、审计与退出记录" icon={<UiIcon icon={ShieldAlert} size={16} />}>
       <h3 className="m-0 text-[13px] font-semibold">覆盖本策略的生效暂停（STRATEGY / BOOK / GLOBAL）</h3>
       <DataTable
         data={pauses}
