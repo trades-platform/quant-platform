@@ -705,7 +705,7 @@ async def run_exec(
                 await t
 
 
-def main_run(cfg: PlatformConfig) -> int:
+def main_run(cfg: PlatformConfig, *, on_started: Callable[[ExecRuntime], None] | None = None) -> int:
     from qp_cli.commands.config_accept import describe, gate_state, public_change
 
     try:
@@ -727,6 +727,6 @@ def main_run(cfg: PlatformConfig) -> int:
         write_boot_refusal(cfg, "E_SECRETS", str(exc))
         return exitcodes.BOOT_REFUSED
     try:
-        return asyncio.run(run_exec(cfg, resolver=resolver))
+        return asyncio.run(run_exec(cfg, resolver=resolver, on_started=on_started))
     except KeyboardInterrupt:
         return exitcodes.FAILED
