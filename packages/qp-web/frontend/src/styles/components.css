@@ -1609,6 +1609,11 @@
     border-radius: var(--radius-ctl);
   }
 
+  /* Focus that came from a click (see TabsTrigger): the active underline is the only indicator, never a ring. */
+  .qp-tabs-trigger[data-pointer-focus]:focus-visible {
+    outline: none;
+  }
+
   .qp-tabs-content {
     padding-top: 4px;
     font-size: 13px;
