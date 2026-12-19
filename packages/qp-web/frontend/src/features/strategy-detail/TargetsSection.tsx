@@ -1,5 +1,5 @@
 import type { ColumnDef } from '@tanstack/react-table';
-import { BookOpen, Crosshair, ListOrdered } from 'lucide-react';
+import { ArrowLeftRight, BookOpen, Crosshair, ListOrdered } from 'lucide-react';
 import { useMemo } from 'react';
 
 import { DataTable } from '@/components/domain/DataTable';
@@ -14,6 +14,7 @@ import { fmtTsUs } from '@/lib/time';
 import type { BookCashRow, BookPositionRow, CurrentTargetRef, OpenIntentRow, OpenIntentsData } from '@/types/wire';
 
 import { DetailSection } from './Kv';
+import { ActivityList, AllOrdersLink } from './trades';
 import type { StrategyDetailData } from './useStrategyDetail';
 
 const num = <T,>(id: string, header: string, get: (r: T) => string | null | undefined, kind: 'int' | 'e4' | 'price' = 'int'): ColumnDef<T, unknown> => ({
@@ -111,7 +112,7 @@ export function TargetsSection({ d }: { d: StrategyDetailData }) {
   const targets = d.ses?.current_targets ?? [];
   const ledgerStale = d.ledger.stale && d.ledger.meta !== null;
   return (
-    <DetailSection id="targets" title="运行目标、子账本与活动单" icon={<UiIcon icon={Crosshair} size={16} />}>
+    <DetailSection id="targets" title="运行目标、交易与子账本" icon={<UiIcon icon={Crosshair} size={16} />} actions={<AllOrdersLink />}>
       <DataTable
         data={targets}
         columns={TARGET_COLUMNS}
@@ -120,6 +121,15 @@ export function TargetsSection({ d }: { d: StrategyDetailData }) {
         stale={d.sessions.stale && d.sessions.meta !== null}
         emptyText="该策略当前没有运行目标。"
       />
+
+      <h3 className="m-0 inline-flex items-center gap-2 text-[13px] font-semibold">
+        <UiIcon icon={ArrowLeftRight} size={16} />
+        <span>委托与成交</span>
+      </h3>
+      <div className="flex flex-col gap-4" data-testid="strategy-trades">
+        <ActivityList title="委托" slot={d.orders} rows={d.orderRows} viewKeyName={d.keys.orders} testId="strategy-orders" />
+        <ActivityList title="成交" slot={d.trades} rows={d.tradeRows} viewKeyName={d.keys.trades} testId="strategy-fills" />
+      </div>
 
       <h3 className="m-0 inline-flex items-center gap-2 text-[13px] font-semibold">
         <UiIcon icon={BookOpen} size={16} />

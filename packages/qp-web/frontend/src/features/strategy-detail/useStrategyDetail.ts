@@ -4,6 +4,8 @@ import { useView } from '@/hooks/useRealtime';
 import { viewKey } from '@/lib/api';
 import type { ViewSlot } from '@/lib/realtime';
 import type {
+  ActivityData,
+  ActivityRow,
   AuditTailData,
   BarriersData,
   GenerationSummaryRow,
@@ -35,6 +37,8 @@ export interface StrategyDetailData {
     readonly generations: string;
     readonly ledger: string;
     readonly audit: string;
+    readonly orders: string;
+    readonly trades: string;
   };
   readonly catalog: ViewSlot<StrategyCatalogData>;
   readonly sessions: ViewSlot<StrategySessionsData>;
@@ -46,6 +50,8 @@ export interface StrategyDetailData {
   readonly ledger: ViewSlot<LedgerDetailData>;
   readonly barriers: ViewSlot<BarriersData>;
   readonly audit: ViewSlot<AuditTailData>;
+  readonly orders: ViewSlot<ActivityData>;
+  readonly trades: ViewSlot<ActivityData>;
   readonly cat: StrategyCatalogItem | null;
   readonly ses: SessionRow | null;
   readonly activeOp: LongOperationRow | null;
@@ -54,6 +60,9 @@ export interface StrategyDetailData {
   readonly notFound: boolean;
   /** Accounts this strategy holds sub-ledgers in (from ledger_detail). */
   readonly accounts: readonly string[];
+  /** This strategy's newest order and trade records (first page, newest first). */
+  readonly orderRows: readonly ActivityRow[];
+  readonly tradeRows: readonly ActivityRow[];
 }
 
 /** Active pauses whose scope covers this strategy (its STRATEGY key, its BOOK keys, or GLOBAL). */
@@ -71,6 +80,8 @@ export function strategyViewKeys(sid: string) {
     generations: viewKey('strategy_generations', { strategy_id: sid }),
     ledger: viewKey('ledger_detail', { strategy_id: sid }),
     audit: viewKey('audit_tail', { scope: `STRATEGY:${sid}` }),
+    orders: viewKey('activity', { kind: 'orders', strategy_id: sid }),
+    trades: viewKey('activity', { kind: 'trades', strategy_id: sid }),
   } as const;
 }
 
@@ -86,6 +97,8 @@ export function useStrategyDetail(sid: string): StrategyDetailData {
   const ledger = useView<LedgerDetailData>(keys.ledger);
   const barriers = useView<BarriersData>('barriers');
   const audit = useView<AuditTailData>(keys.audit);
+  const orders = useView<ActivityData>(keys.orders);
+  const trades = useView<ActivityData>(keys.trades);
 
   const cat = catalog.data?.items.find((c) => c.strategy_id === sid) ?? null;
   const ses = (sessions.data?.items.find((s) => s.strategy_id === sid) as SessionRow | undefined) ?? null;
@@ -98,6 +111,9 @@ export function useStrategyDetail(sid: string): StrategyDetailData {
     for (const r of ledger.data?.position_rows ?? []) set.add(r.account_id);
     return [...set].sort();
   }, [ledger.data]);
+  // The read is already strategy-scoped; the row filter also guards against a producer that ignores the scope.
+  const orderRows = useMemo(() => (orders.data?.items ?? []).filter((r) => r.strategy_id === sid), [orders.data, sid]);
+  const tradeRows = useMemo(() => (trades.data?.items ?? []).filter((r) => r.strategy_id === sid), [trades.data, sid]);
 
   return {
     sid,
@@ -113,11 +129,15 @@ export function useStrategyDetail(sid: string): StrategyDetailData {
     ledger,
     barriers,
     audit,
+    orders,
+    trades,
     cat,
     ses,
     activeOp,
     gens,
     notFound,
     accounts,
+    orderRows,
+    tradeRows,
   };
 }
