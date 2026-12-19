@@ -180,6 +180,8 @@ class _FakeGatewayServer:
         }
         # duplicate_session="reject": a hello for an identity that still holds a session gets E_DUPLICATE_SESSION.
         self.reject_duplicate: bool = False
+        # Identities whose connections are closed right after their hello (a session that cannot come back).
+        self.refused: set[str] = set()
         self.rejected_hellos: int = 0
         self.observe_all: dict[str, bool] = {
             "qpx-g1": False,
@@ -338,6 +340,8 @@ class _FakeGatewayServer:
             env, _codec = decode_envelope(hello_raw, strict_inbound=True)
             assert env.t == gw_const.MSG_HELLO and isinstance(env.p, msgspec.Raw)
             hello = msgspec.json.decode(env.p, type=w.Hello)
+            if hello.strategy_id in self.refused:
+                return
             if self.reject_duplicate and any(c.strategy_id == hello.strategy_id and not c.closed for c in self._conns):
                 self.rejected_hellos += 1
                 fail = {"v": 1, "t": gw_const.MSG_AUTH_FAIL, "ts_us": _wall_us(), "e": {"code": "E_DUPLICATE_SESSION"}}
@@ -2003,5 +2007,200 @@ def test_qp_data_qmt_restart_race_retries_until_old_session_released(
                     await asyncio.gather(proc.task, return_exceptions=True)
             await gw.stop()
         assert errors == []
+
+    asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------
+# 6. Live qp-exec assembled by `build_ports`: the qpm monitor fails closed
+# ---------------------------------------------------------------------------
+
+
+class _ExecSecrets:
+    def resolve(self, ref: str) -> Any:
+        from qp_cli.secrets import SecretValue
+
+        assert ref.startswith("secret://exec/"), ref
+        return SecretValue(TEST_KEY)
+
+
+def _live_exec_cfg(tmp_path: Path, url: str) -> Any:
+    from qp_cli.config import load_config
+
+    path = tmp_path / "qp.toml"
+    path.write_text(
+        f"""
+[platform]
+env = "live"
+execution_group = "g1"
+home = "."
+trading_day = "{DAY}"
+[exec]
+db = "data/exec.db"
+broker_id = "qmt"
+gateway_id = "{GW_ID}"
+identity = "qpx-g1"
+monitor_identity = "qpm-g1"
+broker_factory = "qp_cli.factories.qmt:broker"
+reference_factory = "qp_cli.factories.qmt:reference"
+monitor_factory = "qp_cli.factories.qmt:monitor"
+refuse_outer_job = false
+[[exec.accounts]]
+account_id = "{ACC}"
+entity_id = "E1"
+capital_cap_e4 = 5000000000
+[exec.fees]
+schedule_id = "cn_a"
+[exec.reference]
+identity = "qpd-g1"
+url = "{url}"
+secret = "secret://exec/qpd"
+[exec.broker]
+url = "{url}"
+secret = "secret://exec/qpx"
+[exec.monitor]
+secret = "secret://exec/qpm"
+""",
+        encoding="utf-8",
+    )
+    return load_config(path)
+
+
+async def _start_live_exec(cfg: Any, clock: Callable[[], int]) -> ExecRuntime:
+    """`qp exec run`'s assembly (config -> build_ports -> ExecRuntime) with faster loops and a test clock."""
+    import dataclasses
+
+    from qp_cli.commands.exec import build_exec_runtime_config, build_ports, init_db
+
+    assert init_db(cfg) == 0
+    secrets = _ExecSecrets()
+    base = build_exec_runtime_config(cfg, secrets)
+    runtime_cfg = dataclasses.replace(
+        base,
+        timing=dataclasses.replace(
+            base.timing, pump_tick_ms=20, drain_poll_ms=20, status_sample_ms=50, recon_interval_ms=50
+        ),
+    )
+    ports, _clock, _drivers, _health = build_ports(cfg, secrets, {}, with_data=False)
+    assert ports.monitor_factory is not None  # live mode always wires the monitor
+    rt = ExecRuntime(runtime_cfg, ports, clock=clock)
+    rt.monitor_start_backoff_s = (0.1,)
+    await rt.start()
+    return rt
+
+
+def _live_gateway() -> _FakeGatewayServer:
+    gw = _FakeGatewayServer()
+    # The reference session anchors on the wall-clock day: make the fake calendar cover it.
+    gw.calendar_days = _weekdays(date(2026, 3, 1), date.today() + timedelta(days=60))
+    return gw
+
+
+def _recon_state(rt: ExecRuntime) -> str:
+    from qp_exec.app.observe import _recon_view
+
+    return str(_recon_view(rt, rt.clock()).obs.state)
+
+
+@pytest.fixture
+def fast_qpm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shorter qpm session timeouts for the built-in monitor factory (production wiring otherwise unchanged).
+
+    Defaults: an unreachable qpm session fails `subscribe` only after connect + handshake timeouts (10 s + 10 s), and
+    with a dead session each reconcile RPC waits `query_timeout_ms` (15 s) before the watchdog tick that follows it.
+    """
+    import dataclasses
+
+    from qp_cli.factories import qmt as qmt_factories
+
+    real_monitor_config = qmt_factories.monitor_config
+
+    def fast_monitor_config(*args: Any, **kw: Any) -> QmtMonitorConfig:
+        return dataclasses.replace(
+            real_monitor_config(*args, **kw), connect_timeout_ms=300, handshake_timeout_ms=300, query_timeout_ms=1000
+        )
+
+    monkeypatch.setattr(qmt_factories, "monitor_config", fast_monitor_config)
+
+
+@pytest.mark.usefixtures("fast_qpm")
+@pytest.mark.parametrize("failure", ["unreachable", "observe_all_denied"])
+def test_live_monitor_that_cannot_start_fails_closed_until_it_starts(tmp_path: Path, failure: str) -> None:
+    from qp_exec.app.alerts import Health
+
+    async def run() -> None:
+        gw = _live_gateway()
+        await gw.start()
+        if failure == "unreachable":
+            gw.refused.add("qpm-g1")
+        else:
+            gw.observe_all["qpm-g1"] = False
+        now_us = at_us(DAY, "10:00:00")
+        rt = await _start_live_exec(_live_exec_cfg(tmp_path, gw.url), lambda: now_us)
+        try:
+            await _wait_until(lambda: rt.c.hosts[ACC].actor.state == "READY", "exec runtime READY")
+            # Configured but not running: never healthy, recon STALE (never DISABLED, never OK), retried.
+            assert rt.monitor is None and _recon_state(rt) == "STALE"
+            await _wait_until(lambda: rt.health() == Health(False, "monitor not started"), "unhealthy: monitor down")
+            await _wait_until(lambda: rt.monitor_errors >= 2, "monitor start retried", timeout=15)
+            assert rt.monitor is None
+            assert not rt.health().ok and _recon_state(rt) == "STALE"
+            assert not gw.active_conns("qpm-g1")
+
+            # The qpm session becomes possible: the retry starts the monitor and recon leaves STALE/UNOBSERVED.
+            gw.refused.clear()
+            gw.observe_all["qpm-g1"] = True
+            await _wait_until(lambda: rt.monitor is not None, "monitor started by a retry", timeout=15)
+            await _wait_until(lambda: _recon_state(rt) == "OK", "recon verified OK", timeout=15)
+            await _wait_until(lambda: rt.health().ok, "healthy once the monitor verified", timeout=15)
+            assert orders.account_gate(rt.journal.conn, ACC).open
+        finally:
+            await rt.close()
+            await gw.stop()
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("fast_qpm")
+def test_killing_the_live_qpm_session_stops_reconciliation_and_freezes_every_account(tmp_path: Path) -> None:
+    from qp_exec.app.alerts import Health
+
+    async def run() -> None:
+        gw = _live_gateway()
+        await gw.start()
+        now = [at_us(DAY, "10:00:00")]
+        rt = await _start_live_exec(_live_exec_cfg(tmp_path, gw.url), lambda: now[0])
+        try:
+            await _wait_until(lambda: rt.c.hosts[ACC].actor.state == "READY", "exec runtime READY")
+            await _wait_until(lambda: rt.monitor is not None, "monitor started")
+            await _wait_until(lambda: _recon_state(rt) == "OK", "recon verified OK", timeout=15)
+            await _wait_until(lambda: rt.health().ok, "healthy with a live qpm session", timeout=15)
+            assert orders.account_gate(rt.journal.conn, ACC).open
+
+            # Kill the qpm session for good (the gateway drops it and refuses every reconnect).
+            gw.refused.add("qpm-g1")
+            await gw.drop_sessions(strategy_id="qpm-g1")
+            await _wait_until(
+                lambda: not orders.account_gate(rt.journal.conn, ACC).open, "watchdog froze the account", timeout=15
+            )
+            assert _recon_state(rt) == "STALE"
+            gate = orders.account_gate(rt.journal.conn, ACC)
+            assert any("monitor_freeze" in r for r in gate.reasons), gate
+            health = rt.health()
+            assert not health.ok and health.reason is not None and "qpm_session_not_live" in health.reason
+            assert health != Health(False, "monitor not started")  # the monitor is running, its session is dead
+
+            # No reconciliation happens any more: the last verification stays where it was while time moves on.
+            assert rt.monitor is not None
+            verified = rt.monitor.recon_view().last_verify_us
+            now[0] += 120_000_000
+            await asyncio.sleep(0.5)
+            view = rt.monitor.recon_view()
+            assert view.last_verify_us == verified and view.obs.state == "STALE"
+            assert not orders.account_gate(rt.journal.conn, ACC).open
+            assert not gw.active_conns("qpm-g1") and gw.active_conns("qpx-g1")
+        finally:
+            await rt.close()
+            await gw.stop()
 
     asyncio.run(run())
