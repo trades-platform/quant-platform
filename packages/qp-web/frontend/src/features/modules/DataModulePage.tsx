@@ -54,7 +54,6 @@ export function DataModulePage() {
           </Link>
         }
         title="qp-data 内部"
-        actions={<SummaryRefresh summary={summary} />}
       />
 
       <div className="qp-stack">
@@ -102,7 +101,7 @@ export function DataModulePage() {
           ) : null}
         </ViewFrame>
 
-        <SummaryPanel summary={summary} testId="data-clock" title="交易日与序号" icon={Clock3}>
+        <SummaryPanel summary={summary} testId="data-clock" title="交易日与序号" icon={Clock3} actions={<SummaryRefresh summary={summary} />}>
           {(body) => <SummaryClockRows body={body} />}
         </SummaryPanel>
 

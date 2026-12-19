@@ -1555,6 +1555,24 @@
     border-bottom: 1px solid var(--line);
   }
 
+  /* Tab strip with a trailing page action on the same row. */
+  .qp-tabs-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .qp-tabs-bar > .qp-tabs-list {
+    border-bottom: 0;
+    min-width: 0;
+  }
+
+  .qp-tabs-bar > :last-child:not(.qp-tabs-list) {
+    margin-left: auto;
+  }
+
   .qp-tabs-trigger {
     height: var(--ctl-h);
     padding: 0 12px;

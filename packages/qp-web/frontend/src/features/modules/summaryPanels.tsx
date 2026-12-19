@@ -134,6 +134,7 @@ export function SummaryPanel({
   title,
   icon,
   badge,
+  actions,
   children,
 }: {
   summary: DataSummaryState;
@@ -141,6 +142,7 @@ export function SummaryPanel({
   title: string;
   icon: LucideIcon;
   badge?: (body: DataInspectSummaryBody) => ReactNode;
+  actions?: ReactNode;
   children: (body: DataInspectSummaryBody) => ReactNode;
 }) {
   const body = summary.body;
@@ -155,6 +157,7 @@ export function SummaryPanel({
       asOfUs={body?.as_of_us ?? null}
       onRetry={summary.refresh}
       badge={body && badge ? badge(body) : null}
+      actions={actions}
     >
       {body ? children(body) : null}
     </InspectShell>

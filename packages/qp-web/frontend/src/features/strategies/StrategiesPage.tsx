@@ -91,7 +91,7 @@ const COLUMNS: ColumnDef<StrategyRow, unknown>[] = [
       const cat = c.row.original.cat;
       return (
         <span className="font-mono text-xs" data-intent={cat.desired_state}>
-          {cat.desired_state ?? '—'} @ <Num value={cat.desired_ver} />
+          {statusText(cat.desired_state)} @ <Num value={cat.desired_ver} />
         </span>
       );
     },
@@ -206,9 +206,16 @@ function StrategiesBody() {
             <UiIcon icon={Workflow} size={16} />
             <span>策略</span>
             <span className="qp-section-count">
-              {live}/{rows.length} LIVE{mismatched > 0 ? ` · 期望与进程不一致 ${mismatched}` : ''}
+              运行中 {live}/{rows.length}
+              {mismatched > 0 ? ` · 期望与进程不一致 ${mismatched}` : ''}
             </span>
           </>
+        }
+        actions={
+          <Link to={STRATEGY_NEW_HREF} className="qp-btn" data-variant="primary">
+            <UiIcon icon={Plus} size={16} />
+            <span>新建策略</span>
+          </Link>
         }
         emptyText="策略目录为空：尚未登记任何策略。"
       >
@@ -232,15 +239,7 @@ function StrategiesBody() {
 export function StrategiesPage() {
   return (
     <section aria-label="策略列表" className="flex flex-col gap-5">
-      <PageMasthead
-        title="策略列表"
-        actions={
-          <Link to={STRATEGY_NEW_HREF} className="qp-btn" data-variant="primary">
-            <UiIcon icon={Plus} size={16} />
-            <span>新建策略</span>
-          </Link>
-        }
-      />
+      <PageMasthead title="策略列表" />
       <SectionBoundary label="策略列表">
         <StrategiesBody />
       </SectionBoundary>

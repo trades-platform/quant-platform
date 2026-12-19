@@ -20,6 +20,7 @@ import { UiIcon } from '@/components/ui/UiIcon';
 import { ResumeManualDialog, type ResumeManualPause } from '@/features/resume-manual';
 import { useView } from '@/hooks/useRealtime';
 import { viewKey } from '@/lib/api';
+import { statusText } from '@/lib/domain';
 import { cmpDec, columnFracDigits, decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
 import type {
@@ -306,12 +307,6 @@ export function AccountDetailPage({ accountId }: { accountId: string }) {
           </Link>
         }
         title={`账户 ${accountId}`}
-        actions={
-          <span className="qp-action-row">
-            <FreezeAction accountId={accountId} />
-            <PauseAction scopeKey={`ACCOUNT:${accountId}`} label="暂停账户…" />
-          </span>
-        }
       />
 
       <div className="qp-stack">
@@ -325,6 +320,12 @@ export function AccountDetailPage({ accountId }: { accountId: string }) {
               <span>交易门与能力</span>
             </>
           }
+          actions={
+            <span className="qp-action-row">
+              <FreezeAction accountId={accountId} />
+              <PauseAction scopeKey={`ACCOUNT:${accountId}`} label="暂停账户…" />
+            </span>
+          }
         >
           {gate ? (
             <div className="qp-two-col">
@@ -332,9 +333,9 @@ export function AccountDetailPage({ accountId }: { accountId: string }) {
                 rows={[
                   ['交易门', <GateBadge open={gate.gate_open} />],
                   ['类型', gate.account_type],
-                  ['就绪度', gate.readiness],
+                  ['就绪度', statusText(gate.readiness)],
                   [
-                    'UNKNOWN',
+                    '未知委托',
                     unknown ? <StatusPill kind="UNKNOWN" text={`${gate.unknown_cnt} · 新单门已即时关闭`} /> : <Num value={gate.unknown_cnt} />,
                   ],
                   ['未闭屏障', <Num value={gate.open_barriers} />],
