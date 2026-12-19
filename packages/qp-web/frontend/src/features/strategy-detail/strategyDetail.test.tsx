@@ -228,7 +228,7 @@ describe('/strategies/:id detail', () => {
     const guards = document.querySelector<HTMLElement>('[data-section="guards"]') as HTMLElement;
     await waitFor(() => expect(within(guards).getAllByText('MANUAL_HOLD').length).toBeGreaterThan(0), { timeout: 3000 });
     expect(within(guards).getByText('web.k')).toBeTruthy();
-    expect(screen.getByTestId('crash-log-note').textContent).toContain('当前视图不供给');
+    expect(screen.getByTestId('crash-log-note').textContent).toContain('崩溃日志');
     h.engine.stop();
   });
 

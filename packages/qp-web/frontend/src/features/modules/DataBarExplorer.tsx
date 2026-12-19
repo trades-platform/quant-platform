@@ -94,7 +94,7 @@ function errorText(code: string, detail: string | null, field: string | null): s
     case 'E_VIEW_PENDING':
       return '查询过于频繁或上一次查询尚未结束，请稍后再试。';
     case 'E_DATA_PROTOCOL':
-      return 'qp-data 的答复未通过 qp-web 自检（帧格式、复权回显或 anchor_day 不符），数据未展示。';
+      return 'qp-data 的答复未通过自检（格式、复权或复权基准日不符），数据未展示。';
     case 'E_INVALID_PARAMS':
       return `参数不合法${field ? `：${field}` : ''}`;
     case 'E_NETWORK':
@@ -119,20 +119,21 @@ function ErrorPanel({ phase }: { phase: Extract<Phase, { kind: 'error' }> }) {
 function MetaStrip({ body }: { body: DataBarsBody }) {
   const b = body.batch;
   const sources = [...new Set(b.segments.map((s) => `${s.source}/${s.derivation}`))].join('、') || '—';
-  const items: [string, string][] = [
-    ['adjust_mode', b.adjust_mode],
-    ['anchor_day', b.anchor_day ?? '—'],
-    ['行数', String(b.rows.length)],
-    ['缺口', String(b.gaps.length)],
-    ['分段来源', sources],
-    ['feed_instance', body.feed_instance],
-    ['run_id', body.run_id ?? '—'],
+  // [data-key (stable), label, value]
+  const items: [string, string, string][] = [
+    ['adjust_mode', '复权', b.adjust_mode],
+    ['anchor_day', '复权基准日', b.anchor_day ?? '—'],
+    ['行数', '行数', String(b.rows.length)],
+    ['缺口', '缺口', String(b.gaps.length)],
+    ['分段来源', '来源', sources],
+    ['feed_instance', '实例', body.feed_instance],
+    ['run_id', 'run_id', body.run_id ?? '—'],
   ];
   return (
     <dl className="flex flex-wrap gap-x-6 gap-y-1 m-0 text-[13px]" data-testid="data-bars-meta">
-      {items.map(([k, v]) => (
+      {items.map(([k, label, v]) => (
         <div key={k} className="flex gap-2" data-key={k}>
-          <dt className="text-[var(--fg-2)]">{k}</dt>
+          <dt className="text-[var(--fg-2)]">{label}</dt>
           <dd className={k === 'anchor_day' ? 'm-0 font-semibold' : 'm-0'}>
             <code>{v}</code>
           </dd>
@@ -217,7 +218,7 @@ export function DataBarExplorer({ fetchImpl, defaults = null }: { fetchImpl?: Fe
       <div className="qp-section-head">
         <h2 className="qp-section-title">
           <UiIcon icon={ChartCandlestick} size={16} />
-          <span>qp-data 缓存 Bar 查询（只读）</span>
+          <span>K 线查询</span>
         </h2>
       </div>
       <form className="flex flex-wrap items-end gap-4" onSubmit={onSubmit} noValidate data-testid="data-bars-form">

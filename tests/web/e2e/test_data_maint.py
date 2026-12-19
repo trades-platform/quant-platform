@@ -87,7 +87,7 @@ def test_manual_verify_on_the_bound_source_dual_theme(
 
         dialog = page.get_by_test_id("confirm-data-maint")
         dialog.wait_for(state="visible", timeout=5_000)
-        assert "不发 GAP / SOURCE_CHANGED / feed_changed" in dialog.get_by_test_id("data-maint-impact").inner_text()
+        assert "不发 GAP / SOURCE_CHANGED" in dialog.get_by_test_id("data-maint-impact").inner_text()
         assert dialog.locator('[data-pin="feed_instance"]').inner_text() == "qpd-e2e"
         dialog.screenshot(path=str(tmp_path / f"data-maint-confirm-{theme}.png"))
         run_axe_strict(page)

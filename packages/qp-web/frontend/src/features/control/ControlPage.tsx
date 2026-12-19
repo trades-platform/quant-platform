@@ -140,7 +140,6 @@ function BarriersSection() {
       emptyText="当前没有屏障"
     >
       <BarrierTable rows={rows} stale={frameIsStale(frame.state)} label="全部屏障" />
-      <p className="qp-note-line">屏障仅限主机 CLI 关闭，命令见账户详情。</p>
     </ViewFrame>
   );
 }
@@ -181,7 +180,6 @@ function ShutdownSection() {
               ['qp-data run_id', slot.data?.data.run_id ? <code>{slot.data.data.run_id}</code> : null],
             ]}
           />
-          <p className="qp-note-line">停机后策略不会自动恢复；中止停机仅在 DRAINING 可用。</p>
         </>
       ) : null}
     </ViewFrame>
@@ -369,7 +367,7 @@ function EnvRefsSection() {
     >
       <DataTable data={items} columns={ENV_COLUMNS} getRowId={(r) => r.env_id} label="环境引用" stale={frameIsStale(frame.state)} />
       <p className="qp-note-line">
-        网页不提供删除；未引用候选只用主机 CLI 列出：<code>qp deploy gc --list</code>
+        清理未引用环境（主机 CLI）：<code>qp deploy gc --list</code>
       </p>
     </ViewFrame>
   );

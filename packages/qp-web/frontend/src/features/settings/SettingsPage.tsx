@@ -160,10 +160,7 @@ export function WebSettingsPanel() {
       ) : null}
       {current && form ? (
         <form className="flex flex-col gap-4" onSubmit={(e) => void onSubmit(e)} noValidate data-testid="web-settings-form">
-          <p className="qp-note-line">
-            保存在 &lt;qp_home&gt;/web/settings.json（每次保存追加审计 settings_audit.jsonl）；主题、密度与列偏好仍只存于本浏览器。
-            {current.load_error ? <span> 设置文件无法读取（{current.load_error}），当前显示默认值。</span> : null}
-          </p>
+          {current.load_error ? <p className="qp-note-line">设置文件无法读取（{current.load_error}），当前显示默认值。</p> : null}
           <div className="flex flex-wrap items-start gap-4">
             <div className="qp-field qp-field-wide">
               <label htmlFor={ids.url} className="qp-label">
@@ -481,7 +478,7 @@ function DegradedOverview({ d }: { d: DegradedState }) {
     <div className="flex flex-col gap-4" data-testid="config-overview-degraded">
       <p className="qp-note-line">
         <StatusPill kind="DISABLED" text="config_management = off" />
-        <span>未启用配置总览：只显示运行中的 qp-exec 能报告的信息。在终端开启后可查看全部配置键与修改指引。</span>
+        <span>配置总览未启用，仅显示运行中的报告值</span>
       </p>
       <CliCommandCard title="开启平台配置总览" command={ENABLE_OVERVIEW_CMD} note="只能在终端开启" />
       <KeyValueList rows={kv} testId="config-degraded-kv" />
@@ -577,7 +574,7 @@ export function ConfigOverview() {
 export function SettingsPage() {
   return (
     <section aria-label="平台配置" className="qp-page">
-      <PageMasthead title="平台配置" sub="qp-web 自有设置与 Tier 2-D 数据配置可在此修改；其余 qp.toml 配置只读展示，并给出终端修改方式。" />
+      <PageMasthead title="平台配置" />
       <div className="qp-stack">
         <WebSettingsPanel />
         <ConfigOverview />

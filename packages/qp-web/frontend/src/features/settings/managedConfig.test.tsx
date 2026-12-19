@@ -232,7 +232,7 @@ describe('DataRestartForConfig', () => {
     fireEvent.click(open.querySelector('button') as HTMLButtonElement);
     const dlg = await screen.findByTestId('confirm-config-data-restart');
     expect(within(dlg).getByTestId('data-subscribers-count').textContent).toBe('1');
-    expect(dlg.textContent).toContain('HistoryStore');
+    expect(dlg.textContent).toContain('历史缓存');
     expect(dlg.textContent).toContain('GAP');
     expect(dlg.textContent).toContain('开门');
   });

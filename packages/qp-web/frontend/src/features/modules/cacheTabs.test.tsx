@@ -1,5 +1,5 @@
 // Source-page cache tabs: history inventory (filters, cursor pages, digest-only series), series day blocks, cached
-// rows (cache-direct, days[] states, minute/1d limits), Live(D) with publish_seq, staging and prefixes, deep links.
+// rows (cache-direct, days[] states, minute/1d limits), live rows with publish_seq, staging and prefixes, deep links.
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation, useParams } from 'react-router';
@@ -116,7 +116,7 @@ describe('history cache tab', () => {
     const evicted = within(list).getByText('600000.SH').closest('tr') as HTMLElement;
     expect(evicted.textContent).toContain('—（仅剩摘要）');
     const front = within(list).getByText('600519.SH').closest('tr') as HTMLElement;
-    expect(front.textContent).toContain('PROVISIONAL');
+    expect(front.textContent).toContain('暂定');
     expect(front.textContent).toContain('20261218');
 
     fireEvent.click(screen.getByTestId('history-series-next'));
@@ -168,7 +168,7 @@ describe('history cache tab', () => {
     expect(Object.fromEntries(location())).toMatchObject({ tab: 'history', symbol: '600519.SH', period: '5m', adjust: 'NONE' });
     expect(urls.at(-1)).toBe(`${BLOCKS}source_id=tickflow_cn&symbol=600519.SH&period=5m&adjust_mode=NONE&limit=400`);
     const panel = screen.getByTestId('series-panel');
-    expect((within(panel).getByText('20261216').closest('tr') as HTMLElement).textContent).toContain('EVICTED（仅摘要）');
+    expect((within(panel).getByText('20261216').closest('tr') as HTMLElement).textContent).toContain('已淘汰（仅摘要）');
     expect(panel.textContent).toContain('b'.repeat(16));
     expect(within(panel).queryByTestId('daily-range-form')).toBeNull(); // minute periods: one day at a time
 
@@ -176,8 +176,8 @@ describe('history cache tab', () => {
     await untilState('cached-rows', 'ready');
     expect(urls.at(-1)).toBe(`${ROWS}tier=HISTORY&source_id=tickflow_cn&symbol=600519.SH&period=5m&adjust_mode=NONE&start_day=20261217&end_day=20261217`);
     const rowsPanel = screen.getByTestId('cached-rows');
-    expect(rowsPanel.textContent).toContain('缓存直读 · 不读穿');
-    expect(within(rowsPanel).getAllByText('CACHED').length).toBeGreaterThan(0);
+    expect(rowsPanel.textContent).toContain('仅读缓存，不向上游拉取');
+    expect(within(rowsPanel).getAllByText('已缓存').length).toBeGreaterThan(0);
     expect(rowsPanel.textContent).toContain('900,719,925,474.0993');
     expect(location().get('start')).toBe('20261217');
   });
@@ -203,10 +203,10 @@ describe('history cache tab', () => {
     expect(urls).toContain(`${ROWS}tier=HISTORY&source_id=tickflow_cn&symbol=600519.SH&period=1d&adjust_mode=FRONT_RATIO&start_day=20251217&end_day=20261217`);
     const panel = screen.getByTestId('cached-rows');
     const dayRow = (d: string) => (within(panel).getByText(d).closest('tr') as HTMLElement).textContent;
-    expect(dayRow('20261215')).toContain('ABSENT');
-    expect(dayRow('20261216')).toContain('EVICTED');
-    expect(dayRow('20261217')).toContain('CACHED');
-    expect(screen.getByTestId('cached-rows-meta').textContent).toContain('anchor_day 20261218');
+    expect(dayRow('20261215')).toContain('无数据');
+    expect(dayRow('20261216')).toContain('已淘汰');
+    expect(dayRow('20261217')).toContain('已缓存');
+    expect(screen.getByTestId('cached-rows-meta').textContent).toContain('复权基准日 20261218');
     expect(screen.getByTestId('cached-rows-meta').textContent).toContain('行 1');
 
     // 1d ranges: up to 366 calendar days.
@@ -242,7 +242,7 @@ describe('history cache tab', () => {
 describe('Live(D) tab', () => {
   it('is shown on the bound SIGNAL source only', async () => {
     await renderAt('/modules/data/sources/qmt_qpd?tab=live', {});
-    await waitFor(() => expect(screen.getByTestId('live-gate').textContent).toContain('只在当前绑定的 SIGNAL 源页展示（当前绑定：tickflow_cn）'));
+    await waitFor(() => expect(screen.getByTestId('live-gate').textContent).toContain('只在绑定的 SIGNAL 源页展示（当前绑定：tickflow_cn）'));
     expect(within(screen.getByTestId('live-gate')).getByRole('link').getAttribute('href')).toBe('/modules/data/sources/tickflow_cn?tab=live');
     expect(screen.queryByTestId('live-series')).toBeNull();
   });
@@ -297,7 +297,7 @@ describe('staging & prefix tab', () => {
     fireEvent.click(screen.getByTestId('prefix-open-600000.SH-1m'));
     await waitFor(() => expect(urls.at(-1)).toBe(`${ROWS}tier=PREFIX&source_id=tickflow_cn&symbol=600000.SH&period=1m`));
     await untilState('cached-rows', 'ready');
-    expect(screen.getByTestId('cached-rows-meta').textContent).toContain('前缀截止');
+    expect(screen.getByTestId('cached-rows-meta').textContent).toContain('截止时刻');
     expect(Object.fromEntries(location())).toMatchObject({ tab: 'staging', kind: 'PREFIX', symbol: '600000.SH', period: '1m' });
   });
 

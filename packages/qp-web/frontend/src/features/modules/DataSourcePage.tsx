@@ -16,14 +16,14 @@ import { HistoryTab, LiveTab, StagingTab, type DeepLink } from './cacheTabs';
 import { DataMaintLog } from './DataMaintLog';
 import { DataMaintPanel } from './DataMaintPanel';
 import { SourceRole, SourceStatus } from './sourceColumns';
-import { SourceCapsRows, summaryLine, SummaryPanel, SummaryRefresh } from './summaryPanels';
+import { SourceCapsRows, SummaryPanel, SummaryRefresh } from './summaryPanels';
 import { SUMMARY_REFRESH_MS, useDataSummary, type DataSummaryState } from './useDataSummary';
 
 const TABS = [
   { value: 'overview', label: '概览' },
   { value: 'history', label: '历史缓存' },
   { value: 'live', label: '当日实时' },
-  { value: 'staging', label: '暂存与前缀' },
+  { value: 'staging', label: '暂存区' },
   { value: 'ops', label: '手动维护' },
 ] as const;
 
@@ -51,7 +51,7 @@ function SourceOverview({ sourceId }: { sourceId: string }) {
       }
       actions={
         <Link to={DATA_MODULE_HREF} className="qp-section-link" data-testid="link-read-through">
-          <span>去 qp-data 内部页做读穿查询</span>
+          <span>去 qp-data 内部页查询 K 线</span>
           <UiIcon icon={ArrowRight} size={14} />
         </Link>
       }
@@ -64,7 +64,7 @@ function SourceOverview({ sourceId }: { sourceId: string }) {
               ['源', <code>{s.source_id}</code>],
               ['角色', <SourceRole source={s} />],
               ['状态', <SourceStatus source={s} />],
-              ['src_gen', <Num value={s.src_gen ?? null} />],
+              ['源代次', <Num value={s.src_gen ?? null} />],
               ['延迟 ms', <Num value={s.lag_ms} />],
               ['重连', <Num value={s.reconnects ?? null} />],
               ['订阅标的', <Num value={s.subscribed_symbols ?? null} />],
@@ -74,7 +74,7 @@ function SourceOverview({ sourceId }: { sourceId: string }) {
           />
         ) : (
           <div data-testid="source-unreported">
-            <p className="qp-module-quiet">qp-data 未报告该行情源（可能已重启、已换源或 qp-data 未运行）</p>
+            <p className="qp-module-quiet">qp-data 未报告该行情源</p>
             <Link to={DATA_MODULE_HREF} className="qp-section-link">
               返回 qp-data 内部页
             </Link>
@@ -133,7 +133,6 @@ export function DataSourcePage({ sourceId }: { sourceId: string }) {
           </>
         }
         title={sourceId}
-        sub={summaryLine(summary)}
         actions={<SummaryRefresh summary={summary} />}
       />
 

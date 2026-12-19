@@ -57,7 +57,7 @@ def test_cache_tabs_against_a_real_feed_dual_theme(
         page.get_by_test_id(f"live-open-{SYM}-5m").click()
         page.wait_for_selector('[data-testid="cached-rows"][data-state="ready"]', timeout=5_000)
         rows = page.get_by_test_id("cached-rows")
-        assert "publish_seq" in rows.inner_text()
+        assert "发布序号" in rows.inner_text()
         assert "9,007,199,254,740,993" in rows.inner_text() or "900,719,925,474.0993" in rows.inner_text()
         run_axe_strict(page)
 
@@ -68,7 +68,7 @@ def test_cache_tabs_against_a_real_feed_dual_theme(
         page.wait_for_selector('[data-testid="series-panel"][data-state="ready"]', timeout=5_000)
         page.get_by_test_id(f"block-rows-{PREV}").click()
         page.wait_for_selector('[data-testid="cached-rows"][data-state="ready"]', timeout=5_000)
-        assert "CACHED" in page.get_by_test_id("cached-rows").inner_text()
+        assert "已缓存" in page.get_by_test_id("cached-rows").inner_text()
         page.get_by_test_id("series-panel").screenshot(path=str(tmp_path / f"series-panel-{theme}.png"))
         run_axe_strict(page)
 

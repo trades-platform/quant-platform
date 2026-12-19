@@ -91,7 +91,7 @@ export function JsonEditor({
   requireObject = false,
   readOnly = false,
   rows = 12,
-  hint = '原文直传：保存的就是此处文本，浏览器不重新序列化；整数精度不受影响。',
+  hint = '原文直传，整数精度不受影响',
   id,
   testId,
 }: JsonEditorProps) {

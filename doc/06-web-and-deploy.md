@@ -112,10 +112,10 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
 
 `/modules/data` 与 `/modules/data/sources/:sourceId` 各在页面级读一份 qp-data 检视摘要（`DataInspectSummary`，§2.2 同一 inspector 通道、同一防护与 `data_inspect` 令牌桶），标注「时点快照 · as_of」：**页面可见时每 10 s 自动刷新一次**、重新可见时立即刷新一次，另有页头「刷新检视摘要」按钮；不进 SSE 订阅。自动刷新遇 `503 E_VIEW_PENDING` 静默跳过（保留上次快照，不提示错误）；其它失败时各面板保留上次快照并整体标 `STALE · <码>`，从未读到时给出原因（`E_DATA_UNAVAILABLE` qp-data 未运行或不可达、`E_DATA_INSPECT_UNSUPPORTED` 旧版 qp-data 等）与「重试」；读取中显示骨架。页内同一时刻至多一个 inspector 请求：检视读取与 §2.1 的缓存 Bar 查询共用一个单飞队列（qp-web 只有一条 inspector 连接，并发的第二个请求会得到 `503 E_VIEW_PENDING`），已取消的排队请求不发送。
 
-- **读锚与序号**：读锚日 `D`（日历未覆盖今日时注明无读锚）、换日次数、`epoch_seq`、`current_seq`、`T(s)`、允许迟到、`as_of_us`、订阅/观测标的数、跨日丢弃与隔离连接数、可用维护操作与进行中维护（与 qp-exec 上报的实例行、子进程行并列）。
-- **行情源能力与封窗统计**（`/modules/data` 表格；源详情页「概览」下半部逐项）：绑定 SIGNAL / 兜底 / 未绑定、外部（仅作信号）/ 可信、`heavy_gate`（注明“交易日 09:15–15:30 禁止离线重拉与手动维护”）、原生周期、上卷对、复权模式、水位能力、原生序号 / tick 历史 / 下载、单次标的上限、按水位 / 按截止封窗数与迟到数。摘要至多 16 个源，满 16 个时标「部分（已截断）」；摘要未包含某源时如实说明。
-- **缓存总览**：HistoryStore 行与上限、淘汰摘要与上限、序列（其中仅剩摘要者）、日块、单读上限；`Live(D)` 序列 / 行 / 缺口 / 每序列上限；暂存块、当日前缀序列、锚日守卫 `VERIFIED` / `PROVISIONAL` 与失败次数、转正 / 拒转；历史加载器并发 / 在途 / 上游调用。
-- **定时任务**：盘后暂存与盘前预热完成日（本实例尚未执行时注明）、`history_warm_days`、`post_close_delay`、`pre_open_ready_hms`、`front_warm_series` 条数。
+- **交易日与序号**（界面用中文标签，括号内为字段）：当前交易日（读锚日 `D`，日历未覆盖今日时注明）、换日次数、当日起始序号（`epoch_seq`）、当前序号（`current_seq`）、可见截止时刻（`T(s)`）、允许迟到、快照时刻（`as_of_us`）、订阅/观测标的数、跨日丢弃与隔离连接数、可用维护操作与进行中维护（与 qp-exec 上报的实例行、子进程行并列）。
+- **行情源能力与封窗统计**（`/modules/data` 表格；源详情页「概览」下半部逐项）：绑定 SIGNAL / 兜底 / 未绑定、外部（仅作信号）/ 可信、盘中限拉（`heavy_gate`，注明“交易日 09:15–15:30 禁止离线重拉与手动维护”）、原生周期、合成周期（上卷对）、复权模式、水位能力、原生序号 / tick 历史 / 下载、单次标的上限、按水位 / 按截止封窗数与迟到数。摘要至多 16 个源，满 16 个时标「部分（已截断）」；摘要未包含某源时如实说明。
+- **缓存总览**：历史缓存（HistoryStore）行与上限、淘汰摘要与上限、序列（其中仅剩摘要者）、日块、单读上限；当日实时（`Live(D)`）序列 / 行 / 缺口 / 每序列上限；暂存块、当日已定稿（前缀）序列、复权基准核验 已核验 / 暂定（`VERIFIED` / `PROVISIONAL`）与失败次数、暂存转入 / 拒绝；历史加载器并发 / 在途 / 上游调用。
+- **定时任务**：盘后暂存与盘前预热完成日（本实例尚未执行时注明）、预热天数、收盘后延迟、盘前就绪时刻、前复权预热序列数。
 - **订阅者表**：qp-web 自己的检视短连接（`client_id` 以 `qp-web-` 开头）如实列出并打「Web 检视」标签，不隐藏。
 - **重启影响预览**：所有「重启 qp-data」确认框（`/modules`、`/modules/data`、`/control`、维护冲突处与 `/settings` 的配置生效步骤）都按实时 `data_subscribers` 列出订阅者数（视图仅首页时标 `+`、过期时注明最近已知）、将断开的策略（至多列 8 个）与不受影响的 Web 检视连接数，以及清空内存缓存、断开连接并下发 GAP、中断进行中查询的冲击。
 
@@ -128,9 +128,9 @@ qp-exec 内单一写入队列按单调 `status_ver` 原子替换 `exec.status.js
   - `blocks?source_id&symbol&period[&adjust_mode][&after=<日>][&limit=1–400]`：一个历史序列的逐日块（`CACHED` 与仅剩摘要的 `EVICTED` 按日升序）。
   - `rows?tier=…`：`HISTORY`/`STAGING` 须 `source_id, symbol, period, start_day, end_day`（可选 `adjust_mode`；真实公历日、`start ≤ end`，分钟周期须同一日，`1d` 跨度 ≤ 366 个自然日）；`LIVE` 须 `symbol, period`；`PREFIX` 须 `source_id, symbol, period`。
 - **应答自检**：严格转换为契约 DTO（`DataSeriesPage` 标签联合、`DataBlocksPage`、`CachedRowsView`，后者校验 LIVE `publish_seqs` 与行等长、PREFIX 带 `cut_us` 等）；`series` 回显 `tier`，`rows` 回显 `tier/source_id/symbol/period/adjust_mode/start_day/end_day`，否则 `502 E_DATA_PROTOCOL`；`rows` 的 `batch` 按 §2.1 同一规则转成逐行十进制串。错误映射同 §2.2（data `E_BAD_REQUEST` 400、`E_NOT_FOUND` 404、`E_INSTANCE_MISMATCH` 503 + `Retry-After: 1`、`E_CAPACITY`（应答超过 512 KiB）503 + `Retry-After: 5`、`E_CALENDAR` 503、旧 qp-data `E_UNKNOWN_MSG → 501 E_DATA_INSPECT_UNSUPPORTED`）。包络同 §2.2，整数一律十进制字符串。
-- **「历史缓存」**：筛选（标的精确/前缀、周期、复权，点「查询」才生效）+ 游标分页（每页 100，`next_cursor` 存在时标「部分（已截断）」）。列：标的、周期、复权、缓存天数、已淘汰天数、行数、缺口、首日、末日、`anchor_day`、LRU 名次（只剩摘要的序列显示「—（仅剩摘要）」）、锚日守卫状态。翻页期间 `generation{day, rolls}` 变化时标出“已换日，请回到第一页重查”。打开序列 → 逐日块（每页 ≤ 400 天：日期、`CACHED`/`EVICTED（仅摘要）`、行、缺口、16 位 hex 块摘要、`anchor_day`）；「查看行」= 缓存直读该日（分钟周期一次一日）；`1d` 另有起止日表单（≤ 366 天）。行面板列出逐日 `CACHED`/`EVICTED`/`ABSENT` 状态与缓存日合并后的行（`EVICTED`/`ABSENT` 日没有行）。
-- **「当日实时」**：仅当前绑定的 SIGNAL 源页显示（其它源页说明原因并链接到绑定源）；序列（行、缺口、首末窗、`publish_seq` 区间、不完整、换源、来源、接管时刻）与行（每行 `publish_seq` 与逐行来源）。只读，无任何操作按钮。
-- **「暂存与前缀」**：盘后暂存块（日期、序列、行、缺口、块摘要）与当日前缀（序列、日期、前缀截止时刻、行、缺口）两张分页表，均可查看行。只读。
+- **「历史缓存」**：筛选（标的精确/前缀、周期、复权，点「查询」才生效）+ 游标分页（每页 100，`next_cursor` 存在时标「部分（已截断）」）。列：标的、周期、复权、缓存天数、已淘汰天数、行数、缺口、首日、末日、复权基准日（`anchor_day`）、淘汰顺位（LRU，只剩摘要的序列显示「—（仅剩摘要）」）、复权基准核验状态（已核验 / 暂定）。翻页期间 `generation{day, rolls}` 变化时标出“已换日，请回到第一页重查”。打开序列 → 逐日缓存（每页 ≤ 400 天：日期、已缓存 / 已淘汰（仅摘要）、行、缺口、16 位 hex 摘要、复权基准日）；「查看行」= 缓存直读该日（分钟周期一次一日）；`1d` 另有起止日表单（≤ 366 天）。行面板列出逐日 已缓存 / 已淘汰 / 无数据（`CACHED`/`EVICTED`/`ABSENT`）状态与缓存日合并后的行（`EVICTED`/`ABSENT` 日没有行）。
+- **「当日实时」**：仅当前绑定的 SIGNAL 源页显示（其它源页说明原因并链接到绑定源）；序列（行、缺口、首末窗、发布序号（`publish_seq`）区间、不完整、换源、来源、接管时刻）与行（每行发布序号与逐行来源）。只读，无任何操作按钮。
+- **「暂存区」**：盘后暂存块（日期、序列、行、缺口、摘要）与当日已定稿前缀（序列、日期、截止时刻、行、缺口）两张分页表，均可查看行。只读。
 - **深链**：`?tab=history&symbol=&period=&adjust=[&start=&end=]`、`?tab=live&symbol=&period=`、`?tab=staging&kind=STAGING|PREFIX&symbol=&period=[&adjust=&day=]` 直接打开对应序列 / 行；切换页签清除上一页签的选择，参数不合法时忽略。
 
 ## 3. 实时更新模型（缓存 + SSE + 大整数）

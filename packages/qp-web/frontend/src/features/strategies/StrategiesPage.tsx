@@ -85,7 +85,7 @@ const COLUMNS: ColumnDef<StrategyRow, unknown>[] = [
   },
   {
     id: 'desired',
-    header: '期望 @ desired_ver',
+    header: '期望（版本）',
     accessorFn: (r) => r.cat.desired_state ?? '',
     cell: (c) => {
       const cat = c.row.original.cat;

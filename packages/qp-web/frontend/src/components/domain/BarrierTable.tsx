@@ -47,7 +47,7 @@ export const BARRIER_COLUMNS: ColumnDef<BarrierRow, unknown>[] = [
   { accessorKey: 'state', header: '状态', cell: (c) => <BarrierStateBadge state={c.row.original.state} /> },
   {
     accessorKey: 'state_ver',
-    header: 'state_ver',
+    header: '状态版本',
     sortingFn: decSortingFn,
     meta: { numeric: true },
     cell: (c) => <Num value={c.row.original.state_ver} />,

@@ -40,12 +40,12 @@ const OUTCOME_LABEL: Readonly<Record<string, string>> = {
   UNCACHED: '未缓存',
   LOADED: '已载入',
   ALREADY: '已在缓存',
-  NOT_CACHED_GUARD: '守卫未过，未缓存',
+  NOT_CACHED_GUARD: '基准未核验，未缓存',
   UNAVAILABLE: '不可得',
 };
 
 function Outcome({ day }: { day: DataMaintDay }) {
-  const text = `${day.outcome} ${OUTCOME_LABEL[day.outcome] ?? ''}`.trim();
+  const text = OUTCOME_LABEL[day.outcome] ?? day.outcome;
   if (day.outcome === 'CONFLICT') return <StatusPill kind="DANGER" text={text} />;
   if (day.outcome === 'UNAVAILABLE' || day.outcome === 'NOT_CACHED_GUARD') return <StatusPill kind="WARN" text={text} />;
   return <StatusDot tone={day.outcome === 'UNCACHED' ? 'muted' : 'ok'} text={text} />;
@@ -106,8 +106,8 @@ function MaintDetail({ opId }: { opId: string }) {
       {p.kind === 'error' ? (
         <p className="qp-module-quiet" role="alert" data-testid="data-maint-detail-error">
           {p.notFound
-            ? 'qp-data 未保留该操作的明细（qp-data 已重启，或已被更新的操作挤出最近 32 条结果）。'
-            : `明细读取失败（${p.code}）。`}
+            ? 'qp-data 未保留该操作的明细（已重启或已移出最近 32 条）'
+            : `明细读取失败（${p.code}）`}
         </p>
       ) : null}
       {p.kind === 'ok' ? <DetailBody result={p.result} /> : null}
@@ -121,14 +121,14 @@ function DetailBody({ result }: { result: DataMaintResult }) {
     <>
       <p className="m-0 text-[13px]" data-testid="data-maint-detail-head">
         {result.op} · {result.source_id} · {result.symbol} {result.period} {result.adjust_mode} · {result.start_day} – {result.end_day}
-        {result.anchor_day ? ` · anchor_day ${result.anchor_day}` : ''} · {result.state}
+        {result.anchor_day ? ` · 复权基准日 ${result.anchor_day}` : ''} · {result.state}
         {result.code ? ` · ${result.code}` : ''}
         {result.summary ? ` · ${result.summary}` : ''}
       </p>
       <p className="m-0 flex flex-wrap gap-x-4 font-mono text-xs" data-testid="data-maint-counts">
         {COUNT_KEYS.filter((k) => cmpDec(result.counts[k] ?? '0', '0') > 0).map((k) => (
           <span key={k}>
-            {k.toUpperCase()} {result.counts[k]}
+            {OUTCOME_LABEL[k.toUpperCase()] ?? k} {result.counts[k]}
           </span>
         ))}
       </p>
@@ -137,14 +137,13 @@ function DetailBody({ result }: { result: DataMaintResult }) {
           <p className="m-0 flex items-center gap-2 text-[13px] text-[var(--danger)]">
             <UiIcon icon={TriangleAlert} size={14} />
             <span>
-              发现 {result.counts['conflict']} 个冲突日（上游已回溯修订）。缓存未被改写；采纳修订的唯一方式是重启 qp-data（全体策略收到
-              feed_changed 与 GAP）。
+              {result.counts['conflict']} 个冲突日（上游修订），缓存未改写；采纳修订的唯一方式是重启 qp-data。
             </span>
           </p>
           <DataRestartAction testId="write-data-restart-maint" />
         </div>
       ) : null}
-      <DataTable data={result.days} columns={DAY_COLUMNS} getRowId={(d) => d.day} label="逐日结论" emptyText="没有逐日结论（操作未执行到任何一日）" />
+      <DataTable data={result.days} columns={DAY_COLUMNS} getRowId={(d) => d.day} label="逐日结论" emptyText="没有逐日结论" />
     </>
   );
 }
@@ -205,12 +204,12 @@ export function DataMaintLog({ summary, sourceId, testId }: { summary: DataSumma
           {summary.phase === 'error' ? <StatusPill kind="STALE" text={`qp-data 摘要不可用（${summary.errorCode ?? '未知'}）：操作参数未展开`} /> : null}
         </>
       }
-      emptyText={sourceId === undefined ? '尚无维护操作（qp-exec 长动作记录）' : '尚无归属到该行情源的维护操作'}
+      emptyText="尚无维护操作"
     >
       <DataTable data={rows} columns={columns} getRowId={(r) => r.op.operation_id} label="维护记录" stale={frameIsStale(frame.state)} />
       {unattributed > 0 ? (
         <p className="qp-module-quiet" data-testid={`${testId}-unattributed`}>
-          另有 {unattributed} 条维护操作无法归属到行情源（qp-data 已不再保留其摘要），见 qp-data 内部页。
+          另有 {unattributed} 条无法归属到行情源，见 qp-data 内部页
         </p>
       ) : null}
       {open !== null && rows.some((r) => r.op.operation_id === open) ? <MaintDetail key={open} opId={open} /> : null}

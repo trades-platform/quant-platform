@@ -150,7 +150,7 @@ export function BookStep({ w, draft, frozen }: { w: WizardState; draft: WizardDr
         readOnly={frozen}
         rows={16}
         testId="editor-book"
-        hint="原文直传；整数可写数字或十进制字符串，发送时按原始数字串转写，不经浮点。"
+        hint="原文直传，整数不经浮点"
         onChange={(text) => w.update((d) => editWizardBook(d, text))}
       />
       <div className="flex flex-wrap gap-4 text-xs text-[var(--fg-2)]">
@@ -256,7 +256,7 @@ export function ValidateStep({ w, draft, frozen }: { w: WizardState; draft: Wiza
           <p className="m-0 text-[13px]" role="status">
             {v.valid
               ? current
-                ? '校验通过：可以登记。通过仅说明可登记，不等于已激活或已启动。'
+                ? '校验通过：可以登记'
                 : '校验通过（但草稿已改动，需重新校验）'
               : `校验未通过 · 错误 ${v.errors.length}`}
           </p>

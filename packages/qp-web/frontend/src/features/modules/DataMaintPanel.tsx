@@ -62,7 +62,7 @@ export function maintFormError(f: MaintForm, readAnchorDay: string | null): stri
   if (span === null) return '起始日不能晚于截止日';
   const limit = spanLimitDays(f.period);
   if (span > limit) return `${f.period} 单次最多 ${limit} 个自然日（当前 ${span} 天）`;
-  if (readAnchorDay !== null && f.end >= readAnchorDay) return `截止日须早于 qp-data 读锚日 ${readAnchorDay}（只维护已定稿的历史日）`;
+  if (readAnchorDay !== null && f.end >= readAnchorDay) return `截止日须早于当前交易日 ${readAnchorDay}`;
   return null;
 }
 
@@ -89,20 +89,20 @@ function PinList({ rows }: { rows: readonly (readonly [string, string])[] }) {
 function Impact({ pin }: { pin: Pinned }) {
   const lines: ReactNode[] = [
     pin.op === 'VERIFY'
-      ? '重拉上游，逐日与缓存块或淘汰摘要比对；不写缓存、不触碰锚日守卫，只给出逐日结论。'
-      : '按与策略读穿完全相同的规则载入缺失的历史日块（含校验与摘要冲突检查）；冲突日不写入。',
-    '不改变任何策略已收到或将收到的数据内容；不发 GAP / SOURCE_CHANGED / feed_changed；不加入次日自动预热。',
+      ? '重拉上游逐日比对缓存；不写缓存，只给出逐日结论。'
+      : '按与策略正常读取相同的规则补齐缺失的历史日；冲突日不写入。',
+    '不改变策略已收到或将收到的数据；策略不会断流或换源（不发 GAP / SOURCE_CHANGED）；不加入次日预热。',
   ];
   if (pin.op === 'PREFETCH' && pin.adjust_mode === 'FRONT_RATIO') {
     lines.push(
-      'FRONT_RATIO：首次核验可能多 1 次前一交易日收盘查询，且可能按锚日守卫清除该标的错锚的前复权缓存（与策略读穿相同）。',
+      '前复权：可能多查 1 次前一交易日收盘价，并可能清除该标的基准日不一致的前复权缓存（与策略正常读取相同）。',
     );
   }
   if (pin.op === 'VERIFY' && pin.adjust_mode === 'FRONT_RATIO') {
-    lines.push('FRONT_RATIO：只与当前锚日的已缓存块比较，冲突也可能来自上游锚日尚未同步。');
+    lines.push('前复权：只与当前基准日的缓存比较，冲突也可能来自上游基准日尚未同步。');
   }
-  if (pin.heavyGate) lines.push('该源受 heavy_gate 约束：交易日 09:15–15:30 qp-data 会拒绝维护（E_MAINT_WINDOW）。');
-  lines.push('发现冲突（供应商回溯修订）时不会改写缓存；采纳修订的唯一方式是重启 qp-data。');
+  if (pin.heavyGate) lines.push('该源盘中限拉：交易日 09:15–15:30 会拒绝维护。');
+  lines.push('发现冲突（上游修订）时不改写缓存；采纳修订的唯一方式是重启 qp-data。');
   return (
     <ul className="m-0 flex list-disc flex-col gap-1 pl-5 text-[13px] leading-5 text-[var(--fg-2)]" data-testid="data-maint-impact">
       {lines.map((l, i) => (
@@ -198,9 +198,6 @@ export function DataMaintPanel({ sourceId, summary }: { sourceId: string; summar
           {bound ? <span className="qp-section-count">绑定 SIGNAL 源 {bound}</span> : null}
         </h2>
       </div>
-      <p className="qp-module-quiet">
-        只作用于读锚日 D 之前已定稿的整日历史块；不编辑任何 Bar、不改当日实时数据。仅当前绑定的 SIGNAL 源可维护。
-      </p>
       {areaBlock !== null ? (
         <p className="qp-write-why" role="status" data-testid="data-maint-area-block">
           {areaBlock}
@@ -255,7 +252,7 @@ export function DataMaintPanel({ sourceId, summary }: { sourceId: string; summar
         </div>
         <div className="qp-field">
           <label htmlFor={ids.end} className="qp-label">
-            截止日（含，早于 D{body?.day ? ` = ${body.day}` : ''}）
+            截止日（含{body?.day ? `，早于 ${body.day}` : ''}）
           </label>
           <Input id={ids.end} type="date" value={day(form.end)} onChange={(e) => set({ end: dateInputToDay(e.currentTarget.value) })} />
         </div>
@@ -263,7 +260,7 @@ export function DataMaintPanel({ sourceId, summary }: { sourceId: string; summar
       </fieldset>
       {accepted ? (
         <p className="qp-module-quiet" role="status" data-testid="data-maint-accepted">
-          已受理 <code>{accepted}</code>：进度与逐日结论见下方「维护记录」。
+          已受理 <code>{accepted}</code>
         </p>
       ) : null}
       {pinned !== null ? (
@@ -303,7 +300,7 @@ export function DataMaintPanel({ sourceId, summary }: { sourceId: string; summar
               ['source_id', pinned.source_id],
               ['series', `${pinned.symbol} ${pinned.period} ${pinned.adjust_mode}`],
               ['range', `${pinned.start_day} – ${pinned.end_day}`],
-              ['自然日', `${pinned.days}（交易日数以 qp-data 日历为准）`],
+              ['自然日', `${pinned.days}`],
               ['估算行数', `≤ ${pinned.days * BARS_PER_DAY[pinned.period]}`],
               ['run_id', pinned.run_id],
               ['feed_instance', pinned.feed_instance],

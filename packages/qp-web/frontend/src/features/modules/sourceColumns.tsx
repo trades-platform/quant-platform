@@ -52,7 +52,7 @@ export const SOURCE_COLUMNS: ColumnDef<DataSource, unknown>[] = [
   { accessorKey: 'source_id', header: '源', cell: (c) => <SourceIdCell id={c.row.original.source_id} /> },
   { accessorKey: 'role', header: '角色', cell: (c) => <SourceRole source={c.row.original} /> },
   { accessorKey: 'status', header: '状态', cell: (c) => <SourceStatus source={c.row.original} /> },
-  { accessorKey: 'src_gen', header: 'src_gen', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.src_gen} /> },
+  { accessorKey: 'src_gen', header: '源代次', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.src_gen} /> },
   { accessorKey: 'lag_ms', header: '延迟 ms', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.lag_ms} /> },
   { accessorKey: 'reconnects', header: '重连', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.reconnects} /> },
   {

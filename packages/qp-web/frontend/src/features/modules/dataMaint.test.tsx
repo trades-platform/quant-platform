@@ -164,9 +164,9 @@ describe('source page manual maintenance', () => {
 
     const dialog = await screen.findByTestId('confirm-data-maint');
     const impact = within(dialog).getByTestId('data-maint-impact').textContent ?? '';
-    expect(impact).toContain('不发 GAP / SOURCE_CHANGED / feed_changed');
-    expect(impact).toContain('不加入次日自动预热');
-    expect(impact).toContain('FRONT_RATIO：首次核验可能多 1 次前一交易日收盘查询');
+    expect(impact).toContain('不发 GAP / SOURCE_CHANGED');
+    expect(impact).toContain('不加入次日预热');
+    expect(impact).toContain('前复权：可能多查 1 次前一交易日收盘价');
     const pin = (k: string) => dialog.querySelector(`[data-pin="${k}"]`)?.textContent;
     expect([pin('run_id'), pin('feed_instance'), pin('range'), pin('估算行数')]).toEqual(['7:3', 'qpd-1', '20261201 – 20261215', '≤ 720']);
 
@@ -239,7 +239,7 @@ describe('source page manual maintenance', () => {
     fill({ period: '1d', start: '2026-12-16', end: '2026-12-15' });
     await waitFor(() => expect(whyOf()).toBe('起始日不能晚于截止日'));
     fill({ start: '2026-12-01', end: '2026-12-18' });
-    await waitFor(() => expect(whyOf()).toContain('截止日须早于 qp-data 读锚日 20261218'));
+    await waitFor(() => expect(whyOf()).toContain('截止日须早于当前交易日 20261218'));
     fill({ end: '2026-12-17' });
     await waitFor(() => expect(gateOf().getAttribute('data-write-gate')).toBe('enabled'));
   });
@@ -316,7 +316,7 @@ describe('maintenance log', () => {
     const detail = await screen.findByTestId('data-maint-detail');
     await waitFor(() => expect(detail.getAttribute('data-phase')).toBe('ok'));
     expect(h.gets).toContain(`/api/data/inspect/maint/${OP_A}`);
-    expect(screen.getByTestId('data-maint-counts').textContent).toBe('MATCH 1CONFLICT 1');
+    expect(screen.getByTestId('data-maint-counts').textContent).toBe('一致 1冲突 1');
     expect(detail.textContent).toContain('1'.repeat(16));
     const conflict = screen.getByTestId('data-maint-conflict');
     expect(conflict.textContent).toContain('采纳修订的唯一方式是重启 qp-data');
