@@ -133,17 +133,19 @@ export function DataSourcePage({ sourceId }: { sourceId: string }) {
           </>
         }
         title={sourceId}
-        actions={<SummaryRefresh summary={summary} />}
       />
 
       <Tabs value={tab} onValueChange={onTab}>
-        <TabsList aria-label={`行情源 ${sourceId} 分区`}>
-          {TABS.map((t) => (
-            <TabsTrigger key={t.value} value={t.value} data-testid={`source-tab-${t.value}`}>
-              {t.label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
+        <div className="qp-tabs-bar">
+          <TabsList aria-label={`行情源 ${sourceId} 分区`}>
+            {TABS.map((t) => (
+              <TabsTrigger key={t.value} value={t.value} data-testid={`source-tab-${t.value}`}>
+                {t.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <SummaryRefresh summary={summary} />
+        </div>
         <TabsContent value="overview">
           <div className="qp-stack">
             <SourceOverview sourceId={sourceId} />

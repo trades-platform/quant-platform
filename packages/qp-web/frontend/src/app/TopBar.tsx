@@ -5,6 +5,7 @@ import { Link } from 'react-router';
 import { StatusDot, StatusPill } from '@/components/domain/StatusPill';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { useClock, useLink, useView } from '@/hooks/useRealtime';
+import { statusText } from '@/lib/domain';
 import { cmpDec, sumDec } from '@/lib/num';
 import { applyTheme, readStoredTheme, subscribeThemeStorage, type ThemeId } from '@/lib/theme';
 import { ageMsBetween, fmtAgeMsSlot, fmtStopwatchMs } from '@/lib/time';
@@ -86,7 +87,7 @@ export function TopBar({
   const pauseCount = rq.data ? rq.data.pauses.filter((p) => p.state === 'ACTIVE').length : 0;
 
   const liveLabel = link.live
-    ? `实时 · ${link.lifecycle ?? ri.data?.lifecycle.state ?? 'RUNNING'}`
+    ? `实时 · ${statusText(link.lifecycle ?? ri.data?.lifecycle.state ?? 'RUNNING')}`
     : (LIVE_REASON_LABELS[link.liveReason ?? ''] ?? '连接中');
 
   return (
