@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from 'react';
 
+import { staleReasonText } from '@/lib/domain';
 import { fmtTsUs } from '@/lib/time';
 import type { UsStr } from '@/lib/num';
 
@@ -23,7 +24,7 @@ export function StaleBoundary({ stale, sampleUs, reason, badge, children }: Stal
     <div className="qp-stale-boundary" data-stale={stale ? 'true' : 'false'} aria-describedby={stale ? stampId : undefined}>
       {stale ? (
         <div className="qp-stale-stamp" id={stampId}>
-          <StatusPill kind="STALE" text={`STALE${reason ? ` · ${reason}` : ''} · 最近样本 ${time}`} />
+          <StatusPill kind="STALE" text={`数据过期${reason ? ` · ${staleReasonText(reason)}` : ''} · 最近样本 ${time}`} />
           {badge}
         </div>
       ) : null}

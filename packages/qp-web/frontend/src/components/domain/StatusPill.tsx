@@ -23,14 +23,14 @@ export type PillKind =
   | 'UNOBSERVED';
 
 const META: Record<PillKind, { icon: LucideIcon; label: string }> = {
-  OK: { icon: CircleCheck, label: 'OK' },
-  WARN: { icon: TriangleAlert, label: 'WARN' },
-  DANGER: { icon: CircleAlert, label: 'DANGER' },
-  UNKNOWN: { icon: CircleHelp, label: 'UNKNOWN' },
-  MANUAL_HOLD: { icon: OctagonAlert, label: 'MANUAL_HOLD' },
-  STALE: { icon: Clock3, label: 'STALE' },
-  DISABLED: { icon: Ban, label: 'DISABLED' },
-  UNOBSERVED: { icon: EyeOff, label: 'UNOBSERVED' },
+  OK: { icon: CircleCheck, label: '正常' },
+  WARN: { icon: TriangleAlert, label: '警告' },
+  DANGER: { icon: CircleAlert, label: '异常' },
+  UNKNOWN: { icon: CircleHelp, label: '未知' },
+  MANUAL_HOLD: { icon: OctagonAlert, label: '人工锁门' },
+  STALE: { icon: Clock3, label: '数据过期' },
+  DISABLED: { icon: Ban, label: '未启用' },
+  UNOBSERVED: { icon: EyeOff, label: '未观测' },
 };
 
 export function StatusPill({ kind, text, title }: { kind: PillKind; text?: string; title?: string }) {

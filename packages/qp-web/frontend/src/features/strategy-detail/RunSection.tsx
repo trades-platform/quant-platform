@@ -6,6 +6,7 @@ import { Num } from '@/components/domain/Num';
 import { StatusPill, type PillKind } from '@/components/domain/StatusPill';
 import { TriggerPlanPanel } from '@/components/domain/TriggerPlanPanel';
 import { UiIcon } from '@/components/ui/UiIcon';
+import { statusText } from '@/lib/domain';
 import { decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
 import type { LongOperationRow } from '@/types/wire';
@@ -90,7 +91,7 @@ export function RunSection({ d }: { d: StrategyDetailData }) {
 
       {child ? (
         <p className="m-0 text-[13px] text-[var(--fg-2)]" data-testid="child-proc">
-          执行根子进程：<span className="font-mono">{child.proc_state}</span> · 启动 {fmtTsUs(child.started_us)}
+          执行根子进程：<span>{statusText(child.proc_state)}</span> · 启动 {fmtTsUs(child.started_us)}
           {child.last_exit_reason ? ` · 最近退出原因 ${child.last_exit_reason}` : ''}
         </p>
       ) : null}

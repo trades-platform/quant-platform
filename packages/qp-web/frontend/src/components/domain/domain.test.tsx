@@ -269,7 +269,7 @@ describe('domain/ViewFrame', () => {
     ['loading', { hasData: false }, null],
     ['empty', { emptyText: '当前筛选下没有活动单' }, '当前筛选下没有活动单'],
     ['error', { hasData: false, errorCode: 'E_VIEW_PENDING' }, 'E_VIEW_PENDING'],
-    ['stale', { staleReason: 'LAGGING' }, 'STALE · LAGGING'],
+    ['stale', { staleReason: 'LAGGING' }, '数据过期 · 推送滞后'],
     ['subs-clipped', {}, '未订阅（超出上限）'],
     ['offline', { execState: 'not_running' }, '未运行'],
     ['disconnected', {}, '控制台已断开'],

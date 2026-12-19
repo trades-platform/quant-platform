@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/Button';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { useView } from '@/hooks/useRealtime';
 import { getDataMaintResult, type DataMaintBrief, type DataMaintDay, type DataMaintResult } from '@/lib/api';
+import { statusText } from '@/lib/domain';
 import { cmpDec } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
 import type { LongOperationRow, OperationsData } from '@/types/wire';
@@ -27,11 +28,11 @@ interface MaintRow {
 }
 
 function OpState({ op }: { op: LongOperationRow }) {
-  if (op.state === 'SUCCEEDED') return <StatusDot tone="ok" text="SUCCEEDED" />;
+  if (op.state === 'SUCCEEDED') return <StatusDot tone="ok" text={statusText(op.state)} />;
   if (op.state === 'FAILED' || op.state === 'TIMED_OUT' || op.state === 'INTERRUPTED') {
-    return <StatusPill kind="DANGER" text={`${op.state}${op.reason ? ` · ${op.reason}` : ''}`} />;
+    return <StatusPill kind="DANGER" text={`${statusText(op.state)}${op.reason ? ` · ${op.reason}` : ''}`} />;
   }
-  return <StatusPill kind="WARN" text={`${op.state} · ${op.phase}`} />;
+  return <StatusPill kind="WARN" text={`${statusText(op.state)} · ${op.phase}`} />;
 }
 
 const OUTCOME_LABEL: Readonly<Record<string, string>> = {

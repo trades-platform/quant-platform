@@ -157,7 +157,7 @@ describe('source page manual maintenance', () => {
     h.onPost = () => json({ origin: 'exec', status: 'OK', result: { status: 'ACCEPTED', operation_id: OP_A, audit_id: '9' } });
     await open(h, '/modules/data/sources/tickflow_cn?tab=ops');
     await waitFor(() => expect(screen.getByTestId('data-maint-panel').getAttribute('data-area')).toBe('enabled'));
-    expect(screen.getByTestId('data-maint-panel').textContent).toContain('绑定 SIGNAL 源 tickflow_cn');
+    expect(screen.getByTestId('data-maint-panel').textContent).toContain('绑定信号源 tickflow_cn');
     fill({ op: 'PREFETCH', symbol: '600519.SH', period: '5m', adjust: 'FRONT_RATIO', start: '2026-12-01', end: '2026-12-15' });
     await waitFor(() => expect(gateOf().getAttribute('data-write-gate')).toBe('enabled'));
     fireEvent.click(within(gateOf()).getByRole('button'));
@@ -201,7 +201,7 @@ describe('source page manual maintenance', () => {
   it('disables the whole area on a source that is not the bound SIGNAL source', async () => {
     const h = harness();
     await open(h, '/modules/data/sources/qmt_qpd?tab=ops');
-    await waitFor(() => expect(screen.getByTestId('data-maint-area-block').textContent).toBe('只能维护当前绑定的 SIGNAL 源（当前绑定：tickflow_cn）'));
+    await waitFor(() => expect(screen.getByTestId('data-maint-area-block').textContent).toBe('只能维护当前绑定的信号源（当前绑定：tickflow_cn）'));
     expect((screen.getByTestId('data-maint-form') as HTMLFieldSetElement).disabled).toBe(true);
     expect(gateOf().getAttribute('data-write-gate')).toBe('disabled');
   });
@@ -342,7 +342,7 @@ describe('maintenance log', () => {
     const log = await screen.findByTestId('maint-log');
     await waitFor(() => expect(within(log).getByTestId(`maint-detail-${OP_B}`)).toBeTruthy());
     expect(within(log).getByTestId(`maint-detail-${OP_A}`)).toBeTruthy();
-    expect(log.textContent).toContain('FAILED · DATA_RESTARTED');
+    expect(log.textContent).toContain('失败 · DATA_RESTARTED');
     expect(screen.queryByTestId('planned-maint-log')).toBeNull();
   });
 });

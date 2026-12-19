@@ -61,7 +61,7 @@ export function ribbonItems(link: Pick<LinkSnap, 'transport' | 'writesLocked' | 
         tone: 'stale',
         icon: WifiOff,
         role: 'status',
-        text: '执行根响应超时：全页视图已标为 STALE，仅允许明确窄范围的暂停或冻结。',
+        text: '执行根响应超时：全页视图已标为数据过期，仅允许明确窄范围的暂停或冻结。',
       });
       break;
     case 'lost':

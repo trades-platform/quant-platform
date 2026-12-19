@@ -246,6 +246,18 @@ describe('/ overview', () => {
     expect(narrow).toContain('min-height: 44px');
     expect(/\.qp-section-link, \.qp-rail-link \{ display: inline-flex;/.test(css)).toBe(true);
   });
+
+  it('labels a faulty source alert in plain words, keeping the raw kind as the data hook', async () => {
+    await renderAt('/');
+    const alert = await waitFor(() => {
+      const li = document.querySelector<HTMLElement>('.qp-exc-row[data-kind="REFERENCE 数据源"]');
+      expect(li).not.toBeNull();
+      return li as HTMLElement;
+    });
+    expect(alert.getAttribute('data-level')).toBe('P1');
+    expect(alert.textContent).toContain('警告 · 定价源');
+    expect(alert.textContent).toContain('行情缺口 · 阻塞下单定价');
+  });
 });
 
 describe('/orders', () => {
@@ -295,7 +307,7 @@ describe('/orders', () => {
     await renderAt('/orders', BASE_VIEWS, new Set(['open_intents?account_id=acc1']));
     await waitFor(() => expect(frameOf('intents-acc1').getAttribute('data-state')).toBe('stale'));
     expect(within(frameOf('intents-acc1')).getByText('9,007,199,254,740,993')).toBeTruthy();
-    expect(frameOf('intents-acc1').textContent).toContain('STALE · LAGGING');
+    expect(frameOf('intents-acc1').textContent).toContain('数据过期 · 推送滞后');
   });
 });
 
@@ -323,8 +335,8 @@ describe('/modules', () => {
     const actors = screen.getByTestId('actors');
     expect(within(actors).getByText('1').closest('.qp-pill')).not.toBeNull();
     expect(actors.querySelector('.qp-stopwatch')?.textContent).toMatch(/^\d\d:\d\d$/);
-    expect(within(screen.getByTestId('children')).getByText('EXITED')).toBeTruthy();
-    expect(screen.getByTestId('sources').textContent).toContain('阻塞 qp-exec 定价');
+    expect(within(screen.getByTestId('children')).getByText('已退出')).toBeTruthy();
+    expect(screen.getByTestId('sources').textContent).toContain('阻塞下单定价');
     // data-restart is a Tier B write: refused while DRAINING, with the reason next to the button.
     await waitFor(() => expect(writeEntry('write-data-restart-modules').why).toBe(DRAINING_ONLY));
   });
@@ -361,7 +373,7 @@ describe('/modules', () => {
     await renderAt('/modules/data/sources/tick_ref');
     await waitReady('source-overview');
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('tick_ref');
-    expect(screen.getByTestId('source-health').textContent).toContain('阻塞 qp-exec 定价');
+    expect(screen.getByTestId('source-health').textContent).toContain('阻塞下单定价');
   });
 
   it('flags a BOOT_REFUSED qp-data and rolls the data config back in one click', async () => {
@@ -407,7 +419,7 @@ describe('/accounts and /accounts/:id', () => {
     await waitReady('accounts-table');
     const table = frameOf('accounts-table');
     const row = within(table).getByRole('link', { name: 'acc1' }).closest('tr') as HTMLElement;
-    expect(row.textContent).toContain('CLOSED');
+    expect(row.textContent).toContain('关闭');
     expect(row.textContent).toContain('900,719,925,474.0993');
     expect(row.textContent).toContain('5,000,000.00');
     expect(screen.getByTestId('account-caps').textContent).toContain('LIMIT');

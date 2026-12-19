@@ -1,3 +1,4 @@
+import { statusText } from '@/lib/domain';
 import { fmtTsUs } from '@/lib/time';
 import type { DeployJobView } from '@/types/wire';
 
@@ -7,10 +8,10 @@ import { StatusDot, StatusPill } from './StatusPill';
 const FAILED = new Set(['FAILED', 'ABANDONED', 'CANCELLED']);
 
 export function JobStateBadge({ state }: { state: string }) {
-  if (state === 'SUCCEEDED') return <StatusDot tone="ok" text="SUCCEEDED" />;
-  if (FAILED.has(state)) return <StatusPill kind="DANGER" text={state} />;
-  if (state === 'RUNNING' || state === 'PENDING') return <StatusPill kind="WARN" text={state} />;
-  return <StatusPill kind="UNOBSERVED" text={state} />;
+  if (state === 'SUCCEEDED') return <StatusDot tone="ok" text={statusText(state)} />;
+  if (FAILED.has(state)) return <StatusPill kind="DANGER" text={statusText(state)} />;
+  if (state === 'RUNNING' || state === 'PENDING') return <StatusPill kind="WARN" text={statusText(state)} />;
+  return <StatusPill kind="UNOBSERVED" text={statusText(state)} />;
 }
 
 /** build-env job: the six tool stages with the current one marked; failures stop at the stage reached. */

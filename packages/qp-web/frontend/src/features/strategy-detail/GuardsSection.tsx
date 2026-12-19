@@ -61,7 +61,7 @@ const BARRIER_COLUMNS: ColumnDef<BarrierRow, unknown>[] = [
     enableSorting: false,
     cell: (c) =>
       c.row.original.state === 'MANUAL_HOLD' ? (
-        <StatusPill kind="MANUAL_HOLD" text="MANUAL_HOLD" />
+        <StatusPill kind="MANUAL_HOLD" />
       ) : (
         <span className="font-mono text-xs">{c.row.original.state}</span>
       ),

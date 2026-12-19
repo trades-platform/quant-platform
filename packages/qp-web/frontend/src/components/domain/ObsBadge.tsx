@@ -1,11 +1,12 @@
+import { statusText } from '@/lib/domain';
 import { fmtTsUs } from '@/lib/time';
 import type { ObsStatus } from '@/types/wire';
 
 import { StatusDot, StatusPill } from './StatusPill';
 
 export const OBS_TEXT = {
-  OK: 'OK',
-  STALE: 'STALE · 采样过期',
+  OK: '正常',
+  STALE: '采样过期',
   DISABLED: '未启用',
   UNOBSERVED: '未观测',
   ABSENT: '未提供（旧版 qp-exec）',
@@ -41,19 +42,19 @@ export function ObsBadge({ obs, withTime = false }: { obs: ObsStatus | null | un
 export function ProcBadge({ state }: { state: string | null | undefined }) {
   switch (state) {
     case 'LIVE':
-      return <StatusDot tone="ok" text="LIVE" />;
+      return <StatusDot tone="ok" text={statusText('LIVE')} />;
     case 'STARTING':
-      return <StatusPill kind="WARN" text="STARTING" />;
+      return <StatusPill kind="WARN" text={statusText('STARTING')} />;
     case 'EXITED':
-      return <StatusPill kind="DANGER" text="EXITED" />;
+      return <StatusPill kind="DANGER" text={statusText('EXITED')} />;
     case 'ABSENT':
-      return <StatusDot tone="muted" text="ABSENT" />;
+      return <StatusDot tone="muted" text={statusText('ABSENT')} />;
     default:
-      return <StatusPill kind="UNOBSERVED" text={state ?? '—'} />;
+      return <StatusPill kind="UNOBSERVED" text={statusText(state)} />;
   }
 }
 
 /** Account trading gate: open is quiet, closed is a high-contrast pill. */
 export function GateBadge({ open }: { open: boolean }) {
-  return open ? <StatusDot tone="ok" text="OPEN" /> : <StatusPill kind="DANGER" text="CLOSED" />;
+  return open ? <StatusDot tone="ok" text={statusText('OPEN')} /> : <StatusPill kind="DANGER" text={statusText('CLOSED')} />;
 }

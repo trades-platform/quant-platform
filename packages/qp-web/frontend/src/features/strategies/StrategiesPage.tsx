@@ -10,7 +10,7 @@ import { StatusDot, StatusPill } from '@/components/domain/StatusPill';
 import { useViewFrame, ViewFrame } from '@/components/domain/ViewFrame';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { useView } from '@/hooks/useRealtime';
-import { STRATEGY_NEW_HREF, strategyDeployHref, strategyHref } from '@/lib/domain';
+import { statusText, STRATEGY_NEW_HREF, strategyDeployHref, strategyHref } from '@/lib/domain';
 import { decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
 import type {
@@ -65,10 +65,10 @@ export function joinStrategyRows(
 function ProcCell({ row }: { row: StrategyRow }) {
   const { cat, ses } = row;
   if (!ses) return <StatusPill kind="UNOBSERVED" text="无会话行" />;
-  const text = ses.host_state ? `${ses.process.proc_state} · ${ses.host_state}` : ses.process.proc_state;
+  const text = ses.host_state ? `${statusText(ses.process.proc_state)} · ${statusText(ses.host_state)}` : statusText(ses.process.proc_state);
   const mm = procMismatch(cat, ses);
-  if (mm === 'danger') return <StatusPill kind="DANGER" text={`${text} · 期望 STOPPED`} />;
-  if (mm === 'warn') return <StatusPill kind="WARN" text={`${text} · 期望 RUNNING`} />;
+  if (mm === 'danger') return <StatusPill kind="DANGER" text={`${text} · 期望停止`} />;
+  if (mm === 'warn') return <StatusPill kind="WARN" text={`${text} · 期望运行`} />;
   return <StatusDot tone={ses.process.proc_state === 'LIVE' ? 'ok' : 'muted'} text={text} />;
 }
 
