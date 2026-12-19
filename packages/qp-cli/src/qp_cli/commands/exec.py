@@ -35,9 +35,9 @@ from pathlib import Path
 from typing import Any, cast
 
 from qp_cli import exitcodes
+from qp_cli.bootctx import cli_argv, env_argv
 from qp_cli.bootrefusal import archive_boot_refusal, write_boot_refusal
 from qp_cli.config import SIM_START_WALL, PlatformConfig, today_exchange_day
-from qp_cli.deploy.builder import env_python
 from qp_cli.output import note
 from qp_cli.secrets import SecretError, SecretResolver, SectionedSecrets, is_secret_ref
 from qp_contracts.ctl.actions import DataMaintParams
@@ -166,7 +166,7 @@ class EnvLauncher:
             raise FileNotFoundError(f"strategy environment {env_id} is missing")
         tag = f"{reg.strategy_id}-{reg.run_id.replace(':', '_')}"
         return LaunchSpec(
-            argv=(str(env_python(root)), "-I", "-m", "qp_cli.host", "--log-file", str(self.log_dir / f"{tag}.log")),
+            argv=tuple(env_argv(root, "qp_cli.host", "--log-file", str(self.log_dir / f"{tag}.log"))),
             cwd=root,
             crash_log=self.log_dir / f"{reg.strategy_id}.crash.log",
         )
@@ -191,7 +191,7 @@ def data_launch_spec(cfg: PlatformConfig, *, clock_offset_us: int | None = None)
 
     The `=` form keeps a negative offset from ever being parsed as an option.
     """
-    argv: tuple[str, ...] = (sys.executable, "-I", "-m", "qp_cli", "data", "run", "--config", str(cfg.path))
+    argv: tuple[str, ...] = tuple(cli_argv("data", "run", "--config", str(cfg.path)))
     if clock_offset_us is not None:
         argv = (*argv, f"--clock-offset-us={clock_offset_us}")
     return LaunchSpec(

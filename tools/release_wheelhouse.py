@@ -149,23 +149,24 @@ def release_strategy(out: Path, package: str, *, run: Runner, epoch: str) -> Bui
     return _wheel(final)
 
 
-def export_lock(package: str, *, run: Runner) -> str:
-    return run(
-        [
-            "uv",
-            "export",
-            "--frozen",
-            "--no-dev",
-            "--no-emit-workspace",
-            "--no-header",
-            "--no-annotate",
-            "--format",
-            "requirements-txt",
-            "--package",
-            package,
-        ],
-        None,
-    )
+def export_lock(package: str, *, run: Runner, extras: Sequence[str] = ()) -> str:
+    """`uv export` of `package`'s third-party closure; `extras` adds one `--extra <e>` each (default: none)."""
+    argv = [
+        "uv",
+        "export",
+        "--frozen",
+        "--no-dev",
+        "--no-emit-workspace",
+        "--no-header",
+        "--no-annotate",
+        "--format",
+        "requirements-txt",
+        "--package",
+        package,
+    ]
+    for extra in extras:
+        argv += ["--extra", extra]
+    return run(argv, None)
 
 
 def merge_locks(texts: Sequence[str]) -> tuple[LockedRequirement, ...]:
