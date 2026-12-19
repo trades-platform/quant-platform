@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Dialog, type DialogReturn } from './Dialog';
 import { Menu, type MenuItemDef } from './Menu';
 import { Popover } from './Popover';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from './Tabs';
 
 // Vitest runs from the frontend package root.
 const baseCss = readFileSync(resolve(process.cwd(), 'src/styles/base.css'), 'utf8');
@@ -371,5 +372,35 @@ describe('ui/Menu (WAI-ARIA menu button)', () => {
     fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' });
     await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'));
     expect(document.activeElement).toBe(trigger);
+  });
+});
+
+describe('ui/Tabs pointer focus', () => {
+  it('marks a trigger focused by a click so it shows no ring, and clears the mark on any key or blur', () => {
+    render(
+      <Tabs defaultValue="a">
+        <TabsList aria-label="t">
+          <TabsTrigger value="a">A</TabsTrigger>
+          <TabsTrigger value="b">B</TabsTrigger>
+        </TabsList>
+        <TabsContent value="a">pa</TabsContent>
+        <TabsContent value="b">pb</TabsContent>
+      </Tabs>,
+    );
+    const b = screen.getByRole('tab', { name: 'B' });
+    fireEvent.pointerDown(b, { button: 0 });
+    fireEvent.mouseDown(b, { button: 0 });
+    expect(b.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(b);
+    expect(b.hasAttribute('data-pointer-focus')).toBe(true);
+    fireEvent.keyDown(b, { key: 'ArrowLeft' });
+    expect(b.hasAttribute('data-pointer-focus')).toBe(false);
+
+    fireEvent.pointerDown(b, { button: 0 });
+    fireEvent.blur(b);
+    expect(b.hasAttribute('data-pointer-focus')).toBe(false);
+
+    const css = readFileSync(resolve(process.cwd(), 'src/styles/components.css'), 'utf8').replace(/\s+/g, ' ');
+    expect(css).toContain('.qp-tabs-trigger[data-pointer-focus]:focus-visible { outline: none; }');
   });
 });
