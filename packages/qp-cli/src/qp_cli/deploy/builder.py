@@ -156,8 +156,11 @@ DescribeRunner = Callable[[Path], dict[str, Any]]
 
 
 def subprocess_describe(root: Path, *, timeout_s: float = 300.0) -> dict[str, Any]:
-    """Run describe with the sealed root as the only load root (`-I`: no cwd/user site/env vars)."""
-    argv = [str(env_python(root)), "-I", "-m", "qp_cli.deploy.describe", "--root", str(root)]
+    """Run describe with the sealed root as the only load root (`-I`: no cwd/user site/env vars; under qp_boot the
+    root is mounted as `env:<root>` after its manifest is verified)."""
+    from qp_cli.bootctx import env_argv
+
+    argv = env_argv(root, "qp_cli.deploy.describe", "--root", str(root))
     proc = subprocess.run(argv, capture_output=True, timeout=timeout_s, check=False)  # noqa: S603
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", "replace")[-2000:]

@@ -32,6 +32,24 @@ uv run python tools/release_wheelhouse.py --out <qp_home>/wheelhouse \
 uv run python tools/release_wheelhouse.py --out <qp_home>/wheelhouse --no-deps-download
 ```
 
+### 构建服务环境 `app/<ver>` 与 `qp_boot.py` 启动
+
+```bash
+# 构建不可变服务 venv（默认版本 <qp-cli 版本>+g<HEAD sha12>），并原子切换 app/CURRENT（doc/01 §4.2）
+uv run python tools/build_venvs.py --home <qp_home> --activate
+# 离线：先联网把锁内三方 wheel 拉到 wheelhouse/deps，再在目标机只用本地 wheel 构建
+uv run python tools/build_venvs.py --home <qp_home> --wheelhouse <qp_home>/wheelhouse --fetch-deps \
+    --platform win_amd64 --python-version 3.12
+uv run python tools/build_venvs.py --home <qp_home> --wheelhouse <qp_home>/wheelhouse --offline --activate
+# 仿真/测试构建可加 --include-sim；需要 zmq 行情通道时加 --with-split
+
+# 以基础解释器经 qp_boot.py 启动（单一加载根，先核对 manifest.json 再挂载）
+<基础 python> -I -S <qp_home>/app/<ver>/qp_boot.py --root app:<qp_home>/app/<ver> \
+    [--crash-log <文件>] qp_cli up --config <qp_home>/qp.toml
+```
+
+升级 = 构建新的 `app/<new_ver>` 后 `--activate`；旧版本目录保持不变，可直接回切 `CURRENT`。
+
 ### `qmt-gateway-sdk` 本地叠加联调
 
 禁止提交 `.vendor/` 或本地 `path` 源（`ci_gates --check lock` 强制拦截），采用零改动叠加模式：

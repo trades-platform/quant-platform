@@ -17,9 +17,10 @@ from pathlib import Path
 from typing import Any
 
 from qp_cli import exitcodes
+from qp_cli.bootctx import env_argv
 from qp_cli.config import PlatformConfig
 from qp_cli.ctlclient import CtlCallError, CtlSession, CtlUnavailable
-from qp_cli.deploy.builder import BuildError, BuildRequest, EnvBuilder, env_python, verify_env
+from qp_cli.deploy.builder import BuildError, BuildRequest, EnvBuilder, verify_env
 from qp_cli.deploy.gc import list_candidates
 from qp_cli.deploy.jobs import JobRecorder, read_job, request_cancel
 from qp_cli.deploy.wheelhouse import scan_wheelhouse
@@ -98,10 +99,10 @@ def run_check_params(cfg: PlatformConfig, env_id: str, entry_point: str, params_
     if problems:
         note(f"environment {env_id} failed verification: {'; '.join(problems)}")
         return exitcodes.MANIFEST_MISMATCH
-    argv = [
-        str(env_python(root)), "-I", "-m", "qp_cli.deploy.describe", "--root", str(root),
+    argv = env_argv(
+        root, "qp_cli.deploy.describe", "--root", str(root),
         "--check-params", "--entry-point", entry_point, "--params-file", str(params_file.resolve()),
-    ]
+    )  # fmt: skip
     proc = subprocess.run(argv, capture_output=True, timeout=300, check=False)  # noqa: S603
     sys.stdout.write(proc.stdout.decode("utf-8", "replace"))
     if proc.stderr:

@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from qp_cli import exitcodes
+from qp_cli.bootctx import cli_argv, web_argv_head
 from qp_cli.bootrefusal import LAUNCH_KEY_ENV, launch_key_from_env, write_boot_refusal
 from qp_cli.config import PlatformConfig
 from qp_cli.ctlclient import CtlCallError, CtlSession, CtlTimeout, CtlUnavailable, new_request_key
@@ -58,22 +59,22 @@ def default_web_argv(cfg: PlatformConfig) -> list[str]:
 
 def account_command(cfg: PlatformConfig) -> list[str]:
     """`qp account` prefix qp-web runs for the account onboarding page (only with `[web].account_onboarding`)."""
-    return [sys.executable, "-I", "-m", "qp_cli", "account", "--config", str(cfg.path)]
+    return cli_argv("account", "--config", str(cfg.path))
 
 
 def exec_delegate_command(cfg: PlatformConfig) -> list[str]:
     """What qp-web runs for "start platform" with `web_accept`: this CLI's own launch path (launch.lock, launch.json,
     log redirect, QP_LAUNCH_KEY), never with --accept-config."""
-    return [sys.executable, "-I", "-m", "qp_cli", "up", "--no-web", "--wait", "0", "--config", str(cfg.path)]
+    return cli_argv("up", "--no-web", "--wait", "0", "--config", str(cfg.path))
 
 
 def config_command(cfg: PlatformConfig) -> list[str]:
     """`qp config` prefix qp-web runs for the config overview (only when `[web].config_management` is not "off")."""
-    return [sys.executable, "-I", "-m", "qp_cli", "config", "--config", str(cfg.path)]
+    return cli_argv("config", "--config", str(cfg.path))
 
 
 def web_argv(cfg: PlatformConfig) -> list[str]:
-    base = list(cfg.web.argv) if cfg.web.argv else default_web_argv(cfg)
+    base = web_argv_head(cfg.web.argv or default_web_argv(cfg))
     argv = [
         *base,
         "--port",
@@ -96,7 +97,7 @@ def web_argv(cfg: PlatformConfig) -> list[str]:
 
 
 def exec_argv(cfg: PlatformConfig) -> list[str]:
-    return [sys.executable, "-I", "-m", "qp_cli", "exec", "run", "--config", str(cfg.path)]
+    return cli_argv("exec", "run", "--config", str(cfg.path))
 
 
 def web_running(cfg: PlatformConfig) -> dict[str, Any] | None:

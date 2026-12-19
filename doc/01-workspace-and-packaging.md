@@ -237,7 +237,7 @@ forbidden_modules = ["qp_web", "starlette", "uvicorn", "h11", "anyio"]
 
 | 环境 | 路径形态 | 内容 | 用途与约束 |
 |---|---|---|---|
-| **不可变版本化 `venv-qp`** | `<qp_home>/app/<ver>/` | `qp-contracts`、`qp-exec`、`qp-broker-qmt`（含锁定 `qmt-gateway-sdk`）、`qp-data`（含 `tickflow` extra）、`qp-monitor`、`qp-cli`、`qp-web[server]`（以及按需的 `qp-broker-sim`） | 运行 `qp-web`、`qp-exec`、`qp-data` 与部署工具本体；**不含 `qp-strategies` 及任何 `quant_platform.strategies` 入口**。运行期间永不原地 sync/升级；升级 Web 或平台 = 新装 `<qp_home>/app/<new_ver>/`，通过 `qp-ctl` `hello` 协议次版本核对兼容性 |
+| **不可变版本化 `venv-qp`** | `<qp_home>/app/<ver>/` | `qp-contracts`、`qp-exec`、`qp-broker-qmt`（含锁定 `qmt-gateway-sdk`）、`qp-data`（TickFlow 适配器为纯 stdlib，无 extra）、`qp-monitor`、`qp-cli`、`qp-web[server]`（以及按需的 `qp-broker-sim`，仅 `--include-sim` 构建） | 运行 `qp-web`、`qp-exec`、`qp-data` 与部署工具本体；**不含 `qp-strategies` 及任何 `quant_platform.strategies` 入口**。运行期间永不原地 sync/升级；升级 Web 或平台 = 用 `tools/build_venvs.py` 新装 `<qp_home>/app/<new_ver>/` 并原子切换 `app/CURRENT`，通过 `qp-ctl` `hello` 协议次版本核对兼容性 |
 | **不可变封存策略环境 `envs/<env_id>/`** | `<qp_home>/envs/<env_id>/` | 宿主运行时（`qp-contracts` + 无 extra `qp-data` + `--no-deps` 安装的 `qp-cli`）+ 静态策略 wheel 及其 `<wheel>.lock.txt` 完整锁定依赖 | 仅供 `describe`、`check-params` 与策略宿主使用；**不含 `qmt-gateway-sdk`、`qp-exec`、`qp-broker-*`、`qp-monitor`、`qp-web`、外部数据源 SDK**。按完整输入摘要寻址，运行中永不修改（构建流程见 06 §5） |
 | **`venv-gw`**（仅 G4） | 独立测试路径 | 完整 `qmt-gateway` + 模拟 Agent，不含任何 `qp_*` 或 SDK | 仅由集成测试经 `QP_GW_PYTHON` 启动 Gateway 子进程 |
 
@@ -253,10 +253,10 @@ Windows venv 的 `Scripts\python.exe` 与 console script 是重定向器，会�
 
 ```mermaid
 flowchart LR
-  BASE["PSF 签名基础 python.exe -I -S<br/>qp_boot.py (纯 stdlib 引导)<br/>1. 验 isolated/no_site<br/>2. 策略宿主先隔离 stdio<br/>3. stderr → crash.log<br/>4. 仅挂载单个 root<br/>5. 核对模块路径与 manifest.json"]
+  BASE["PSF 签名基础 python.exe -I -S<br/>qp_boot.py (纯 stdlib 引导)<br/>1. 验 isolated/no_site<br/>2. stderr → crash.log<br/>3. 策略宿主隔离 stdio<br/>4. 先核对 manifest.json<br/>5. 仅挂载单个 root 并核对模块路径"]
 
   subgraph APP["加载根 A: 不可变版本目录 app/ver (venv-qp)"]
-    A_PKGS["qp-contracts · qp-exec · qp-broker-qmt(SDK)<br/>qp-data[tickflow] · qp-monitor · qp-cli · qp-web[server]<br/>(绝不含 qp-strategies)"]
+    A_PKGS["qp-contracts · qp-exec · qp-broker-qmt(SDK)<br/>qp-data · qp-monitor · qp-cli · qp-web[server]<br/>(绝不含 qp-strategies)"]
   end
 
   subgraph ENV["加载根 B: 不可变封存目录 envs/env_id"]
@@ -285,8 +285,11 @@ flowchart LR
 1. **单一加载根，绝不叠加**：
    - `qp-web`、`qp-exec`、`qp-data`、部署工具本体 → **只挂载** `app:<ver>`，绝不挂载任何策略环境；
    - `describe`、`check-params`、策略宿主 → **只挂载**对应的 `env:<env_id>`（或构建中已执行 `SEAL_RUNTIME` 的临时根），绝不预先或追加挂载 `app:<ver>`，保证 `describe` 生成 Schema 与策略宿主实际运行使用同一份宿主与依赖。
-2. **执行顺序**：① 检查 `sys.flags.isolated` 与 `sys.flags.no_site` 为真；② 若为策略宿主，**先隔离继承 stdio**（复制原始 stdin/stdout 为私有二进制协议流，将标准 stdin 指向空设备、stdout 指向日志），防止任何第三方包导入副作用污染帧流；③ 配置 stderr → `crash.log` 并调用 `faulthandler.enable`；④ 调用 `site.addsitedir` 挂载选定根的 `site-packages`；⑤ **核对模块来源与 `manifest.json`**（入口模块、`qp_contracts`、`qp_cli` 等关键包的实际文件路径必须在选定根内，分发名与版本与该根 `manifest.json` 一致；缺清单或不一致以专用退出码 B5 退出）；⑥ 调用目标入口。
-3. M1 不做 `.pth` 逐文件哈希门禁或外置发布公钥验签，仅依靠不可变目录、禁止 editable、锁定哈希安装与 `manifest.json` 来源核对。
+2. **前缀参数**：`--root` 与可选 `--crash-log <文件>` 只在入口名**之前**解析；入口名之后的全部参数原样交给入口（例如 `describe --root` 不会被 `qp_boot` 吞掉）。入口名为白名单：`app:` 根仅 `qp_cli`、`qp_web`、`qp_cli.winsvc`；`env:` 根仅 `qp_cli.host`、`qp_cli.deploy.describe`。未知选项、缺 `--root`、白名单外入口以退出码 2 拒绝。
+3. **执行顺序**：① 检查 `sys.flags.isolated` 与 `sys.flags.no_site` 为真；② 若给出 `--crash-log`，先打开并将 fd 2 指向它、调用 `faulthandler.enable`（保证后续 stdio 隔离失败也有落盘痕迹）；③ 若为策略宿主（`qp_cli.host`），**隔离继承 stdio**（复制原始 stdin/stdout 为私有二进制协议流，将标准 stdin 指向空设备、stdout 指向 `--log-file` 日志或 crash.log），并经 `qp_cli.host.stdio.adopt` 交给宿主，宿主不再二次复制；④ **挂载前核对 `manifest.json`**：清单 schema 必须匹配根类型（`qp-app-manifest/1` / `qp-env-manifest/1`），其 `distributions` 必须与该根 `site-packages` 中实际安装的分发名与版本完全一致——在 `site.addsitedir` 之前完成，未通过验证的根中的 `.pth` 永远不会执行；⑤ 调用 `site.addsitedir` 挂载**唯一**选定根的 `site-packages`；⑥ **核对模块来源**：入口模块、`qp_contracts`、`qp_cli` 的实际文件路径必须在该 `site-packages` 内；⑦ 仅当根为 `app:` 且入口为 `qp_cli` / `qp_cli.winsvc` 时登记启动上下文（`qp_cli.bootctx`），其后由它派生的 qp-exec、qp-data、qp-web、策略宿主、`describe`、`check-params` 子进程全部以同一基础解释器 + `qp_boot.py` 形式启动（各自只挂载自己的单一根）；⑧ 调用目标入口。②–⑥ 任一失败均以专用退出码 B5（`73`）退出，stderr 仅一行 `qp_boot: refused (<code>): <reason>`。开发模式（未经 `qp_boot` 启动）下 `bootctx` 为空，各启动点保持原 `<venv python> -I -m ...` 形式不变。
+4. M1 不做 `.pth` 逐文件哈希门禁或外置发布公钥验签，仅依靠不可变目录、禁止 editable、锁定哈希安装与 `manifest.json` 来源核对。
+
+5. **`app/<ver>` 构建**（`tools/build_venvs.py --home <qp_home> [--version] [--base-python] [--include-sim] [--with-split] [--offline --wheelhouse <dir>] [--fetch-deps] [--activate]`）：版本默认 `<qp-cli 版本>+g<HEAD sha12>`；已存在的 `app/<ver>` 只做核验（通过即复用，不一致退出码 73），绝不改写。构建在 `app/.stage-<pid>`（venv 根）与 `app/.work-<pid>`（wheel 与锁文件暂存）中进行：本仓 wheel 由 `uv build` 产出，锁文件为 `qp-cli` 与 `qp-web[server]`（`--with-split` 时加 `qp-broker-qmt[split]`）的 `uv export` 哈希锁合并，`--fetch-deps` 复用发布工具把锁内三方 wheel 下载到 `<wheelhouse>/deps/`，`--offline` 把锁中直链 URL（SDK）改写为经哈希核对的 `file://<wheelhouse>/deps/...`（缺失或哈希不符退出码 1）。安装后核验不含 `qp-strategies`、`qmt-gateway`、`quant_platform.strategies` 入口（未加 `--include-sim` 时亦不含 `qp-broker-sim`），复制 `qp_boot.py` 与 `requirements.lock.txt`，写 `manifest.json`（`qp-app-manifest/1`：版本、`qp_boot_sha256`、分发清单、基础解释器）并自检后才 `os.replace` 为 `app/<ver>`；任一步失败都删除暂存目录。`--activate` 以临时文件 + `os.replace` 原子改写 `app/CURRENT`。
 
 ### 4.3 `qmt-gateway-sdk` wheel 锁定规范
 
