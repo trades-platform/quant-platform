@@ -306,7 +306,7 @@ class TargetIntake:
         for route in cfg.routes:
             host = self._d.hosts.get(route.account_id)
             acct_legs = legs.get(route.account_id, [])
-            if host is None or (not acct_legs and not host.open_orders(target.strategy_id, target.book)):
+            if host is None or (not acct_legs and not host.book_busy(target.strategy_id, target.book)):
                 continue
             out[route.account_id] = AccountTargetBatch(
                 strategy_id=target.strategy_id,
@@ -326,7 +326,7 @@ class TargetIntake:
 
     def _engages_actor(self, host: ActorHost, batch: AccountTargetBatch) -> bool:
         """Mirror of `AccountActor.submit_target_batch`: will this batch record the target in the actor?"""
-        if host.open_orders(batch.strategy_id, batch.book_id):
+        if host.book_busy(batch.strategy_id, batch.book_id):
             return True
         planned = False
         for leg in batch.legs:

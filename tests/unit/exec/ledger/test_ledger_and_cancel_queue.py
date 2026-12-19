@@ -161,3 +161,16 @@ def test_cancel_scheduler_wdrr_low_rate_yield_stable_key_and_fences() -> None:
     assert check_c3_lookup_allowed(CancelFenceContext(auth_only, Readiness.OFFLINE, False, True, "BROKER")) is True
     assert check_c3_lookup_allowed(CancelFenceContext(live, Readiness.READY, True, False, "BROKER")) is False
     assert check_c3_lookup_allowed(CancelFenceContext(live, Readiness.READY, True, True, "GATEWAY")) is False
+
+
+def test_has_pending_covers_queued_and_rate_limited_p1_tasks() -> None:
+    sched = CancelScheduler(120, now_us=0)
+    task = CancelTask(7, "a1", "s1", "main", "20260401:1:000007", "c:20260401:1:000007", 1, 1)
+    assert not sched.has_pending(7, 1)
+    sched.enqueue(task)
+    assert sched.has_pending(7, 1) and not sched.has_pending(7, 0) and not sched.has_pending(8, 1)
+    popped = sched.pop_next(now_us=0)
+    assert popped is task and not sched.has_pending(7, 1)
+    sched.requeue_rate_limited(task, retry_after_us=5_000_000)  # backoff: not poppable yet, still pending
+    assert sched.pop_next(now_us=1_000_000) is None and sched.has_pending(7, 1)
+    assert sched.pop_next(now_us=5_000_000) is task and not sched.has_pending(7, 1)

@@ -124,6 +124,18 @@ class CancelScheduler:
                 self._p3_order.append(key)
             self._p3_by_book[key].append(task)
 
+    def has_pending(self, local_order_id: int, priority: int = 1) -> bool:
+        """True while a task for `local_order_id` waits in the `priority` queue (rate-limit backoff included)."""
+        if priority == 0:
+            queues: list[deque[CancelTask]] = [self._p0]
+        elif priority == 1:
+            queues = [self._p1]
+        elif priority == 2:
+            queues = [self._p2]
+        else:
+            queues = list(self._p3_by_book.values())
+        return any(t.local_order_id == local_order_id for q in queues for t in q)
+
     def requeue_rate_limited(self, task: CancelTask, *, retry_after_us: int) -> None:
         """E_RISK_CANCEL_RATE: keep EXACT same cancel_key & attempt_no; never double-charge book quota."""
         task.retry_after_us = retry_after_us

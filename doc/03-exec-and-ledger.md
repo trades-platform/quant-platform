@@ -110,7 +110,13 @@ flowchart TB
 | **`TwapFixed`**（G3 + 白名单） | 定时槽位切片 | 换槽撤旧走 P2 等终态与释占后再补发（`catch_up_cap_bp`）；`cancel_unfilled_prev=False` 时先独立验挂单槽位笔数 `≥ 1`，再按股数扣减未承诺量，绝不混取 `min` |
 | **`LimitWithChase`**（G3 + 白名单） | 追价挂单（`reprice_interval_ms ≥ 3000`） | 预占按可达最不利买价 `min(limit_px_e4, up_limit_e4)`；偏离触发 P3 撤单，**旧片未达终态、成交未齐、可释放预占未确认前严禁重挂** |
 
-**目标被取代与重启清理**：M1 运行期 `SUPERSEDED` 一律触发 P1（C1）撤旧单，等全部终态与成交落账后才重算新母单；qp-exec 重启将历史非终态目标置 `ABORTED{EXEC_RESTART}`、旧母单置 `ABORTED`，P1 清旧单，不恢复算法进度。
+**目标被取代与重启清理**：M1 运行期 `SUPERSEDED` 一律触发 P1（C1）撤旧单，等全部终态与成交落账后才重算新母单；qp-exec 重启将历史非终态目标置 `ABORTED{EXEC_RESTART}`、旧母单置 `ABORTED`，P1 清旧单，不恢复算法进度。具体规则：
+- **受理分流**：本 `(账户, strategy, book)` 有“活动工作”（`is_closed = 0` 且未 `ABORTED_BEFORE_SEND` 的委托，或 `settled_trade_qty/settled_trade_amount_e4` 与 `filled_qty/filled_amount_e4` 不精确相等的未落账成交）时，新目标在同一事务内受理（旧活动目标 `SUPERSEDED`）、本 book 从未发出的 `PREPARED` 切片直接 `ABORTED_BEFORE_SEND`（释占解锁，不发撤单）、其他目标的母单置 `CANCELLED` 并退出内存（晚到回报仍按委托的不可变归属入账），其余未关委托逐单 P1 撤单，返回 `SUPERSEDING`；book 干净时走原快路径/排队路径，并顺带替换尚在等待的旧目标（零差量也受理新目标）。intake 以 Actor 的 `book_busy`（有待重规划目标或有活动工作）决定本账户是否参与。
+- **待重规划目标**：不改表——持久表示即 `strategy_targets.state = 'ACCEPTED'` 且 `book_versions.(generation, active_target_id)` 指向它；Actor 内存只缓存其 `AccountTargetBatch`，每次先按 `(generation, target_id)`（换代后 `target_id` 可复用）复核 DB，不符即丢弃。
+- **重规划**（Actor 定时器入口，`replan_retry_ms` 节流）：本 book 中不属于该目标的委托全部 BROKER 终态且成交全部落账后，先刷新 Actor 状态（经 qp-ctl 解除/新开屏障与暂停无需等 broker 事件），`READY` 且网关未暂停才在单事务内逐腿按绝对期望量重算（自然吸收撤单期间的部分成交；FULL 另为本目标省略的已落账持仓补期望量 0 的腿），切片以 `PREPARED` 落库、由两阶段派发发出（不走快路径），≥1 腿规划即置 `WORKING`；被挡腿（9 项、预占、报价/元数据缺失、规则拒绝）按节流重试，不重复已建母单的腿。
+- **目标级 TTL**：待重规划目标到 `abs_deadline_us`（受理时刻 + `ttl_ms`，只用注入时钟）即置 `EXPIRED`（`abort_or_reject_code = 'TTL'`，清 `active_target_id`），此后绝不重规划。
+- **P1 去重与稳定键**：同一委托在 P1 队列（含限速退避）中至多一项；补发间隔 `cleanup_retry_ms` 随积压放大；补发沿用该委托最新的 `(cancel_key, attempt_no)`（`CancelState.FAILED` 后为 attempt 2 新键，绝不回退旧键）。
+- 重启语义不变：内存待重规划状态随进程丢失，由上述 `ABORTED{EXEC_RESTART}` + P1 清旧单兜底，无新增持久字段或日志事件。
 
 ## 5. `RefCache`（`qp_exec.ref`）：qp-exec 直订交易参考事实
 

@@ -122,3 +122,25 @@ def test_target_engaging_two_account_actors_is_rejected_whole(stack_factory: Any
         assert single.status is not None and "ACCOUNT_GATE_CLOSED" in single.status.blocked
 
     _run(stack_factory, body, accounts=("a1", "a2"))
+
+
+def test_busy_book_engages_the_actor_even_without_a_plannable_leg(stack_factory: Any) -> None:
+    async def body(st: Any, info: LinkSessionInfo, intake: TargetIntake) -> None:
+        first = await intake.submit(info, _target(st.clk.now_us(), 1))
+        assert first.ack.status == "ACCEPTED" and _orders(st) == [("a1", 200)]
+        host = st.runtime.c.hosts["a1"]
+        # The order is broker-terminal with a fill whose TradeFact has not arrived yet: no open order, but the book
+        # still has live work, so a flat target must reach the actor (old rule: no open order -> recorded only).
+        with st.runtime.journal.transaction() as uow:
+            uow.conn.execute(
+                "UPDATE outbound_orders SET is_closed = 1, gateway_state = 'FILLED', gateway_state_source = 'BROKER',"
+                " filled_qty = 100, filled_amount_e4 = 10000000"
+            )
+        assert host.open_orders("s1", "main") == [] and host.book_busy("s1", "main")
+        flat = await intake.submit(info, _target(st.clk.now_us(), 2, qty=0))
+        assert flat.ack.status == "ACCEPTED"
+        assert ("s1", "main") in host.actor._replan  # SUPERSEDING: re-planned once the fill settles
+        state = st.runtime.journal.conn.execute("SELECT state FROM strategy_targets WHERE target_id = 1").fetchone()
+        assert state == ("SUPERSEDED",)
+
+    _run(stack_factory, body)

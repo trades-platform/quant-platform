@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from qp_contracts.enums import (
+    AbortReason,
     AccountType,
     CancelState,
     InstrumentClass,
@@ -138,6 +139,7 @@ class _StubBroker:
         self.cancelled: list[CancelRequest] = []
         self.next_place_mode: Literal["PLACED", "NOT_SENT", "UNKNOWN", "RAISE"] = "PLACED"
         self.next_cancel_mode: Literal["ACK", "RATE_LIMIT", "UNKNOWN", "RAISE"] = "ACK"
+        self.cancels_per_min = 120
 
     def caps(self, account_id: AccountId) -> BrokerCaps:
         _ = account_id
@@ -156,7 +158,7 @@ class _StubBroker:
             auth_metadata_before_replay="VERIFIED",
             external_order_visibility="PARTIAL",
             orders_per_min=120,
-            cancels_per_min=120,
+            cancels_per_min=self.cancels_per_min,
             cancel_propagation_ms=1900,
         )
 
@@ -251,7 +253,9 @@ class _StubBroker:
         return None
 
 
-def _build_env(tmp_path: Path) -> tuple[Journal, _StubBroker, RefCache, AccountActor, list[int]]:
+def _build_env(
+    tmp_path: Path, *, cancels_per_min: int = 120
+) -> tuple[Journal, _StubBroker, RefCache, AccountActor, list[int]]:
     now = [10_000_000]
     db = tmp_path / "exec.db"
     j_dom = ExecDomain("qmt", "gw1", "qpx-g1")
@@ -273,6 +277,7 @@ def _build_env(tmp_path: Path) -> tuple[Journal, _StubBroker, RefCache, AccountA
             init_book_cash(uow, "a1", sid, "main", 500_000 * E4)
 
     broker = _StubBroker(c_dom)
+    broker.cancels_per_min = cancels_per_min
     ref = RefCache(_StubRefSource())
     leases = {"s1": "cg:s1", "s2": "cg:s2"}
     actor = AccountActor(
@@ -919,5 +924,528 @@ def test_actor_drives_twap_fixed_four_slices_and_limit_with_chase_reprice(tmp_pa
             assert broker2.placed[1].qty == 400 and broker2.placed[1].price_e4 == 100_100
         finally:
             j2.close()
+
+    asyncio.run(_run())
+
+
+# ---------------------------------------------------------------------------------------------- superseded re-planning
+
+SYM_A = "600519.SH"
+SYM_B = "000001.SZ"
+_PROF = ExecProfile(name="def", params=DirectLimitParams(price_anchor="LIMIT"))
+
+
+class _Facts:
+    """Builds broker facts with a strictly increasing stream seq."""
+
+    def __init__(self, broker: _StubBroker) -> None:
+        self.dom = broker.domain
+        self.seq = 100
+
+    def _coord(self) -> StreamCoord:
+        self.seq += 1
+        return StreamCoord(domain=self.dom, session_gen="1:s1", account_id="a1", epoch="ep1", segment=0, seq=self.seq)
+
+    def order(self, cid: str, state: OrderState, *, filled: int = 0, px: int = 100_000, version: int = 5) -> OrderFact:
+        return OrderFact(
+            coord=self._coord(),
+            order_key=OwnOrderKey(domain=self.dom, account_id="a1", cid=cid),
+            cid=cid,
+            owner=self.dom.identity,
+            version=version,
+            state=state,
+            state_source=StateSource.BROKER,
+            filled_qty=filled,
+            filled_amount_e4=filled * px,
+            cancel_state=CancelState.NONE,
+        )
+
+    def trade(self, cid: str, symbol: str, qty: int, *, px: int = 100_000) -> TradeFact:
+        self.seq += 1
+        return TradeFact(
+            coord=self._coord(),
+            trade_key=TradeKey(
+                domain=self.dom,
+                account_id="a1",
+                trading_day="20260401",
+                exchange="SH" if symbol.endswith(".SH") else "SZ",
+                broker_trade_id=f"BT{self.seq}",
+                broker_order_id=f"BO-{cid}",
+            ),
+            order_key=OwnOrderKey(domain=self.dom, account_id="a1", cid=cid),
+            cid=cid,
+            owner=self.dom.identity,
+            symbol=symbol,
+            price_e4=px,
+            qty=qty,
+            amount_e4=qty * px,
+            commission_obs_e4=5 * E4,
+            trade_us=0,
+        )
+
+
+async def _ready(actor: AccountActor, broker: _StubBroker, ref: RefCache, now: list[int], *quoted: str) -> _Facts:
+    await ref.ensure_instruments([SYM_A, SYM_B])
+    await ref.subscribe([SYM_A, SYM_B])
+    for sym in quoted:
+        await _quote(ref, sym, now)
+    c_dom = broker.domain
+    await actor.on_fact(SessionFact(domain=c_dom, session_gen="1:s1", state="LIVE"))
+    await actor.on_fact(ReadinessFact(domain=c_dom, account_id="a1", readiness=Readiness.READY, state_ver=1))
+    await actor.on_fact(
+        ReplayDoneFact(
+            coord=StreamCoord(domain=c_dom, session_gen="1:s1", account_id="a1", epoch="ep1", segment=0, seq=0),
+            account_id="a1",
+            start_cursor_seq=0,
+            cursor_seq=0,
+        )
+    )
+    assert actor.state == "READY"
+    return _Facts(broker)
+
+
+async def _quote(ref: RefCache, sym: str, now: list[int], px: int = 100_000) -> None:
+    await ref.on_quote(
+        Quote(
+            symbol=sym,
+            exch_ts_ms=now[0] // 1000,
+            recv_us=now[0],
+            last_e4=px,
+            bid_px_e4=(px,),
+            ask_px_e4=(px + 100,),
+            source="qmt",
+            src_gen=1,
+        )
+    )
+
+
+def _batch(
+    tid: int,
+    now: list[int],
+    *legs: tuple[str, int],
+    sid: str = "s1",
+    gen: int = 1,
+    ttl_s: int = 30,
+    px: int = 100_000,
+    fast: bool = True,
+) -> AccountTargetBatch:
+    return AccountTargetBatch(
+        sid,
+        "main",
+        gen,
+        tid,
+        f"cg:{sid}",
+        now[0],
+        ttl_s * 1000,
+        now[0] + ttl_s * 1_000_000,
+        500_000 * E4,
+        _PROF,
+        tuple(AccountTargetLeg(sym, qty, limit_px_e4=px) for sym, qty in legs),
+        prefer_fast_path=fast,
+    )
+
+
+def _target_state(j: Journal, tid: int, sid: str = "s1", gen: int = 1) -> str:
+    row = j.conn.execute(
+        "SELECT state FROM strategy_targets WHERE strategy_id = ? AND generation = ? AND target_id = ?",
+        (sid, gen, tid),
+    ).fetchone()
+    return str(row[0])
+
+
+def _active_target(j: Journal, sid: str = "s1") -> int | None:
+    row = j.conn.execute("SELECT active_target_id FROM book_versions WHERE strategy_id = ?", (sid,)).fetchone()
+    return None if row[0] is None else int(row[0])
+
+
+def _outbound(j: Journal) -> list[tuple[int, str, int, str, int]]:
+    rows = j.conn.execute(
+        "SELECT target_id, symbol, qty, dispatch_state, is_closed FROM outbound_orders ORDER BY local_order_id"
+    ).fetchall()
+    return [(int(r[0]), str(r[1]), int(r[2]), str(r[3]), int(r[4])) for r in rows]
+
+
+def test_supersede_replans_after_terminal(tmp_path: Path) -> None:
+    async def _run() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path)
+        try:
+            facts = await _ready(actor, broker, ref, now, SYM_A)
+            t1 = await actor.submit_target_batch(_batch(1, now, (SYM_A, 100)))
+            assert t1.status == "FAST_PATH_SENT"
+            res = await actor.submit_target_batch(_batch(2, now, (SYM_A, 200)))
+            assert res.status == "SUPERSEDING" and _target_state(j, 2) == "ACCEPTED"
+            assert _target_state(j, 1) == "SUPERSEDED" and len(_outbound(j)) == 1
+            assert await actor.on_timer(now[0]) == [] and len(_outbound(j)) == 1  # old order still live
+            assert actor.cancel_scheduler.pending_count == 1
+
+            await actor.on_fact(facts.order(t1.cids[0], OrderState.CANCELLED))
+            replanned = await actor.on_timer(now[0])
+            assert [r.status for r in replanned] == ["QUEUED"]
+            assert _outbound(j)[-1] == (2, SYM_A, 200, "PREPARED", 0)
+            assert _target_state(j, 2) == "WORKING"
+            parent1 = f"a1:s1:main:1:{SYM_A}"
+            state = j.conn.execute("SELECT state FROM parent_orders WHERE parent_id = ?", (parent1,)).fetchone()
+            assert state == ("CANCELLED",) and parent1 not in actor._parents
+            assert await actor.on_timer(now[0]) == []  # re-planned exactly once
+        finally:
+            j.close()
+
+    asyncio.run(_run())
+
+
+def test_partial_fill_during_cancel_waits_for_settlement(tmp_path: Path) -> None:
+    async def _run() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path)
+        try:
+            facts = await _ready(actor, broker, ref, now, SYM_A)
+            t1 = await actor.submit_target_batch(_batch(1, now, (SYM_A, 300)))
+            assert (await actor.submit_target_batch(_batch(2, now, (SYM_A, 300)))).status == "SUPERSEDING"
+            await actor.on_fact(facts.order(t1.cids[0], OrderState.CANCELLED, filled=100))
+            assert await actor.on_timer(now[0]) == []  # terminal but the fill is not settled yet
+            await actor.on_fact(facts.trade(t1.cids[0], SYM_A, 100))
+            pos = get_book_position(j.conn, "a1", "s1", "main", SYM_A)
+            assert pos is not None and pos.total_qty == 100
+            assert [r.status for r in await actor.on_timer(now[0])] == ["QUEUED"]
+            assert _outbound(j)[-1] == (2, SYM_A, 200, "PREPARED", 0)
+        finally:
+            j.close()
+
+    asyncio.run(_run())
+
+
+def test_back_to_back_supersede_keeps_latest_and_dedups_p1(tmp_path: Path) -> None:
+    async def _run() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path)
+        try:
+            facts = await _ready(actor, broker, ref, now, SYM_A)
+            t1 = await actor.submit_target_batch(_batch(1, now, (SYM_A, 100)))
+            oid = t1.local_order_ids[0]
+            assert (await actor.submit_target_batch(_batch(2, now, (SYM_A, 200)))).status == "SUPERSEDING"
+            assert (await actor.submit_target_batch(_batch(3, now, (SYM_A, 300)))).status == "SUPERSEDING"
+            assert _target_state(j, 2) == "SUPERSEDED" and _target_state(j, 3) == "ACCEPTED"
+            assert actor.cancel_scheduler.pending_count == 1 and actor.cancel_scheduler.has_pending(oid, 1)
+            await actor.on_timer(now[0] + 10_000_000)
+            assert actor.cancel_scheduler.pending_count == 1  # never a second P1 task for the same order
+
+            await actor.on_fact(facts.order(t1.cids[0], OrderState.CANCELLED))
+            assert [r.status for r in await actor.on_timer(now[0])] == ["QUEUED"]
+            assert _outbound(j)[-1] == (3, SYM_A, 300, "PREPARED", 0)
+            assert set(actor._parents) == {f"a1:s1:main:3:{SYM_A}"}
+        finally:
+            j.close()
+
+    asyncio.run(_run())
+
+
+def test_clean_book_with_stale_pending_takes_normal_path(tmp_path: Path) -> None:
+    async def _run() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path)
+        try:
+            facts = await _ready(actor, broker, ref, now, SYM_A, SYM_B)
+            # s1: the cleanup finished but the driver has not run yet -> the next target takes the fast path.
+            t1 = await actor.submit_target_batch(_batch(1, now, (SYM_A, 100)))
+            assert (await actor.submit_target_batch(_batch(2, now, (SYM_A, 200)))).status == "SUPERSEDING"
+            await actor.on_fact(facts.order(t1.cids[0], OrderState.CANCELLED))
+            t3 = await actor.submit_target_batch(_batch(3, now, (SYM_A, 200)))
+            assert t3.status == "FAST_PATH_SENT" and ("s1", "main") not in actor._replan
+            assert _target_state(j, 2) == "SUPERSEDED" and _target_state(j, 3) == "WORKING"
+            assert await actor.on_timer(now[0]) == []
+
+            # s2: zero delta still replaces the stale pending target.
+            u1 = await actor.submit_target_batch(_batch(1, now, (SYM_B, 100), sid="s2"))
+            sup = await actor.submit_target_batch(_batch(2, now, (SYM_B, 200), sid="s2"))
+            assert sup.status == "SUPERSEDING"
+            await actor.on_fact(facts.order(u1.cids[0], OrderState.CANCELLED))
+            noop = await actor.submit_target_batch(_batch(3, now, (SYM_B, 0), sid="s2"))
+            assert noop.status == "NOOP" and ("s2", "main") not in actor._replan
+            assert _target_state(j, 2, "s2") == "SUPERSEDED" and _target_state(j, 3, "s2") == "ACCEPTED"
+            assert _active_target(j, "s2") == 3
+        finally:
+            j.close()
+
+    asyncio.run(_run())
+
+
+def test_pending_target_expires_at_deadline(tmp_path: Path) -> None:
+    async def _run() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path)
+        try:
+            facts = await _ready(actor, broker, ref, now, SYM_A)
+            t1 = await actor.submit_target_batch(_batch(1, now, (SYM_A, 100)))
+            assert (await actor.submit_target_batch(_batch(2, now, (SYM_A, 200), ttl_s=5))).status == "SUPERSEDING"
+            now[0] += 5_000_000
+            assert await actor.on_timer(now[0]) == []
+            assert _target_state(j, 2) == "EXPIRED" and _active_target(j) is None
+            code = j.conn.execute("SELECT abort_or_reject_code FROM strategy_targets WHERE target_id = 2").fetchone()
+            assert code == ("TTL",)
+            await actor.on_fact(facts.order(t1.cids[0], OrderState.CANCELLED))
+            assert await actor.on_timer(now[0]) == [] and len(_outbound(j)) == 1
+        finally:
+            j.close()
+
+    asyncio.run(_run())
+
+
+def test_withdraw_or_abort_drops_pending(tmp_path: Path) -> None:
+    import types
+
+    from qp_contracts.link.messages import Withdraw
+    from qp_exec.app import ExecRuntime
+    from qp_exec.app.ops import abort_strategy_targets
+    from qp_exec.link import LinkSessionInfo
+
+    async def _run() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path)
+        try:
+            facts = await _ready(actor, broker, ref, now, SYM_A, SYM_B)
+            t1 = await actor.submit_target_batch(_batch(1, now, (SYM_A, 100)))
+            assert (await actor.submit_target_batch(_batch(2, now, (SYM_A, 200)))).status == "SUPERSEDING"
+            fake_rt = types.SimpleNamespace(
+                journal=j, c=types.SimpleNamespace(hosts={}, bus=types.SimpleNamespace(publish=lambda *_a: None))
+            )
+            info = LinkSessionInfo(
+                strategy_id="s1", book="main", generation=1, run_id="1:1", conn_gen="cg:s1", session_id="1:1"
+            )
+            await ExecRuntime.on_withdraw(fake_rt, info, Withdraw(book="main", reason="ops"))  # type: ignore[arg-type]
+            assert _target_state(j, 2) == "WITHDRAWN" and _active_target(j) is None
+            await actor.on_fact(facts.order(t1.cids[0], OrderState.CANCELLED))
+            assert await actor.on_timer(now[0]) == [] and len(_outbound(j)) == 1
+            assert ("s1", "main") not in actor._replan
+
+            u1 = await actor.submit_target_batch(_batch(1, now, (SYM_B, 100), sid="s2"))
+            assert (await actor.submit_target_batch(_batch(2, now, (SYM_B, 200), sid="s2"))).status == "SUPERSEDING"
+            with j.transaction() as uow:
+                abort_strategy_targets(uow, "s2", AbortReason.DISCONNECTED)
+            await actor.on_fact(facts.order(u1.cids[0], OrderState.CANCELLED))
+            assert await actor.on_timer(now[0]) == [] and len(_outbound(j)) == 2
+        finally:
+            j.close()
+
+    asyncio.run(_run())
+
+
+def test_blocked_leg_retried_other_leg_proceeds(tmp_path: Path) -> None:
+    async def _run() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path)
+        try:
+            facts = await _ready(actor, broker, ref, now, SYM_A, SYM_B)
+            t1 = await actor.submit_target_batch(_batch(1, now, (SYM_A, 100)))
+            sup = await actor.submit_target_batch(_batch(2, now, (SYM_A, 200), (SYM_B, 100)))
+            assert sup.status == "SUPERSEDING"
+            with j.transaction() as uow:
+                bid = barriers.open_barrier(
+                    uow, barriers.BarrierSpec("a1", "manual", "MANUAL_HOLD", scope_level="SYMBOL", symbol=SYM_A)
+                )
+            await actor.on_fact(facts.order(t1.cids[0], OrderState.CANCELLED))
+            first = await actor.on_timer(now[0])
+            assert [r.status for r in first] == ["QUEUED"] and _outbound(j)[-1] == (2, SYM_B, 100, "PREPARED", 0)
+            assert _target_state(j, 2) == "WORKING" and ("s1", "main") in actor._replan
+            held = j.conn.execute("SELECT COUNT(*) FROM reservations WHERE state != 'RELEASED'").fetchone()
+            assert held == (1,)  # only B's slice holds a reservation: no orphan from the blocked A leg
+
+            with j.transaction() as uow:
+                uow.conn.execute("UPDATE resync_barriers SET state = 'VERIFIED' WHERE barrier_id = ?", (bid,))
+            assert await actor.on_timer(now[0] + 500_000) == []  # throttled by replan_retry_ms
+            now[0] += 1_000_000
+            await _quote(ref, SYM_A, now)
+            await _quote(ref, SYM_B, now)
+            again = await actor.on_timer(now[0])
+            assert [r.status for r in again] == ["QUEUED"]
+            assert [o[:3] for o in _outbound(j)[1:]] == [(2, SYM_B, 100), (2, SYM_A, 200)]  # B not duplicated
+            assert ("s1", "main") not in actor._replan
+        finally:
+            j.close()
+
+    asyncio.run(_run())
+
+
+def test_missing_quote_keeps_pending(tmp_path: Path) -> None:
+    async def _run() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path)
+        try:
+            facts = await _ready(actor, broker, ref, now, SYM_A)  # SYM_B has no quote yet
+            t1 = await actor.submit_target_batch(_batch(1, now, (SYM_A, 100)))
+            assert (await actor.submit_target_batch(_batch(2, now, (SYM_B, 100)))).status == "SUPERSEDING"
+            await actor.on_fact(facts.order(t1.cids[0], OrderState.CANCELLED))
+            assert await actor.on_timer(now[0]) == [] and ("s1", "main") in actor._replan
+            assert len(_outbound(j)) == 1
+            now[0] += 1_000_000
+            await _quote(ref, SYM_B, now)
+            assert [r.status for r in await actor.on_timer(now[0])] == ["QUEUED"]
+            assert _outbound(j)[-1] == (2, SYM_B, 100, "PREPARED", 0)
+        finally:
+            j.close()
+
+    asyncio.run(_run())
+
+
+def test_refresh_unfreezes_without_broker_fact(tmp_path: Path) -> None:
+    async def _run() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path)
+        try:
+            facts = await _ready(actor, broker, ref, now, SYM_A)
+            t1 = await actor.submit_target_batch(_batch(1, now, (SYM_A, 100)))
+            assert (await actor.submit_target_batch(_batch(2, now, (SYM_A, 200)))).status == "SUPERSEDING"
+            await actor.on_fact(facts.order(t1.cids[0], OrderState.CANCELLED))
+            assert actor.state == "READY"
+            # A new ACCOUNT barrier, written straight to the journal (no broker fact): no empty transaction.
+            with j.transaction() as uow:
+                bid = barriers.open_barrier(uow, barriers.BarrierSpec("a1", "manual", "MANUAL_HOLD"))
+            before = actor._commit_counter
+            assert await actor.on_timer(now[0]) == []
+            assert actor.state == "FROZEN" and actor._commit_counter == before and len(_outbound(j)) == 1
+
+            with j.transaction() as uow:
+                uow.conn.execute("UPDATE resync_barriers SET state = 'VERIFIED' WHERE barrier_id = ?", (bid,))
+            now[0] += 1_000_000
+            await _quote(ref, SYM_A, now)
+            assert [r.status for r in await actor.on_timer(now[0])] == ["QUEUED"] and actor.state == "READY"
+        finally:
+            j.close()
+
+    asyncio.run(_run())
+
+
+def test_prepared_slices_aborted_on_supersede(tmp_path: Path) -> None:
+    async def _run() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path)
+        try:
+            await _ready(actor, broker, ref, now, SYM_A)
+            q = await actor.submit_target_batch(_batch(1, now, (SYM_A, 100), fast=False))
+            assert q.status == "QUEUED"
+            sup = await actor.submit_target_batch(_batch(2, now, (SYM_A, 200)))
+            assert sup.status == "SUPERSEDING" and sup.detail == "p1_cancelling=0"
+            row = orders.get_outbound(j.conn, q.local_order_ids[0])
+            assert row is not None and row.dispatch_state == "ABORTED_BEFORE_SEND" and row.is_closed == 1
+            res_state = j.conn.execute("SELECT state FROM reservations").fetchall()
+            assert res_state == [("RELEASED",)]
+            assert broker.cancelled == [] and actor.cancel_scheduler.pending_count == 0
+            assert [r.status for r in await actor.on_timer(now[0])] == ["QUEUED"]
+            assert _outbound(j)[-1] == (2, SYM_A, 200, "PREPARED", 0)
+        finally:
+            j.close()
+
+    asyncio.run(_run())
+
+
+def test_p1_retry_is_bounded_and_uses_latest_key(tmp_path: Path) -> None:
+    async def _run() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path, cancels_per_min=30)
+        try:
+            facts = await _ready(actor, broker, ref, now, SYM_A)
+            t1 = await actor.submit_target_batch(_batch(1, now, (SYM_A, 100), ttl_s=600))
+            oid, cid = t1.local_order_ids[0], t1.cids[0]
+            assert (await actor.submit_target_batch(_batch(2, now, (SYM_A, 200), ttl_s=600))).status == "SUPERSEDING"
+            sched = actor.cancel_scheduler
+            first_key = sched._p1[0].cancel_key
+
+            broker.session = None  # P1 dropped by the fence: no session
+            assert (await actor.process_next_cancel() or "").startswith("FENCED")
+            assert not sched.has_pending(oid, 1)
+            await actor.on_timer(now[0] + 1_000_000)
+            assert sched.pending_count == 0  # inside the retry gap
+            now[0] += 2_000_000
+            await actor.on_timer(now[0])
+            assert sched.pending_count == 1 and sched._p1[0].cancel_key == first_key  # exactly one re-send
+            now[0] += 10_000_000
+            await actor.on_timer(now[0])
+            assert sched.pending_count == 1  # still queued: never duplicated
+
+            broker.session = SessionToken(domain=broker.domain, session_gen="1:s1", conn_instance="ci-1")
+            broker.next_cancel_mode = "RATE_LIMIT"
+            assert await actor.process_next_cancel() == "RETRY_RATE_LIMITED"
+            assert sched.has_pending(oid, 1)
+            now[0] += 10_000_000
+            await actor.on_timer(now[0])
+            assert sched.pending_count == 1  # rate-limit backoff counts as pending
+
+            # FAILED cancel result: the attempt-2 key replaces the failed one for every later re-send.
+            await actor.on_fact(
+                CancelResultFact(
+                    coord=facts._coord(),
+                    cancel_uid=7,
+                    cancel_key=first_key,
+                    cid=cid,
+                    owner=broker.domain.identity,
+                    accepted=False,
+                    cancel_state=CancelState.FAILED,
+                )
+            )
+            fresh_key, attempt = actor._cancel_key_by_oid[oid]
+            assert attempt == 2 and fresh_key != first_key
+            broker.session = None
+            while sched.pending_count:
+                now[0] += 3_000_000
+                await actor.process_next_cancel()
+            now[0] += 10_000_000
+            await actor.on_timer(now[0])
+            assert sched.pending_count == 1
+            assert (sched._p1[0].cancel_key, sched._p1[0].attempt_no) == (fresh_key, 2)
+        finally:
+            j.close()
+
+    asyncio.run(_run())
+
+
+def test_generation_switch_target_id_reuse(tmp_path: Path) -> None:
+    async def _run() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path)
+        try:
+            facts = await _ready(actor, broker, ref, now, SYM_A, SYM_B)
+            t1 = await actor.submit_target_batch(_batch(1, now, (SYM_A, 100)))
+            with j.transaction() as uow:
+                ph = strategies.put_blob(uow, "PARAMS", '{"v":2}')
+                bh = strategies.put_blob(
+                    uow, "BOOK_CONFIG", '{"book":"main","routes":[{"account_id":"a1","allocation_e4":500000000}]}'
+                )
+                spec = strategies.GenerationSpec("ep", "b" * 64, "e" * 64, ph, bh)
+                strategies.register_generation(uow, "s1", spec, 1)
+                out = strategies.activate_generation(
+                    uow, strategies.ActivationRequest("s1", 2, 1, 0, {"a1": 2_000_000_000})
+                )
+            assert out.activated, out
+            # Generation 2 restarts target ids: (2, 1) is not (1, 1).
+            sup = await actor.submit_target_batch(_batch(1, now, (SYM_B, 100), gen=2))
+            assert sup.status == "SUPERSEDING" and actor.cancel_scheduler.pending_count == 1
+            old_parent = f"a1:s1:main:1:{SYM_A}"
+            assert old_parent not in actor._parents
+            state = j.conn.execute("SELECT state FROM parent_orders WHERE parent_id = ?", (old_parent,)).fetchone()
+            assert state == ("CANCELLED",)
+            assert await actor.on_timer(now[0]) == []  # the gen-1 order (also target_id 1) still blocks
+            await actor.on_fact(facts.order(t1.cids[0], OrderState.CANCELLED))
+            assert [r.status for r in await actor.on_timer(now[0])] == ["QUEUED"]
+            assert _outbound(j)[-1] == (1, SYM_B, 100, "PREPARED", 0)
+            assert _target_state(j, 1, gen=2) == "WORKING"
+        finally:
+            j.close()
+
+    asyncio.run(_run())
+
+
+def test_omitted_symbol_partially_filled_during_cancel(tmp_path: Path) -> None:
+    async def _run() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path)
+        try:
+            facts = await _ready(actor, broker, ref, now, SYM_A, SYM_B)
+            q = await actor.submit_target_batch(_batch(1, now, (SYM_A, 100), (SYM_B, 200), fast=False))
+            assert q.status == "QUEUED"
+            for oid in q.local_order_ids:
+                assert (await actor.dispatch_prepared(oid)).status == "FAST_PATH_SENT"
+            cid_a, cid_b = q.cids
+            assert (await actor.submit_target_batch(_batch(2, now, (SYM_A, 100)))).status == "SUPERSEDING"
+            await actor.on_fact(facts.order(cid_a, OrderState.CANCELLED))
+            await actor.on_fact(facts.order(cid_b, OrderState.CANCELLED, filled=100))
+            await actor.on_fact(facts.trade(cid_b, SYM_B, 100))
+
+            # The omitted, partially filled B gets a desired-0 leg; with a LIMIT anchor and no limit price it
+            # cannot be priced, so it stays blocked (retried) while A is re-planned.
+            res = await actor.on_timer(now[0])
+            assert [r.status for r in res] == ["QUEUED"] and _outbound(j)[-1] == (2, SYM_A, 100, "PREPARED", 0)
+            assert ("s1", "main") in actor._replan and _target_state(j, 2) == "WORKING"
+            now[0] += 30_000_000
+            assert await actor.on_timer(now[0]) == []
+            assert _target_state(j, 2) == "EXPIRED" and ("s1", "main") not in actor._replan
+        finally:
+            j.close()
 
     asyncio.run(_run())

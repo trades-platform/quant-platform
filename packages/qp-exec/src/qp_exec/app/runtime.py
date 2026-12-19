@@ -657,6 +657,11 @@ class ExecRuntime:
                 " updated_us = ? WHERE strategy_id = ? AND book_id = ? AND state IN ('ACCEPTED','WORKING')",
                 (withdraw.reason[:64], uow.now_us, info.strategy_id, withdraw.book),
             )
+            uow.conn.execute(
+                "UPDATE book_versions SET active_target_id = NULL, updated_us = ?"
+                " WHERE strategy_id = ? AND book_id = ?",
+                (uow.now_us, info.strategy_id, withdraw.book),
+            )
         for host in self.c.hosts.values():
             host.enqueue_cleanup(1, info.strategy_id, withdraw.book)
         self.c.bus.publish("strategy_changed", (f"BOOK:{info.strategy_id}:{withdraw.book}",))
