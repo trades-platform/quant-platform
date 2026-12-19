@@ -147,6 +147,17 @@ flowchart LR
   - 计划停机由 `qp down` 或 Web 发出 `shutdown`，qp-exec 内部排空后写 `STOPPED_CLEAN/1` 自停；强杀、注销或断电一律按未清洁退出在冷启动关门。
 - **H2（备选，单 SCM 服务）**：仅在明确需要独立于桌面会话托管 qp-exec 时采用，不同时维护两套部署。将 `qp-exec` 包装为**唯一一个** Windows 原生 SCM 服务（纯 stdlib `ctypes` 宿主 `qp_cli.winsvc`，`DEMAND_START`，默认无自动重启），**永不向 SCM 开放外部停止控制**，停机同样只走 `qp-ctl` 的 `shutdown` 内部排空自停，系统关机通知只触发同一内部排空流程；qp-exec 核心代码与 H1 完全一致。
 
+- **运维落地（`deploy/windows/`、`qp_cli.winsvc`）**：
+  - H1 用 `deploy/windows/install-login-item.ps1` 只写当前用户 `HKCU\...\Run\QuantPlatformWeb`，内容是 `qp.cmd up --web-only`，不需要管理员权限，`-Uninstall` 移除；
+  - `qp.cmd` 以 `-I -S` 基础解释器加 `qp_boot.py --root app:<CURRENT>` 调用 `qp`，不含强杀、删锁或接受配置的路径。
+  - H2 `python -m qp_cli.winsvc install|uninstall|query|run` 目前是**非生产脚手架**，安装须显式 `--i-understand-scaffold`：
+    - 单一 `DEMAND_START` 服务，无故障恢复动作，只接受 `PRESHUTDOWN`（`sc stop` 被拒）；
+    - 已登记 H1 启动项、qp-exec 在跑或同名服务已存在时拒绝安装（rc 5）；
+    - 启动期间持续上报 `START_PENDING` 检查点，`run_exec` 就绪后才报 `RUNNING`；启动被拒以服务专用退出码报 `STOPPED`，绝不自动重启；
+    - `PRESHUTDOWN` 处理只置 `STOP_PENDING` 并唤醒独立线程，发出与 `qp down` 相同的审计 `shutdown`（原因 `os_preshutdown`）；
+    - `--preshutdown-ms` 默认 180000，范围 [30000, 600000]。
+  - 投入生产前须完成 Windows 现场核验：SCM PID 即调度器 PID、服务进程不在外层 Job、服务身份下的 DPAPI 秘钥投放、`PRESHUTDOWN` 时序与预算。
+
 **与 `qmt-gateway-web` 的切分（X2 上线门）**：
 - `qp-web` 仅提供到 Gateway Web 的外链，不反向代理、不共享凭据。
 - **生产环境禁止存在可访问、有效的 Gateway `order_loop` 写路径**（基线 `qmt-gateway@28ec12d` 不运行包含该路由的生产 Gateway Web），否则会以非 `qpx` 身份写入平台账户破坏单写者。由独立 Gateway 运维交付拒绝证据，平台只读核对。

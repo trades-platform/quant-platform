@@ -15,11 +15,12 @@ import pytest
 
 from qp_cli import procs, secrets
 from qp_cli.procs import bind_signatures, is_alive, process_create_us, terminate_verified, wait_gone
+from qp_cli.winsvc import scm as winsvc_scm
 from qp_exec.app import job
 from qp_web import offline
 
 Table = dict[str, tuple[tuple[Any, ...], Any]]
-_LIB_NAMES = {"_k32", "_kernel32", "_crypt32", "kernel32", "k32"}
+_LIB_NAMES = {"_k32", "_kernel32", "_crypt32", "kernel32", "k32", "_advapi32", "advapi32"}
 _PTR = ctypes.sizeof(ctypes.c_void_p)
 
 
@@ -44,6 +45,8 @@ MODULES: list[tuple[Any, Any]] = [
     (procs, procs.kernel32_signatures),
     (secrets, _secrets_table),
     (offline, offline.kernel32_signatures),
+    # One merged table per module: `_dll_calls` collects every DLL call of the module, whichever library it targets.
+    (winsvc_scm, winsvc_scm.advapi32_signatures),
 ]
 
 
@@ -72,6 +75,17 @@ def test_handles_and_pointers_are_pointer_width() -> None:
         assert ctypes.sizeof(sigs[name][0][0]) == _PTR, name
     assert [ctypes.sizeof(a) for a in k_job["AssignProcessToJobObject"][0]] == [_PTR, _PTR]
     assert ctypes.sizeof(k_job["SetInformationJobObject"][0][2]) == _PTR
+
+
+def test_service_control_handles_are_pointer_width() -> None:
+    sigs = winsvc_scm.advapi32_signatures()
+    for name in ("OpenSCManagerW", "CreateServiceW", "OpenServiceW", "RegisterServiceCtrlHandlerExW"):
+        assert ctypes.sizeof(sigs[name][1]) == _PTR, name
+    for name in ("CloseServiceHandle", "ChangeServiceConfig2W", "DeleteService", "QueryServiceStatusEx",
+                 "SetServiceStatus"):
+        assert ctypes.sizeof(sigs[name][0][0]) == _PTR, name
+    assert ctypes.sizeof(sigs["CreateServiceW"][0][0]) == _PTR
+    assert len(sigs["CreateServiceW"][0]) == 13
 
 
 def test_bind_signatures_sets_argtypes_and_restype_on_each_function() -> None:
