@@ -7,6 +7,14 @@ from qp_data.sources.base import (
     SourceRole,
     ensure_signal_only_roles,
 )
+from qp_data.sources.synthetic import (
+    Bar1m,
+    Reveal,
+    SyntheticInstrument,
+    SyntheticMarket,
+    SyntheticSource,
+    SyntheticSourceConfig,
+)
 from qp_data.sources.tickflow import (
     StdlibHttpTransport,
     TickFlowConfig,
@@ -15,11 +23,17 @@ from qp_data.sources.tickflow import (
 )
 
 __all__ = [
+    "Bar1m",
     "DataSourceError",
     "ExternalSignalSourceMixin",
     "ReferenceRoleForbiddenError",
+    "Reveal",
     "SourceRole",
     "StdlibHttpTransport",
+    "SyntheticInstrument",
+    "SyntheticMarket",
+    "SyntheticSource",
+    "SyntheticSourceConfig",
     "TickFlowConfig",
     "TickFlowSource",
     "TickFlowTransport",
