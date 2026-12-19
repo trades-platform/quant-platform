@@ -90,6 +90,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="instance id given by the supervising qp-exec (<boot_seq>:<n>); default <pid>:1",
     )
+    data_run.add_argument(
+        "--clock-offset-us",
+        type=int,
+        default=0,
+        help="sim env: run every clock at wall + offset (us); passed by qp-exec as --clock-offset-us=<n>",
+    )
 
     sec = wrapped.add_parser("secrets", help="manage secrets.toml entries (value read from stdin, never argv)")
     ss = sec.add_subparsers(dest="secrets_cmd", required=True)
@@ -216,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "data":
         from qp_cli.commands import data
 
-        return data.main_run(cfg, run_id=args.run_id)
+        return data.main_run(cfg, run_id=args.run_id, clock_offset_us=args.clock_offset_us)
     if args.cmd == "secrets":
         return _secrets(args, cfg.home)
     note(f"unknown command {args.cmd}")

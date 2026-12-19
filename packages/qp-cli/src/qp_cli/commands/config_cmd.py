@@ -214,9 +214,25 @@ SECTIONS: tuple[SectionDef, ...] = (
         "exec",
         (
             _k("calendar", "yyyymmdd[]", "2-X"),
-            _k("start", "hh:mm:ss", "2-X", default="09:30:00"),
+            _k(
+                "start",
+                "hh:mm:ss",
+                "2-X",
+                default="09:30:00",
+                note="qp.toml may also say 'wall' (sim clock = wall clock; trading_day must be today)",
+            ),
             _k("max_participation_bp", "int", "2-X", default=1000),
             _k("cancel_propagation_ms", "int", "2-X", default=1900),
+        ),
+        active_when=_SIM,
+    ),
+    SectionDef(
+        "sim.market",
+        "exec",
+        (
+            _k("seed", "int", "3", "CONTRACT", default=0, note="one synthetic path for qp-data and the sim exchange"),
+            _k("max_dev_bp", "int", "3", "CONTRACT", constraints={"min": 1, "max": 2000}, default=500),
+            _k("quote_interval_ms", "int", "3", "CONTRACT", constraints={"min": 100, "max": 60_000}, default=1000),
         ),
         active_when=_SIM,
     ),
@@ -244,7 +260,14 @@ SECTIONS: tuple[SectionDef, ...] = (
         "data",
         (
             _k("enabled", "bool", "2-X", scope="exec", default=False),
-            _k("source", "enum", "3", "SOURCE_SWITCH", constraints={"enum": ["none", "tickflow", "qmt"]}),
+            _k(
+                "source",
+                "enum",
+                "3",
+                "SOURCE_SWITCH",
+                constraints={"enum": ["none", "tickflow", "qmt", "sim"]},
+                note="'sim' (platform.env = 'sim' only) serves the [sim.market] synthetic path",
+            ),
             _k("calendar", "yyyymmdd[]", "3", "REFRESH_DEFECT"),
             _k("symbols", "symbol[]", "2-D", constraints={"max_items": 500, "unique": True}),
             _k("port", "int", "3", "TOPOLOGY", default=0),

@@ -181,7 +181,7 @@ adjust_modes = ["NONE"]        # 不写则沿用默认 ["NONE", "FRONT_RATIO"]
 ```toml
 [data]
 enabled = true
-source = "qmt"                               # "none" | "tickflow" | "qmt"
+source = "qmt"                               # "none" | "tickflow" | "qmt" | "sim"（仅仿真，§4.4）
 symbols = ["600519.SH"]
 
 [data.qmt]
@@ -298,3 +298,11 @@ M1 不部署独立指标服务器与告警套件，改由 `qp-exec` 内的**独�
 7. **下单前 Bar 不可食 & B1–B5 崩溃重启**（含立即单片单次提交 B2 窗口）：重启旧目标 `ABORTED{EXEC_RESTART}`、旧单清完、`last_run` 不自启；
 8. **多源切源防混拼 & `RefCache` 独占**：切源同发 `SOURCE_CHANGED + GAP` 不冻账户，`complete=False` 与 `require_single_source=True` 校验，`RefCache` 失效阻塞发单不回退外源。
 - **M1 同构验收**：固定输入双跑离线仿真，规范化意图序列（`StrategyTarget → TargetAck → OrderIntent/OrderRequest`）与期末各账本表快照逐条相等；实时纸面与 `qp replay` 逐输入回放归 M2。
+
+### 4.4 仿真行情 `data.source = "sim"`、`[sim.market]` 与时钟偏移
+- **一条确定性价格路径**：`qp_data.sources.synthetic.SyntheticMarket` 由 `[sim.market]`（`seed`（默认 0）、`max_dev_bp`（1..2000，默认 500，相对 `ref_px_e4` 的最大偏离）、`quote_interval_ms`（100..60000，默认 1000））、`sim.calendar` 与 `[[sim.instruments]]` 的价格网格（`ref_px_e4`/`tick_e4`/涨跌停）纯函数生成，同一份输入在 qp-data 与 qp-exec 两个进程里得到逐分钟相同的路径（`qp_cli.sim_market`）。它同时供给三处：qp-data 的 `SIGNAL` 报价与历史（`SyntheticSource`，`is_external=True`，只声明 `NONE` 复权）、qp-exec 的 `REFERENCE` 报价（`state_at(sym, now_sim)`：`bid = last`、`ask = last + tick`）、仿真交易所的 1m 执行 bar。
+- **配置约束**（`load_config` 拒绝即 `ConfigError`）：`data.source = "sim"` 只在 `platform.env = "sim"` 下有效；`data.symbols` 每项都必须是带 `ref_px_e4` 的 `[[sim.instruments]]`；`data.calendar` 必须等于 `sim.calendar`（两进程走同一交易日序列）；`platform.trading_day` 必须在 `sim.calendar` 内。`data_config_sha256` 的 `[data]` 子树此时多出 `sim = {seed, max_dev_bp, quote_interval_ms, calendar, instruments:[data.symbols 用到的子集]}`，改任一输入都会让 qp-data 显示待重启；`[sim.market]` 本身属 exec 作用域（Tier 3，不可网页改），也计入 `exec_config_sha256`。
+- **执行 bar 一次排定**：`build_sim` 启动时一次性把 `trading_day` 所有标的、`bar_end_us > t0` 的每根 1m bar（`complete=True`）交给 `SimExchange.schedule_bars`，`SimClock` 在各自 `bar_end_us` 触发撮合（§4.2 规则 2–4 不变）；驱动循环里不再逐分钟排定。挂在某分钟最高价的买单在该分钟 `bar_end_us` 成交。
+- **没有仿真行情就没有成交**：合成报价与执行 bar **只**在 `data.source = "sim"` 时启用；`none`/`tickflow`/`qmt` 下 qp-exec 仍推送 `ref_px_e4` 平价参考报价、不排任何执行 bar，仿真单因此永不成交，绝不凭与真实信号脱钩的假 bar 造成交。
+- **同一个仿真时钟**：qp-exec 的仿真时间是 `t0 = at_us(trading_day, sim.start)` 加上流逝的墙钟时间；`build_sim` 在进程生命周期内固定 `offset_us = t0 - wall0`，`build_ports` 先建仿真装配、再生成 qp-data 启动参数，并追加 `--clock-offset-us=<n>`（`=` 形式，负偏移不会被当成选项）。`qp data run` 解析它，路由、DataFeed 服务、维护与健康帧统一使用 `wall + offset` 时钟，因此 qp-data 封窗与 qp-exec 的健康过期判定落在同一时刻（`data_restart` 复用同一偏移）。偏移只对 `data.source ∈ {none, sim}` 生效；真实源收到非零偏移即 `BOOT_REFUSED`。
+- **真实源与 `sim.start = "wall"`**：`sim.start = "wall"` 让 `t0` 取墙钟当下（偏移 0），要求 `trading_day` 等于今天（否则 `ConfigError`）。仿真环境下 `data.source ∈ {tickflow, qmt}` 时，`qp exec run` 只在 `sim.start = "wall"` 且 `trading_day` 为今天时启动，否则 `build_ports` 拒绝并写 `boot_refusal.json`（`E_PORTS`，`BOOT_REFUSED`）；该检查不在 `load_config`，单独的 `load_config`/`qp data run` 不受影响。

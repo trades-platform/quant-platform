@@ -94,6 +94,7 @@ def test_schema_lists_every_section_with_tiers_locks_and_annotations(
         "[exec.monitor]",
         "[[exec.accounts]]",
         "[sim]",
+        "[sim.market]",
         "[[sim.instruments]]",
         "[data]",
         "[data.tickflow]",

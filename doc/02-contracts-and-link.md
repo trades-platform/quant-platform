@@ -241,6 +241,7 @@ class ExecProfile(QpStruct, kw_only=True):
 - `ExecControlPort`（`ports.control`）：**唯一方法 `freeze(scope: FreezeScope, reason: FreezeReason, evidence: Evidence) -> FreezeAck`**（`FreezeReason`: `EXTERNAL_DIFF | FORCED_LIQUIDATION | SELLABLE_ENCROACHED | UNEXPLAINED_DEBT | WATCHDOG | OPERATOR`）。
 - `MarketDataSource`（`ports.data_source`）：`caps() -> DataCaps`、`history(...)`、`subscribe_quotes(...)`、`dividend_factors(...)`，以及 `REFERENCE` 专属 `calendar(...)`、`instrument(...)`、`snapshot(...)`（携带外层 `age_ms`/`stale` 与 `ref_gen`）。`history(req)` 按 `req.adjust_mode` 向上游直取已复权的价格（平台从不本地复权），按 §6.4 门控拒绝的模式报 `E_ADJUST_UNSUPPORTED`，返回批次回显 `adjust_mode`；`dividend_factors(...)` 只作只读参考与锚日核对，qp-data 不缓存、不换算、不应用任何复权因子。
 - `DataFeed`（`ports.datafeed`）：策略进程消费的**只拉取**行情端口（仅 `bars(..., require_single_source=..., adjust_mode="NONE")`、`history(...)`（模式在 `req.adjust_mode` 里），受每次回调冻结快照 `(feed_instance, visible_seq)` 约束，不含 `subscribe`/`on_status`）；同模块提供策略只读日历 `SessionCalendar` 及**宿主专用**窗口订阅端口 `WindowFeed`（`subscribe_windows(...) -> WindowSubscription{ack: WindowSubscribeAck, close()}`、`calendar()`、`sessions(day)`，传递 `WindowClose` 与 `FeedStatus`，绝不暴露给策略）。qp-exec 侧交易参考仍由 `qp_exec.ref.RefCache` 直接经 `qpx` 的 `MarketDataSource` 订阅（03 §5）。
+- **时间戳不伪造**：`Quote.exch_ts_ms`、`Bar.bar_start_us/bar_end_us` 与成交 `trade_us` 只取产生它的那一刻本身（真实源的交易所时间，仿真源的仿真时钟时刻），永不改写为“现在”。仿真合成行情（`data.source = "sim"`，05 §4.4）的每笔报价都带其揭示时刻，开盘前没有成交就不发报价，收盘后重发的仍是最后一次揭示自己的时刻。
 
 ### 6.4 行情周期、复权模式与读错误码
 

@@ -45,14 +45,18 @@ it: only the Tier 2-D keys of `MANAGED_KEYS` may appear there, anything else mak
 
     [sim]
     calendar = ["20260401"]
-    start = "09:30:00"           # sim clock start (exchange local time) on trading_day
+    start = "09:30:00"           # sim clock start on trading_day (exchange time); "wall": now, trading_day = today
+    [sim.market]                 # the synthetic price path of data.source = "sim" (also drives sim fills)
+    seed = 0
+    max_dev_bp = 500             # 1..2000: max deviation from ref_px_e4
+    quote_interval_ms = 1000     # 100..60000: qp-data quote emission interval
     [[sim.instruments]]
     symbol = "600519.SH"; exchange = "SH"; inst_class = "MAIN"; tick_e4 = 100
-    up_limit_e4 = 110000; down_limit_e4 = 90000; lot = 100
+    up_limit_e4 = 110000; down_limit_e4 = 90000; lot = 100; ref_px_e4 = 100000
 
     [data]
     enabled = false              # spawn qp-data as a qp-exec child
-    source = "none"              # "none" | "tickflow" | "qmt"
+    source = "none"              # "none" | "tickflow" | "qmt" | "sim" (sim env only: [sim.market] path)
     calendar = ["20260401"]
     symbols = ["600519.SH"]
     [data.tickflow]
@@ -234,12 +238,25 @@ class ExecCfg:
 
 
 @dataclass(frozen=True, slots=True)
+class SimMarketCfg:
+    """`[sim.market]`: the deterministic synthetic price path behind `data.source = "sim"`."""
+
+    seed: int = 0
+    max_dev_bp: int = 500
+    quote_interval_ms: int = 1000
+
+
+SIM_START_WALL = "wall"
+
+
+@dataclass(frozen=True, slots=True)
 class SimCfg:
     calendar: tuple[str, ...]
-    start: str = "09:30:00"
+    start: str = "09:30:00"  # HH:MM:SS on trading_day, or "wall" (the wall clock now; trading_day must be today)
     instruments: tuple[InstrumentCfg, ...] = ()
     max_participation_bp: int = 1000
     cancel_propagation_ms: int = 1900
+    market: SimMarketCfg = field(default_factory=SimMarketCfg)
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,7 +309,7 @@ class QmtDataSectionCfg:
 @dataclass(frozen=True, slots=True)
 class DataCfg:
     enabled: bool = False
-    source: Literal["none", "tickflow", "qmt"] = "none"
+    source: Literal["none", "tickflow", "qmt", "sim"] = "none"
     calendar: tuple[str, ...] = ()
     symbols: tuple[str, ...] = ()
     port: int = 0
@@ -423,6 +440,7 @@ def config_tree(cfg: PlatformConfig) -> dict[str, Any]:
             "max_participation_bp": cfg.sim.max_participation_bp,
             "cancel_propagation_ms": cfg.sim.cancel_propagation_ms,
             "instruments": [dataclasses.asdict(i) for i in cfg.sim.instruments],
+            "market": dataclasses.asdict(cfg.sim.market),
         }
     return {
         "platform": {
@@ -473,6 +491,7 @@ def config_tree(cfg: PlatformConfig) -> dict[str, Any]:
                 "adjust_modes": None if data.tickflow_adjust_modes is None else list(data.tickflow_adjust_modes),
             },
             "qmt": qmt,
+            **({"sim": _data_sim_tree(cfg)} if data.source == "sim" else {}),
         },
         "web": {
             "port": cfg.web.port,
@@ -485,6 +504,29 @@ def config_tree(cfg: PlatformConfig) -> dict[str, Any]:
             "wheelhouse": str(cfg.deploy.wheelhouse),
             "host_wheels": str(cfg.deploy.host_wheels),
         },
+    }
+
+
+def sim_market_calendar(sim: SimCfg) -> tuple[str, ...]:
+    """The trading days the synthetic market walks (qp-data and qp-exec must derive the same path)."""
+    return tuple(sorted(set(sim.calendar)))
+
+
+def sim_source_instruments(cfg: PlatformConfig) -> tuple[InstrumentCfg, ...]:
+    """The `[sim].instruments` that `data.source = "sim"` serves: those listed in `data.symbols`."""
+    if cfg.sim is None:
+        return ()
+    wanted = set(cfg.data.symbols)
+    return tuple(i for i in cfg.sim.instruments if i.symbol in wanted)
+
+
+def _data_sim_tree(cfg: PlatformConfig) -> dict[str, Any]:
+    # Every input the qp-data synthetic source reads, so data_config_sha256 moves with any of them.
+    assert cfg.sim is not None  # noqa: S101 - data.source = "sim" is refused without [sim]
+    return {
+        **dataclasses.asdict(cfg.sim.market),
+        "calendar": list(sim_market_calendar(cfg.sim)),
+        "instruments": [dataclasses.asdict(i) for i in sim_source_instruments(cfg)],
     }
 
 
@@ -1034,6 +1076,56 @@ def _instruments(sim: Mapping[str, Any]) -> tuple[InstrumentCfg, ...]:
     return tuple(out)
 
 
+def _sim_start(sim: Mapping[str, Any], *, env: str, day: str) -> str:
+    start = _str(sim, "start", "09:30:00", where="sim")
+    if start == SIM_START_WALL:
+        if env == "sim" and day != today_exchange_day():
+            raise ConfigError(
+                f"sim.start = 'wall' runs the sim clock on the wall clock: platform.trading_day ({day}) must be today "
+                f"({today_exchange_day()})"
+            )
+        return start
+    if _HMS_RE.fullmatch(start) is None:
+        raise ConfigError("sim.start must be HH:MM:SS or 'wall'")
+    return start
+
+
+def _sim_market(sim: Mapping[str, Any]) -> SimMarketCfg:
+    mk = _table(sim, "market")
+    w = "sim.market"
+    seed = _int(mk, "seed", 0, where=w)
+    if not -(2**63) <= seed <= INT64_MAX:
+        raise ConfigError(f"{w}.seed must be a signed 64-bit integer")
+    out = SimMarketCfg(
+        seed=seed,
+        max_dev_bp=_int(mk, "max_dev_bp", 500, where=w),
+        quote_interval_ms=_int(mk, "quote_interval_ms", 1000, where=w),
+    )
+    if not 1 <= out.max_dev_bp <= 2000:
+        raise ConfigError(f"{w}.max_dev_bp must be in 1..2000")
+    if not 100 <= out.quote_interval_ms <= 60_000:
+        raise ConfigError(f"{w}.quote_interval_ms must be in 100..60000")
+    return out
+
+
+def _check_sim_source(sim: SimCfg, data: DataCfg, day: str) -> None:
+    """`data.source = "sim"`: qp-data and the sim exchange must walk one and the same synthetic path."""
+    priced = {i.symbol: i for i in sim.instruments if i.ref_px_e4 is not None}
+    for sym in data.symbols:
+        inst = priced.get(sym)
+        if inst is None:
+            raise ConfigError(
+                f"data.source 'sim': data.symbols entry {sym!r} is not a [[sim.instruments]] symbol with ref_px_e4"
+            )
+        assert inst.ref_px_e4 is not None  # noqa: S101 - filtered above
+        if inst.ref_px_e4 < 1:
+            raise ConfigError(f"data.source 'sim': sim.instruments {sym!r} ref_px_e4 must be >= 1")
+    if tuple(sorted(set(data.calendar))) != sim_market_calendar(sim):
+        raise ConfigError("data.source 'sim': data.calendar must equal sim.calendar (one synthetic day sequence)")
+    if day not in sim.calendar:
+        raise ConfigError(f"data.source 'sim': platform.trading_day {day} must be in sim.calendar")
+
+
 def _opt_str(t: Mapping[str, Any], key: str, *, where: str) -> str | None:
     val = t.get(key)
     if val is None:
@@ -1430,19 +1522,20 @@ def _build(
         sim = _table(doc, "sim")
         sim_cfg = SimCfg(
             calendar=_strs(sim, "calendar", where="sim") or (day,),
-            start=_str(sim, "start", "09:30:00", where="sim"),
+            start=_sim_start(sim, env=env, day=day),
             instruments=_instruments(sim),
             max_participation_bp=_int(sim, "max_participation_bp", 1000, where="sim"),
             cancel_propagation_ms=_int(sim, "cancel_propagation_ms", 1900, where="sim"),
+            market=_sim_market(sim),
         )
     data = _table(doc, "data")
     tick = _table(data, "tickflow")
-    source = _str(data, "source", "none", where="data")
-    if source not in ("none", "tickflow", "qmt"):
-        raise ConfigError("data.source must be 'none', 'tickflow' or 'qmt'")
+    source = _choice(data, "source", "none", ("none", "tickflow", "qmt", "sim"), where="data")
+    if source == "sim" and env != "sim":
+        raise ConfigError("data.source 'sim' is only valid with platform.env = 'sim'")
     data_cfg = DataCfg(
         enabled=bool(data.get("enabled", False)),
-        source="tickflow" if source == "tickflow" else "qmt" if source == "qmt" else "none",
+        source=cast(Literal["none", "tickflow", "qmt", "sim"], source),
         calendar=_strs(data, "calendar", where="data") or (sim_cfg.calendar if sim_cfg else (day,)),
         symbols=_strs(data, "symbols", where="data"),
         port=_int(data, "port", 0, where="data"),
@@ -1453,6 +1546,9 @@ def _build(
         tickflow_final_lag_ms=_tickflow_final_lag_ms(tick),
         tickflow_adjust_modes=_tickflow_adjust_modes(tick),
     )
+    if source == "sim":
+        assert sim_cfg is not None  # noqa: S101 - env == "sim" always builds [sim]
+        _check_sim_source(sim_cfg, data_cfg, day)
     _check_identity_collisions(exec_cfg, group, data_cfg)
     web = _table(doc, "web")
     dep = _table(doc, "deploy")

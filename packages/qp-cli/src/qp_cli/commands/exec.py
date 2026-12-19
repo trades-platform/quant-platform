@@ -8,6 +8,12 @@ Strategy children are launched from their sealed environment (`<qp_home>/envs/<e
 `<env python> -I -m qp_cli.host`; qp-data is launched as `python -I -m qp_cli data run` with its stdout as the
 ready/health control channel; its latest `health` frame feeds `runtime_info.data` and `data_subscribers`.
 
+Sim time is `t0 = at_us(trading_day, sim.start)` (or the wall clock now for `sim.start = "wall"`) plus elapsed wall
+time; the fixed `t0 - wall0` offset is handed to qp-data as `--clock-offset-us=<n>` so both processes share one
+clock. With `data.source = "sim"` the REFERENCE quotes and the exchange's 1m execution bars come from the
+`[sim.market]` synthetic path (`qp_cli.sim_market`); any other source keeps flat `ref_px_e4` quotes and no bars,
+so sim orders then never fill.
+
 In sim mode the out-of-band monitor (`qp_cli.monitoring.MonitorWiring`: reconciler + dead-man watchdog) runs
 on an independent observe-all `qpm` session over the same simulated counter.
 """
@@ -30,7 +36,7 @@ from typing import Any, cast
 
 from qp_cli import exitcodes
 from qp_cli.bootrefusal import archive_boot_refusal, write_boot_refusal
-from qp_cli.config import PlatformConfig
+from qp_cli.config import SIM_START_WALL, PlatformConfig, today_exchange_day
 from qp_cli.deploy.builder import env_python
 from qp_cli.output import note
 from qp_cli.secrets import SecretError, SecretResolver, SectionedSecrets, is_secret_ref
@@ -180,9 +186,16 @@ def journal_env_lookup(holder: dict[str, Any]) -> Callable[[SpawnRegistration], 
     return lookup
 
 
-def data_launch_spec(cfg: PlatformConfig) -> LaunchSpec:
+def data_launch_spec(cfg: PlatformConfig, *, clock_offset_us: int | None = None) -> LaunchSpec:
+    """`qp data run` argv; `clock_offset_us` (sim env) is passed as `--clock-offset-us=<n>`.
+
+    The `=` form keeps a negative offset from ever being parsed as an option.
+    """
+    argv: tuple[str, ...] = (sys.executable, "-I", "-m", "qp_cli", "data", "run", "--config", str(cfg.path))
+    if clock_offset_us is not None:
+        argv = (*argv, f"--clock-offset-us={clock_offset_us}")
     return LaunchSpec(
-        argv=(sys.executable, "-I", "-m", "qp_cli", "data", "run", "--config", str(cfg.path)),
+        argv=argv,
         cwd=cfg.home,
         crash_log=cfg.log_dir / "qp-data.crash.log",
     )
@@ -378,6 +391,13 @@ class SimWiring:
     clock: Callable[[], int]
     drivers: list[Driver] = field(default_factory=list)
     monitor_port: MonitorEventPort | None = None
+    # Fixed for the process lifetime: sim time = wall time + offset_us (handed to qp-data).
+    offset_us: int = 0
+    # The REFERENCE quotes the driver pushes at a sim instant.
+    quotes: Callable[[int], list[Quote]] = field(default=lambda _now: [])
+    sim_clock: Any = None
+    exchange: Any = None
+    market: Any = None  # SyntheticMarket when data.source == "sim"
 
 
 def build_sim(cfg: PlatformConfig, *, tick_s: float = 0.05) -> SimWiring:
@@ -396,7 +416,9 @@ def build_sim(cfg: PlatformConfig, *, tick_s: float = 0.05) -> SimWiring:
     sim = cfg.sim
     if sim is None:
         raise ValueError("[sim] section required in sim mode")
-    t0 = at_us(cfg.trading_day, sim.start)
+    wall0 = time.time_ns() // 1000
+    t0 = wall0 if sim.start == SIM_START_WALL else at_us(cfg.trading_day, sim.start)
+    offset_us = t0 - wall0
     clk = SimClock(t0)
     meta = _inst_meta(cfg)
     bcfg = SimBrokerConfig(
@@ -419,8 +441,35 @@ def build_sim(cfg: PlatformConfig, *, tick_s: float = 0.05) -> SimWiring:
     clk.add_pump(monitor.drain)
     ds = SimDataset(calendar=TradingCalendar(market="CN_A", days=tuple(sim.calendar)), instruments=meta)
     ref = SimMarketDataSource(ds, clk, roles=frozenset({"REFERENCE"}))
-    wall0 = time.time_ns() // 1000
-    priced_px = [(i.symbol, i.ref_px_e4, i.tick_e4) for i in sim.instruments if i.ref_px_e4 is not None]
+    priced = [i for i in sim.instruments if i.ref_px_e4 is not None]
+    market: Any = None
+    if cfg.data.source == "sim":
+        from qp_cli.sim_market import bars_after, build_market, reference_quote
+
+        market = build_market(cfg, priced)
+        # Every remaining 1m bar of the day, once: the SimClock fires each at its bar_end_us.
+        ex.schedule_bars(bars_after(market, [i.symbol for i in priced], cfg.trading_day, t0))
+
+        def quotes(now_sim: int) -> list[Quote]:
+            out = (reference_quote(market, i.symbol, i.tick_e4, now_sim) for i in priced)
+            return [q for q in out if q is not None]
+    else:
+
+        def quotes(now_sim: int) -> list[Quote]:
+            return [
+                Quote(
+                    symbol=i.symbol,
+                    exch_ts_ms=now_sim // 1000,
+                    recv_us=now_sim,
+                    last_e4=i.ref_px_e4,
+                    bid_px_e4=(i.ref_px_e4,),
+                    ask_px_e4=(i.ref_px_e4 + i.tick_e4,),
+                    source="sim",
+                    src_gen=0,
+                )
+                for i in priced
+                if i.ref_px_e4 is not None
+            ]
 
     symbols = [i.symbol for i in sim.instruments]
 
@@ -435,24 +484,36 @@ def build_sim(cfg: PlatformConfig, *, tick_s: float = 0.05) -> SimWiring:
                 with contextlib.suppress(Exception):
                     await rt.c.ref.ensure_instruments(symbols)
                     await rt.c.ref.subscribe(symbols)
-            if rt.started and priced_px and now_sim - last_quote >= 1_000_000:
+            if rt.started and priced and now_sim - last_quote >= 1_000_000:
                 last_quote = now_sim
-                for sym, px, tick in priced_px:
-                    q = Quote(
-                        symbol=sym,
-                        exch_ts_ms=now_sim // 1000,
-                        recv_us=now_sim,
-                        last_e4=px,
-                        bid_px_e4=(px,),
-                        ask_px_e4=(px + tick,),
-                        source="sim",
-                        src_gen=0,
-                    )
+                for q in quotes(now_sim):
                     with contextlib.suppress(Exception):
                         await rt.c.ref.on_quote(q)
             await asyncio.sleep(tick_s)
 
-    return SimWiring(port, ref, clk.now_us, [drive], monitor)
+    return SimWiring(
+        port,
+        ref,
+        clk.now_us,
+        [drive],
+        monitor,
+        offset_us=offset_us,
+        quotes=quotes,
+        sim_clock=clk,
+        exchange=ex,
+        market=market,
+    )
+
+
+def check_sim_data_clock(cfg: PlatformConfig) -> None:
+    """A real data source in sim env must share the wall clock: only `sim.start = "wall"` on today keeps offset 0."""
+    if cfg.data.source not in ("tickflow", "qmt") or cfg.sim is None:
+        return
+    if cfg.sim.start != SIM_START_WALL or cfg.trading_day != today_exchange_day():
+        raise ValueError(
+            f"data.source {cfg.data.source!r} in sim env needs sim.start = 'wall' and platform.trading_day = today "
+            f"({today_exchange_day()}): real quotes run on the wall clock, the sim clock would not"
+        )
 
 
 def monitor_factory(cfg: PlatformConfig, port: MonitorEventPort, *, start: str = "STORED") -> MonitorFactory:
@@ -504,18 +565,25 @@ def build_ports(
 ) -> tuple[RuntimePorts, Callable[[], int] | None, list[Driver], DataHealth]:
     health = DataHealth()
     use_data = cfg.data.enabled if with_data is None else with_data
+    sim: SimWiring | None = None
+    offset: int | None = None
+    if cfg.is_sim:
+        check_sim_data_clock(cfg)
+        # Built before the qp-data launch spec: its fixed clock offset is part of the qp-data argv.
+        sim = build_sim(cfg)
+        if cfg.data.source in ("none", "sim"):
+            offset = sim.offset_us
     data_kw: dict[str, Any] = {}
     if use_data:
         maint = StdinMaintPort()
         data_kw = {
-            "data_launch": data_launch_spec(cfg),
+            "data_launch": data_launch_spec(cfg, clock_offset_us=offset),
             "data_channel": make_data_channel(health, maint),
             "data_health": health,
             "data_maint": maint,
         }
     strat_launcher = launcher or EnvLauncher(cfg.home, cfg.log_dir, journal_env_lookup(holder))
-    if cfg.is_sim:
-        sim = build_sim(cfg)
+    if sim is not None:
         if sim.monitor_port is not None:
             data_kw["monitor_factory"] = monitor_factory(cfg, sim.monitor_port, start="EARLIEST")
         ports = RuntimePorts(
