@@ -11,8 +11,10 @@ after W may fill on -- the first bar with `bar_start >= order time`, i.e. [W+1m,
 low at or below the limit (the window close). The first trade is therefore at W+2m (`FIRST_FILL_US`), pinned by the
 pure-compute oracle `test_sim_constants_fill_within_two_bars`.
 
-The environment install is offline by default (`uv pip install --offline`, the locked `msgspec` served from the
-local uv cache with its hash still required); with QP_NET_TESTS=1 it is the plain online install.
+The end-to-end run is opt-in (about 3.5 minutes of wall clock, real subprocesses): set QP_SIM_E2E=1 for an offline
+environment install (`uv pip install --offline`: the locked `msgspec` must already be in the local uv cache as an
+index download -- `uv sync --locked` alone does not put it there -- its hash still required), or QP_NET_TESTS=1 for
+the plain online install. The pure-compute oracle always runs.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+import pytest
 from typing_extensions import override
 
 from qp_broker_sim import SimBrokerPort
@@ -162,6 +165,10 @@ class _CacheInstaller(UvInstaller):
 
 def _offline() -> bool:
     return os.environ.get("QP_NET_TESTS") != "1"
+
+
+def _e2e_enabled() -> bool:
+    return os.environ.get("QP_SIM_E2E") == "1" or not _offline()
 
 
 def _release(out: Path) -> dict[str, Any]:
@@ -323,6 +330,10 @@ def test_sim_constants_fill_within_two_bars(tmp_path: Path) -> None:
     assert FIRST_FILL_US <= at_us(DAY, "09:35:00") < DEADLINE_US
 
 
+@pytest.mark.skipif(
+    not _e2e_enabled(),
+    reason="slow sim full-stack e2e: set QP_SIM_E2E=1 (offline, locked wheels in the uv cache) or QP_NET_TESTS=1",
+)
 def test_sma_cross_trades_on_the_sim_market_end_to_end(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()
