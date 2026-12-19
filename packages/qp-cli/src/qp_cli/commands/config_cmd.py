@@ -124,6 +124,7 @@ SECTIONS: tuple[SectionDef, ...] = (
             _k("ctl_port", "int", "3", "TOPOLOGY", constraints={"min": 0, "max": 65535}, default=0),
             _k("broker_factory", "import_ref", "3", "CODE_ENTRY"),
             _k("reference_factory", "import_ref", "3", "CODE_ENTRY"),
+            _k("monitor_factory", "import_ref", "3", "CODE_ENTRY", note="live: required (no monitor opt-out)"),
             _k("refuse_outer_job", "bool", "3", "SAFETY_SWITCH"),
             _k("enabled_algos", "string[]", "2-X", default=["DirectLimit"]),
             _k("max_strategies", "int", "3", "NOT_ENFORCED", default=16, not_enforced_by_exec=True),
@@ -164,6 +165,29 @@ SECTIONS: tuple[SectionDef, ...] = (
             _k("url", "url", "3", "OUTBOUND"),
             _k("secret", "secret_ref", "3", "SECRET", ref_section="exec"),
         ),
+    ),
+    *(
+        SectionDef(
+            f"exec.{name}",
+            "exec",
+            (
+                _k("url", "url", "3", "OUTBOUND", note=note),
+                _k("secret", "secret_ref", "3", "SECRET", ref_section="exec"),
+                _k("seq_store", "path", "3", "TOPOLOGY", default=f"<exec.db dir>/{prefix}.seq.json"),
+                _k("channel_mode", "enum", "3", "CHANNEL_SECURITY", constraints={"enum": ["multiplexed", "split"]}),
+                _k(
+                    "channel_binding",
+                    "enum",
+                    "3",
+                    "CHANNEL_SECURITY",
+                    constraints={"enum": ["required", "allow_none"]},
+                ),
+            ),
+        )
+        for name, prefix, note in (
+            ("broker", "qpx", "read by qp_cli.factories.qmt:broker"),
+            ("monitor", "qpm", "default [exec.broker].url; the secret is never inherited"),
+        )
     ),
     SectionDef(
         "exec.accounts",

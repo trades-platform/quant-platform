@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.unit.cli.conftest import LIVE_EDIT
 
 from qp_cli.config import ConfigError, load_config
 from qp_cli.main import main
@@ -49,6 +50,7 @@ def test_sim_section_in_live_config_is_a_warning_not_an_error(
     tmp_path: Path, write_sim_config: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = _write(tmp_path, write_sim_config, 'env = "sim"', 'env = "live"')
+    path.write_text(path.read_text().replace(*LIVE_EDIT, 1))
     cfg = load_config(path)
     assert len(cfg.warnings) == 1 and "[sim]" in cfg.warnings[0]
     assert main(["down", "--config", str(path), "--web-only"]) == 0

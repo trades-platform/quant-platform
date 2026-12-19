@@ -33,7 +33,7 @@ from qp_cli.bootrefusal import archive_boot_refusal, write_boot_refusal
 from qp_cli.config import PlatformConfig
 from qp_cli.deploy.builder import env_python
 from qp_cli.output import note
-from qp_cli.secrets import SecretResolver, SectionedSecrets, is_secret_ref
+from qp_cli.secrets import SecretError, SecretResolver, SectionedSecrets, is_secret_ref
 from qp_contracts.ctl.actions import DataMaintParams
 from qp_contracts.enums import AccountType, InstrumentClass, OrderBiz
 from qp_contracts.link.messages import FeedEndpoint
@@ -76,12 +76,29 @@ def journal_domain(cfg: PlatformConfig) -> ExecDomain:
     return ExecDomain(cfg.exec.broker_id, cfg.exec.gateway_id, cfg.exec.identity)
 
 
+def exec_secret_refs(cfg: PlatformConfig) -> dict[str, str | None]:
+    """Every `[exec]` value that may be a `secret://exec/...` reference, by config key."""
+    ex = cfg.exec
+    refs: dict[str, str | None] = {
+        "exec.alerts.webhook_url": ex.webhook_url,
+        "exec.alerts.heartbeat_url": ex.heartbeat_url,
+        "exec.reference.secret": ex.reference_secret,
+    }
+    for key in ("broker", "monitor"):
+        sess = getattr(ex, key)
+        if sess is not None:
+            refs[f"exec.{key}.secret"] = sess.secret
+            refs[f"exec.{key}.zmq.client_secret_key"] = None if sess.zmq is None else sess.zmq.client_secret_key
+    return refs
+
+
 def exec_secrets(cfg: PlatformConfig) -> SecretResolver | None:
     """`[exec]` only. A config that references a secret without a secrets file is a boot refusal."""
     if cfg.secrets_path.exists():
         return SectionedSecrets(cfg.secrets_path, sections={"exec"})
-    if any(v is not None and is_secret_ref(v) for v in (cfg.exec.webhook_url, cfg.exec.heartbeat_url)):
-        raise FileNotFoundError(f"{cfg.secrets_path.name} is required but missing")
+    used = [k for k, v in exec_secret_refs(cfg).items() if v is not None and is_secret_ref(v)]
+    if used:
+        raise FileNotFoundError(f"{cfg.secrets_path.name} is required but missing (referenced by {', '.join(used)})")
     return None
 
 
@@ -450,11 +467,28 @@ def monitor_factory(cfg: PlatformConfig, port: MonitorEventPort, *, start: str =
     return lambda rt: MonitorWiring(rt, port, opts)
 
 
+def live_monitor_factory(cfg: PlatformConfig, make_port: Callable[[int], MonitorEventPort]) -> MonitorFactory:
+    """The live monitor: its port is built per boot from the journal's boot sequence (`Journal.boot_seq`)."""
+    from qp_cli.monitoring import MonitorOptions, MonitorWiring
+
+    opts = MonitorOptions(
+        exec_owner=cfg.exec.identity,
+        monitor_identity=cfg.exec.monitor_identity,
+        trading_day=cfg.trading_day,
+        start="STORED",
+    )
+    return lambda rt: MonitorWiring(rt, make_port(rt.journal.boot_seq), opts)
+
+
 def _load_factory(spec: str) -> Callable[..., Any]:
     mod_name, _, attr = spec.partition(":")
     if not mod_name or not attr:
         raise ValueError(f"factory {spec!r} must be 'module:function'")
-    fn: object = getattr(importlib.import_module(mod_name), attr, None)
+    try:
+        module = importlib.import_module(mod_name)
+    except ImportError as exc:
+        raise ValueError(f"factory {spec!r} cannot be imported: {exc}") from None
+    fn: object = getattr(module, attr, None)
     if not callable(fn):
         raise ValueError(f"factory {spec!r} is not callable")
     return cast(Callable[..., Any], fn)
@@ -492,10 +526,16 @@ def build_ports(
             **data_kw,
         )
         return ports, sim.clock, sim.drivers, health
-    if cfg.exec.broker_factory is None or cfg.exec.reference_factory is None:
-        raise ValueError("live mode needs [exec].broker_factory and [exec].reference_factory")
-    broker_fn = _load_factory(cfg.exec.broker_factory)
-    reference = _load_factory(cfg.exec.reference_factory)(cfg, resolver)
+    ex = cfg.exec
+    if ex.broker_factory is None or ex.reference_factory is None or ex.monitor_factory is None:
+        raise ValueError("live mode needs [exec].broker_factory, reference_factory and monitor_factory")
+    broker_fn = _load_factory(ex.broker_factory)
+    reference = _load_factory(ex.reference_factory)(cfg, resolver)
+    # Eager phase: secrets and the monitor session are validated now, so a bad monitor config refuses the boot.
+    make_monitor = _load_factory(ex.monitor_factory)(cfg, resolver)
+    if not callable(make_monitor):
+        raise ValueError(f"monitor_factory {ex.monitor_factory!r} must return a callable (boot_seq -> port)")
+    data_kw["monitor_factory"] = live_monitor_factory(cfg, make_monitor)
     ports = RuntimePorts(
         reference=reference,
         broker_factory=lambda boot: broker_fn(cfg, resolver, boot),
@@ -533,8 +573,15 @@ async def run_exec(
     # ExecRuntime.start takes exec.db.lock before it writes exec.status.json (STARTING): a refused second instance
     # never clobbers the live instance's status file.
     holder: dict[str, Any] = {}
-    runtime_cfg = build_exec_runtime_config(cfg, resolver)
-    ports, clock, drivers, _health = build_ports(cfg, resolver, holder, launcher=launcher)
+    try:
+        runtime_cfg = build_exec_runtime_config(cfg, resolver)
+        ports, clock, drivers, _health = build_ports(cfg, resolver, holder, launcher=launcher)
+    except (ValueError, OSError, SecretError) as exc:
+        # A factory, secret or port assembly failure is a boot refusal, never a traceback (exec.db untouched).
+        msg = f"{type(exc).__name__}: {exc}"
+        note(f"qp-exec boot refused: ports: {msg}")
+        write_boot_refusal(cfg, "E_PORTS", msg)
+        return exitcodes.BOOT_REFUSED
     rt = ExecRuntime(runtime_cfg, ports, clock=clock) if clock is not None else ExecRuntime(runtime_cfg, ports)
     holder["runtime"] = rt
     stop_evt = stop or asyncio.Event()

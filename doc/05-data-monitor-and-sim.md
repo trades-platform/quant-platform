@@ -202,6 +202,22 @@ secret = "secret://exec/qmt_reference_secret"
 ```
 
 - **身份与命名空间**：`qp-data` 用独立 `SIGNAL` 身份 `qpd-data-<execution_group>`；`qp-exec` 的 `REFERENCE` 身份由 `[exec.reference].identity` 显式声明（默认 `qpd-<execution_group>`），唯一取值函数是 `qp_cli.config.reference_identity_of(cfg)`。`qpd-data-` 前缀专供 `SIGNAL`：`load_config()` 在所有 env 下拒绝以 `data-` 开头的 `execution_group`、拒绝以 `qpd-data-` 开头的 reference 身份；`exec.identity`、`exec.monitor_identity`、`reference_identity_of(cfg)` 与 `data.qmt.identity` 任意两者相同即 `ConfigError`。最终唯一性由网关 `gateway.yaml` 的 `strategy_id` 唯一键兜底。
+- **实盘 broker / monitor 工厂**：`[exec].broker_factory = "qp_cli.factories.qmt:broker"` 以 `(cfg, resolver, boot_seq)` 构造 `QmtBrokerPort`（身份 `exec.identity` 即 `qpx-<group>`，读 `[exec.broker]` 的 `url`、`secret`、`seq_store`（默认 `<exec.db 目录>/qpx.seq.json`）、`channel_*` 与 `[exec.broker.tls|zmq]`）。`[exec].monitor_factory = "qp_cli.factories.qmt:monitor"` 两阶段：`build_ports` 时以 `(cfg, resolver)` 立即解析秘钥并校验 `QmtMonitorConfig`（`qpm-` 前缀、身份与 `seq_store` 均独立于 `qpx`），出错即拒启；返回的 `make(boot_seq)` 在开库后按 `Journal.boot_seq` 构造 `QmtMonitorEventPort`。`[exec.monitor].url` 缺省继承 `[exec.broker].url`（同一网关，不同身份/口令/序号存储），`secret` 必须显式配置、绝不继承。所有秘钥只取 `secrets.toml` 的 `[exec]` 段。实盘三个工厂缺一不可（见 04 §1）。
+
+```toml
+[exec]
+broker_factory = "qp_cli.factories.qmt:broker"
+reference_factory = "qp_cli.factories.qmt:reference"
+monitor_factory = "qp_cli.factories.qmt:monitor"
+[exec.broker]
+url = "tcp://127.0.0.1:9000"
+secret = "secret://exec/qmt_exec_secret"
+# seq_store = "data/qpx.seq.json"; channel_mode / channel_binding; [exec.broker.tls] / [exec.broker.zmq]
+[exec.monitor]
+secret = "secret://exec/qmt_monitor_secret"    # 必填，不继承 broker
+# url 缺省 = [exec.broker].url；seq_store 缺省 data/qpm.seq.json（须与 broker、exec.db 不同）
+```
+
 - **reference 工厂契约**：`[exec].reference_factory` 以 `(cfg, resolver)` 调用；内置 `qp_cli.factories.qmt:reference` 只用 `reference_identity_of(cfg)` 作会话身份（角色仅 `REFERENCE`，账户取 `[[exec.accounts]]`）。第三方工厂**必须**同样使用 `reference_identity_of(cfg)`，否则加载期防撞检查失效。
 - **独立秘钥与最小权限**：`qp-data` 只解密 `secrets.toml` 的 `[data]` 段，解不开 `[exec]` 交易区秘钥；`[data.qmt].secret` 必须是 `secret://data/...`，严禁复用 `secret://exec/...`。网关只读类方法不校验 `can_trade` 且会话至少要 1 个账户，所以该身份不能做到与账户完全无关：口令泄露时最坏只暴露 `accounts` 里那 1 个账户的只读信息。
 - **装配**：`qp_cli` 组装 `QmtDataConfig(roles={"SIGNAL"})` + `QmtMarketDataSource`，以 `register_source(is_external=False, role="SIGNAL", make_active=True, exclusive_role=True)` 注册——声明了 `SIGNAL` 以外角色的源直接拒绝，`qp-data` 永不承担 `REFERENCE`。七周期、`120m`←`60m` 上卷与 `NONE`/`FRONT_RATIO` 门控同 §2.6（`adjust_modes` 与 `M1_ADJUST_MODES` 取交集）。`router.close()` 先关报价订阅，再逐个关闭全部已注册源（单个失败不跳过其余）。
@@ -232,6 +248,8 @@ secret = "secret://exec/qmt_reference_secret"
 ## 3. `qp_monitor`：进程内独立对账器与机外死人开关
 
 ### 3.1 独立 `qpm` 会话、限额调度与三层异常检测
+
+实盘由 `[exec].monitor_factory` 装配（必填，见 §2.7）。监控启动失败时 qp-exec 发 CRITICAL 告警并按 1/2/5/10/30 s（封顶）退避重试直到启动或停机；未运行期间 `health()` 为不健康（`monitor not started`，死人开关心跳随之失效），`runtime_info.recon.obs` 报 `STALE`（只有未配置监控时才是 `DISABLED`），绝不显示假绿。
 
 `qp_monitor` 仅接收 `MonitorEventPort`（绑定独立 `qpm-<execution_group>` 会话与独立 `seq_store`）、`LedgerReadPort` 与 `ExecControlPort`（仅 `freeze`），绝不触碰 Actor 内部状态，且每事件循环拍按上限消费 `qpm` 回调并让出，异常被捕获隔离绝不取消写者。
 

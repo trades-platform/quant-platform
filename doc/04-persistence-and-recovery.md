@@ -17,6 +17,7 @@
 3. **两阶段 `UnitOfWork`**：所有写操作在单个短事务（`BEGIN IMMEDIATE`）内完成，事务内严禁 `await` 或网络 I/O；仅 `COMMIT` 成功后依次触发内存投影更新与网络发送。任何 `sqlite3.Error` 或 `OSError` 立即关闭全部账户交易门（`FROZEN`）并告警。
 4. **身份强绑定**：`exec_meta` 持久化 `broker_id`、`gateway_id`、`exec_identity`（`qpx-<execution_group>`）、`db_id`、`boot_seq`、`current_trading_day`；握手验签后若 `hello_ack.gateway_id != exec_meta.gateway_id` 立即按 B5 拒启。
 5. **只读隔离**：外部进程（含 `qp-web` 与 CLI）**严禁直接打开 `exec.db`/WAL 或 `seq_store`**；一切只读查询经 `qp-ctl/1` 由 qp-exec 从不可变内存快照或内部独立只读连接（`mode=ro` + `PRAGMA query_only=ON`，有界超时）提供。
+6. **实盘启动前置条件（fail-closed）**：`env = "live"` 时 `load_config` 要求 `[exec]` 同时配置 `broker_factory`、`reference_factory` 与 `monitor_factory`（不提供关闭监控的选项），`exec.monitor_identity` 以 `qpm-` 开头，`[exec.broker].seq_store`、`[exec.monitor].seq_store` 与 `exec.db` 三者解析后的路径互不相同，内置 QMT 工厂所需的 `url`/`secret` 齐全且秘钥均为 `secret://exec/...` 引用。`qp exec run` 在开库前装配端口：任一工厂导入或校验失败、秘钥不可解（含 `secrets.toml` 缺失）都以 `BOOT_REFUSED`（`run/boot_refusal.json` 的 `E_PORTS` / `E_SECRETS`）拒启，`exec.db` 不被触碰。监控工厂分两阶段：装配时立即校验 `qpm` 会话配置，端口在开库后按 `Journal.boot_seq` 构建。
 
 ## 2. 可执行 SQLite WAL Schema（`PRAGMA user_version = 1`）
 

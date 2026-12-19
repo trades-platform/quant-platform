@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.unit.cli.conftest import LIVE_EDIT
 
 from qp_cli.commands import config_write as cw
 from qp_cli.commands.account import pending_acceptance
@@ -120,7 +121,7 @@ def test_overlay_is_conditional_on_source_and_env(tmp_path: Path, write_sim_conf
     sim = _cfg(tmp_path / "sim", write_sim_config, extra="")
     (tmp_path / "sim" / "qp.managed.toml").write_bytes(b"schema_ver = 1\n[data.tickflow]\nfinal_lag_ms = 5\n")
     assert load_config(sim).managed_inactive == ("data.tickflow.final_lag_ms",)
-    live = _cfg(tmp_path / "live", write_sim_config, extra="", edits=(('env = "sim"', 'env = "live"'),))
+    live = _cfg(tmp_path / "live", write_sim_config, extra="", edits=(('env = "sim"', 'env = "live"'), LIVE_EDIT))
     (tmp_path / "live" / "qp.managed.toml").write_bytes(b'schema_ver = 1\n[sim]\nstart = "10:00:00"\n')
     assert load_config(live).managed_inactive == ("sim.start",)
 
@@ -398,7 +399,7 @@ def test_revert_schema_ver_repairs_an_overlay_that_omits_it(tmp_path: Path, writ
 
 
 def test_rollback_scope_data_never_undoes_an_exec_scope_write(tmp_path: Path, write_sim_config: Any) -> None:
-    path = _cfg(tmp_path, write_sim_config, edits=(('env = "sim"', 'env = "live"'),))
+    path = _cfg(tmp_path, write_sim_config, edits=(('env = "sim"', 'env = "live"'), LIVE_EDIT))
     managed = tmp_path / "qp.managed.toml"
     managed.write_bytes(b'schema_ver = 1\n[sim]\nstart = "10:00:00"\n')
     assert load_config(path).managed_inactive == ("sim.start",)
