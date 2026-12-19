@@ -22,6 +22,16 @@ uv run python tools/ci_gates.py --all
 uv run pytest
 ```
 
+### 发布策略 wheelhouse
+
+```bash
+# 宿主运行时 wheel -> host/，策略 wheel + 带哈希锁文件 -> 顶层，离线三方 wheel -> deps/（doc/06 §5.1）
+uv run python tools/release_wheelhouse.py --out <qp_home>/wheelhouse \
+    --platform win_amd64 --platform manylinux_2_17_x86_64 --python-version 3.12
+# 无网络时可跳过三方 wheel 下载（之后只能联网构建环境）
+uv run python tools/release_wheelhouse.py --out <qp_home>/wheelhouse --no-deps-download
+```
+
 ### `qmt-gateway-sdk` 本地叠加联调
 
 禁止提交 `.vendor/` 或本地 `path` 源（`ci_gates --check lock` 强制拦截），采用零改动叠加模式：

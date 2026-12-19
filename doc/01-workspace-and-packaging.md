@@ -23,7 +23,7 @@ quant-platform/
                     frontend/           # React + TS + Vite 前端源码与 package-lock.json（node_modules/ 已 gitignore，严禁提交）
   schemas/                    # qp_link.schema.json、qp_ctl.schema.json、book_config.schema.json（msgspec 生成）
   golden/                     # 契约黄金向量（money、rules、wire、link、ctl、lifecycle）
-  tools/                      # ci_gates.py、qp_boot.py、build_venvs.py、gen_*_golden.py
+  tools/                      # ci_gates.py、qp_boot.py、build_venvs.py、gen_*_golden.py、release_wheelhouse.py
   deploy/windows/             # H1 登录启动项脚本与运维薄壳（qp up / qp down / qp status / qp logs）
   tests/                      # unit/ property/ contract/ sim/ integration/ web/
   .vendor/                    # 本地联调用的 SDK wheel（已 gitignore，禁止提交）
@@ -240,6 +240,8 @@ forbidden_modules = ["qp_web", "starlette", "uvicorn", "h11", "anyio"]
 | **不可变版本化 `venv-qp`** | `<qp_home>/app/<ver>/` | `qp-contracts`、`qp-exec`、`qp-broker-qmt`（含锁定 `qmt-gateway-sdk`）、`qp-data`（含 `tickflow` extra）、`qp-monitor`、`qp-cli`、`qp-web[server]`（以及按需的 `qp-broker-sim`） | 运行 `qp-web`、`qp-exec`、`qp-data` 与部署工具本体；**不含 `qp-strategies` 及任何 `quant_platform.strategies` 入口**。运行期间永不原地 sync/升级；升级 Web 或平台 = 新装 `<qp_home>/app/<new_ver>/`，通过 `qp-ctl` `hello` 协议次版本核对兼容性 |
 | **不可变封存策略环境 `envs/<env_id>/`** | `<qp_home>/envs/<env_id>/` | 宿主运行时（`qp-contracts` + 无 extra `qp-data` + `--no-deps` 安装的 `qp-cli`）+ 静态策略 wheel 及其 `<wheel>.lock.txt` 完整锁定依赖 | 仅供 `describe`、`check-params` 与策略宿主使用；**不含 `qmt-gateway-sdk`、`qp-exec`、`qp-broker-*`、`qp-monitor`、`qp-web`、外部数据源 SDK**。按完整输入摘要寻址，运行中永不修改（构建流程见 06 §5） |
 | **`venv-gw`**（仅 G4） | 独立测试路径 | 完整 `qmt-gateway` + 模拟 Agent，不含任何 `qp_*` 或 SDK | 仅由集成测试经 `QP_GW_PYTHON` 启动 Gateway 子进程 |
+
+策略环境的全部输入（宿主运行时 wheel、策略 wheel、`<wheel>.lock.txt`、离线三方 wheel）由发布工具 `tools/release_wheelhouse.py` 一次产出到 `<qp_home>/wheelhouse/{*.whl, *.whl.lock.txt, host/, deps/}`（详见 06 §5.1）。
 
 ### 4.2 统一启动入口 `qp_boot.py`（`-I -S`、单一加载根）
 

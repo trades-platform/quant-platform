@@ -236,7 +236,12 @@ sequenceDiagram
 
 ### 5.1 静态 wheelhouse 与创建向导
 
-- **代码静态、配置动态**：`packages/qp-strategies` 在发布阶段打成静态 wheel 及完整带哈希依赖清单 `<wheel>.lock.txt`，一并放进 `<qp_home>/wheelhouse/`。生产机不保留策略源码；Web 不编辑代码、不打 wheel、不生成锁文件。策略包内部结构推迟设计，本平台仅依赖统一接口契约（02 §5）。
+- **代码静态、配置动态**：`packages/qp-strategies` 在发布阶段打成静态 wheel 及完整带哈希依赖清单 `<wheel>.lock.txt`，一并放进 `<qp_home>/wheelhouse/`。生产机不保留策略源码；Web 不编辑代码、不打 wheel、不生成锁文件。示例策略：`qp_strategies.sma_cross`（入口点 `sma_cross`）；本平台仅依赖统一接口契约（02 §5）。
+- **发布工具 `tools/release_wheelhouse.py`**（开发机执行，`uv run python tools/release_wheelhouse.py --out <qp_home>/wheelhouse [--strategy-package qp-strategies] [--platform win_amd64 --platform manylinux_2_17_x86_64] [--python-version 3.12] [--no-deps-download]`）产出 wheelhouse 布局 `wheelhouse/{*.whl, *.whl.lock.txt, host/, deps/}`：
+  - `host/`：宿主运行时 wheel（`qp-contracts`、`qp-data`、`qp-cli`），以 `SOURCE_DATE_EPOCH` = HEAD 提交时间可复现构建；先构建到 `.host-<pid>` 暂存目录，再整体替换 `host/`（旧目录先改名、暂存改名就位、再删旧目录），保证每个宿主包恰好一个 wheel（`qp deploy build-env` 默认取 `host/*.whl` 全部）；
+  - 顶层：策略 wheel 及其锁文件。锁 = `uv export --frozen --no-dev --no-emit-workspace` 对策略包与 `qp-data` 的并集（按规范化名去重），**不含工作区包**（它们以本地宿主 wheel 提供、优先于锁，哈希计入 `env_id`）；写出后用 `qp_cli.deploy.wheelhouse.load_lock` 自检（逐行锁版本 + 哈希、无选项行），当前即 `msgspec==… --hash=…`；
+  - `deps/`：离线三方 wheel，按每个 `--platform` 执行 `pip download --only-binary :all: --no-deps --platform P --python-version V --implementation cp -r <lock>`，每个文件的 SHA-256 必须命中锁内哈希，否则失败退出。放在子目录使其不出现在 `qp deploy list` 与网页向导；带环境标记（marker）的未来依赖可能需要按平台分别解析（当前仅 `msgspec`）；
+  - 结束时在 stdout 输出 JSON 汇总（各 wheel 与 SHA-256、锁 SHA-256、`deps/` 文件）。
 - **8 步向导**：① 选 wheel 与 `entry_point`（只读 zipfile 元数据不执行策略代码）并填 `strategy_id` → ② 备环境（已封存复用，否则调用 `qp deploy build-env`）→ ③ 按 `(env_id, wheel_sha256, entry_point)` 三元组读取 `describe.json`（含 `api_version`、是否提供 `trigger_plan`、已实现能力及默认参数下的只读计划）生成参数表单，由该封存环境执行 `check-params` 做参数校验、触发计划规范化与能力核对（返回规范化计划、`plan_hash`、错误与警告；页面旁侧**只读展示触发计划**，无编辑触发入口与新增写动作）→ ④ 按 `BookConfig` Schema 填路由/资本/算法/配额 → ⑤ `strat_validate`（无副作用）→ ⑥ 登记 `strat_deploy` → ⑦ 激活 `strat_switch` → ⑧ 启动 `strat_start`（⑥⑦⑧ 为三次独立确认；启动确认框提示今日已过定点触发不补）。
 - **向导草稿、指纹作废与 ⑥⑦⑧ 独立状态机**：
   - 草稿按 `sessionStorage` 键 `qp.web.wizard.v1:${mode}:${strategy_id|'new'}:${db_id}:${boot_seq}` 严格隔离；进入步骤 ② 时先查 `GET /api/deploy/jobs` 重挂在途构建任务；**恢复草稿后永不自动提交**。
@@ -246,7 +251,7 @@ sequenceDiagram
 ### 5.2 不可变环境 `envs/<env_id>/` 6 阶段构建顺序（Rev3 定稿）
 
 - **工具统一**：Web 与 CLI 均通过子进程调用 `qp_cli.deploy`（`qp deploy build-env`），qp-exec 永不参与构建。
-- **强制锁文件**：缺 `<wheel>.lock.txt` 或任一项缺哈希一律拒绝；支持联网（`--require-hashes`）或显式离线（`--offline --no-index --find-links <wheelhouse> --only-binary :all: --require-hashes`）。
+- **强制锁文件**：缺 `<wheel>.lock.txt` 或任一项缺哈希一律拒绝；支持联网（`--require-hashes`）或显式离线（`--offline --no-index --find-links <wheelhouse> [--find-links <wheelhouse>/deps] --only-binary :all: --require-hashes`，`deps/` 存在时才追加）。
 - **完整内容寻址**：`env_id = sha256(规范化{构建规则版本, Python 实现/版本/ABI, 平台标签, 策略 wheel SHA-256, 宿主运行时全部 wheel SHA-256, 锁文件 SHA-256})`——任一输入变化均生成新 `env_id`；全部输入相同时可原样重建。
 - **跨进程互斥与 6 阶段顺序**：全程持有系统级文件锁 `envs/.lock-<env_id>`（拿锁后才清理残余临时目录 `envs/.tmp-<env_id>-<pid>/`）：
 
