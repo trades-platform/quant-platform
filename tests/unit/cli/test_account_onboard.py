@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import json
@@ -402,7 +403,13 @@ MONITOR_SECRET = "synthetic-monitor-7f3a9c"  # noqa: S105 - synthetic test fixtu
 
 
 @pytest.fixture
-def monitor_cfg(tmp_path: Path, write_sim_config: Any) -> PlatformConfig:
+def monitor_cfg(tmp_path: Path, write_sim_config: Any, monkeypatch: pytest.MonkeyPatch) -> PlatformConfig:
+    from qp_cli import secrets as qp_secrets
+
+    # The plaintext secrets.toml below is refused on Windows (DPAPI only); read it with the POSIX rules on every
+    # platform, still through the real SectionedSecrets (same pattern as test_secrets.py).
+    posix_store = functools.partial(qp_secrets.SectionedSecrets, platform="linux", check_permissions=lambda _p: None)
+    monkeypatch.setattr(qp_secrets, "SectionedSecrets", posix_store)
     path = write_sim_config(tmp_path)
     secrets_path = tmp_path / "secrets.toml"
     secrets_path.write_text("[exec]\nqpm_secret = " + json.dumps(MONITOR_SECRET) + "\n")
@@ -583,10 +590,10 @@ def test_discover_errors_never_echo_the_secret(
 
 
 def test_catalog_config_uses_the_monitor_session(monitor_cfg: PlatformConfig, tmp_path: Path) -> None:
+    from qp_cli import secrets as qp_secrets
     from qp_cli.factories.qmt import catalog_config
-    from qp_cli.secrets import SectionedSecrets
 
-    store = SectionedSecrets(monitor_cfg.secrets_path, sections=("exec",))
+    store = qp_secrets.SectionedSecrets(monitor_cfg.secrets_path, sections=("exec",))  # POSIX rules (monitor_cfg)
     cat = catalog_config(monitor_cfg, store)
     assert (cat.identity, cat.url, cat.gateway_id) == ("qpm-g1", "tcp://127.0.0.1:7201", monitor_cfg.exec.gateway_id)
     assert cat.identity == monitor_cfg.exec.monitor_identity and cat.secret == MONITOR_SECRET
