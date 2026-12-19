@@ -102,10 +102,18 @@ class Installer(Protocol):
 
 
 def install_argv(uv: str, python: Path, plan: InstallPlan) -> list[str]:
-    """`uv pip install` with the full lock, hashes required, no resolution (--no-deps), never editable."""
+    """`uv pip install` with the full lock, hashes required, no resolution (--no-deps), never editable.
+
+    Offline, third-party wheels come from `<wheelhouse>/deps` (written by `tools/release_wheelhouse.py`) when that
+    directory exists; keeping them out of the top level keeps them out of `qp deploy list`.
+    """
     argv = [uv, "pip", "install", "--python", str(python), "--require-hashes", "--no-deps", "--no-config"]
     if plan.mode == "offline":
-        argv += ["--offline", "--no-index", "--find-links", str(plan.wheelhouse), "--only-binary", ":all:"]
+        argv += ["--offline", "--no-index", "--find-links", str(plan.wheelhouse)]
+        deps = plan.wheelhouse / "deps"
+        if deps.is_dir():
+            argv += ["--find-links", str(deps)]
+        argv += ["--only-binary", ":all:"]
     argv += ["-r", str(plan.requirements)]
     return argv
 

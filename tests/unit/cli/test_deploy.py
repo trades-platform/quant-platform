@@ -102,6 +102,21 @@ def test_install_argv_offline_carries_every_required_flag(tmp_path: Path) -> Non
     assert "--offline" not in install_argv("uv", tmp_path / "py", online)
 
 
+def test_install_argv_offline_adds_the_deps_dir_only_when_present(tmp_path: Path) -> None:
+    wh = tmp_path / "wh"
+    wh.mkdir()
+    plan = InstallPlan(tmp_path / "r.txt", "offline", wh)
+
+    def find_links(argv: list[str]) -> list[str]:
+        return [argv[i + 1] for i, a in enumerate(argv) if a == "--find-links"]
+
+    assert find_links(install_argv("uv", tmp_path / "py", plan)) == [str(wh)]
+    (wh / "deps").mkdir()
+    assert find_links(install_argv("uv", tmp_path / "py", plan)) == [str(wh), str(wh / "deps")]
+    online = InstallPlan(plan.requirements, "online", wh)
+    assert find_links(install_argv("uv", tmp_path / "py", online)) == []
+
+
 class FakeInstaller:
     """Creates a venv-shaped tree and unpacks the hashed direct-reference wheels into site-packages."""
 
