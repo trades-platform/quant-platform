@@ -119,7 +119,7 @@ export function ExecConfigEditor({ st, w }: { st: ConfigState; w: ExecWriter }) 
   return (
     <div className="flex flex-col gap-3" data-testid="exec-config-editor">
       <p className="qp-note-line">
-        下调资金上限低于已激活策略的分配时，qp-exec 启动会以 BOOT_REFUSED 拒绝（原因见启动拒绝回显）；模拟环境下资金上限同时决定模拟柜台初始现金。
+        资金上限低于已激活策略分配时 qp-exec 会拒绝启动；模拟环境下即模拟柜台初始现金。
       </p>
       <div className="qp-table-wrap" tabIndex={0} role="region" aria-label="Tier 2-X 执行配置">
         <table className="qp-table table-fixed w-full min-w-[960px]">

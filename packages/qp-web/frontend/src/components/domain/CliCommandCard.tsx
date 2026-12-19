@@ -45,7 +45,7 @@ export function cliCommand(spec: CliCommandSpec): string {
   }
 }
 
-export const CLI_COPY_NOTE = '复制非执行：网页只复制命令文本，不会代为执行；请在本机终端替换高亮的占位参数后运行。';
+export const CLI_COPY_NOTE = '复制非执行：替换高亮占位后在终端运行';
 
 export type CliCommandCardProps = {
   readonly title: string;

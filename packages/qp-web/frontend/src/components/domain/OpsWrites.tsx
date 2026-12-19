@@ -212,7 +212,6 @@ export function ShutdownAction({ views }: { views: Views }) {
               <p className="m-0">
                 进入 DRAINING：写入 SHUTDOWN 暂停、撤销全部挂单并核验清空后执行根自停；策略不会自动恢复。
               </p>
-              <p className="m-0">只提供排空停机（qp-exec 没有强制停机动作）；DRAINING 期间可中止停机。</p>
             </Summary>
           }
           write={{ route: 'shutdown', params: (reason) => ({ reason: reason ?? '' }), views, onSettled }}
@@ -298,7 +297,6 @@ export function DataRestartAction({ testId = 'write-data-restart' }: { testId?: 
           disabledReason={changed}
           summary={
             <Summary>
-              <p className="m-0">按 run_id 重启行情进程；重启期间行情中断，依赖行情的派单会暂缓直到恢复。</p>
               <DataRestartImpact items={subs.data?.items ?? null} more={subs.data?.next_cursor != null} stale={subs.stale} />
             </Summary>
           }

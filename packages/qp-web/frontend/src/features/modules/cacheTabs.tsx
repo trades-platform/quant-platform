@@ -245,13 +245,15 @@ function SeriesList<T extends InspectTier>({
 
 // ---------------------------------------------------------------- cached rows (cache-direct read)
 
+const TIER_LABEL: Readonly<Record<InspectTier, string>> = { HISTORY: '历史缓存', LIVE: '当日实时', STAGING: '盘后暂存', PREFIX: '当日已定稿' };
+
 type RowsLine = DataBarRow & { readonly publish_seq: string | null };
 
 const DAY_STATE: Readonly<Record<CachedDayMeta['state'], ReactNode>> = {
-  CACHED: <StatusDot tone="ok" text="CACHED" />,
-  STAGED: <StatusDot tone="ok" text="STAGED" />,
-  EVICTED: <StatusPill kind="STALE" text="EVICTED（仅摘要）" />,
-  ABSENT: <StatusDot tone="muted" text="ABSENT" />,
+  CACHED: <StatusDot tone="ok" text="已缓存" />,
+  STAGED: <StatusDot tone="ok" text="暂存" />,
+  EVICTED: <StatusPill kind="STALE" text="已淘汰（仅摘要）" />,
+  ABSENT: <StatusDot tone="muted" text="无数据" />,
 };
 
 const DAY_COLUMNS: ColumnDef<CachedDayMeta, unknown>[] = [
@@ -259,13 +261,13 @@ const DAY_COLUMNS: ColumnDef<CachedDayMeta, unknown>[] = [
   { accessorKey: 'state', header: '状态', cell: (c) => DAY_STATE[c.row.original.state] },
   { accessorKey: 'rows', header: '行', enableSorting: false, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.rows} /> },
   { accessorKey: 'gaps', header: '缺口', enableSorting: false, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.gaps} /> },
-  { accessorKey: 'digest_hex', header: '块摘要', enableSorting: false, cell: (c) => (c.row.original.digest_hex ? <code>{c.row.original.digest_hex}</code> : dash) },
-  { accessorKey: 'anchor_day', header: 'anchor_day', enableSorting: false, cell: (c) => c.row.original.anchor_day ?? '—' },
+  { accessorKey: 'digest_hex', header: '摘要', enableSorting: false, cell: (c) => (c.row.original.digest_hex ? <code>{c.row.original.digest_hex}</code> : dash) },
+  { accessorKey: 'anchor_day', header: '复权基准日', enableSorting: false, cell: (c) => c.row.original.anchor_day ?? '—' },
 ];
 
 const SEQ_COLUMN: ColumnDef<RowsLine, unknown> = {
   id: 'publish_seq',
-  header: 'publish_seq',
+  header: '发布序号',
   enableSorting: false,
   meta: { numeric: true },
   cell: (c) => <Num value={c.row.original.publish_seq} />,
@@ -289,7 +291,7 @@ export function CachedRowsPanel({ tier, params, onClose }: { tier: InspectTier; 
       detail={read.detail}
       asOfUs={read.env?.as_of_us ?? null}
       onRetry={read.reload}
-      badge={<span className="qp-section-count">缓存直读 · 不读穿</span>}
+      badge={<span className="qp-section-count">仅读缓存，不向上游拉取</span>}
       actions={
         <Button size="sm" onClick={onClose} aria-label="关闭缓存行">
           <UiIcon icon={X} size={14} />
@@ -299,16 +301,14 @@ export function CachedRowsPanel({ tier, params, onClose }: { tier: InspectTier; 
       {body ? (
         <div className="flex flex-col gap-3">
           <p className="m-0 flex flex-wrap gap-x-4 text-[13px]" data-testid="cached-rows-meta">
+            <span>{TIER_LABEL[body.tier]}</span>
             <span>
-              层 <code>{body.tier}</code>
+              复权 <code>{body.adjust_mode}</code>
             </span>
             <span>
-              adjust_mode <code>{body.adjust_mode}</code>
+              复权基准日 <code>{body.batch.anchor_day ?? '—'}</code>
             </span>
-            <span>
-              anchor_day <code>{body.batch.anchor_day ?? '—'}</code>
-            </span>
-            {body.cut_us ? <span>前缀截止 {ts(body.cut_us)}</span> : null}
+            {body.cut_us ? <span>截止时刻 {ts(body.cut_us)}</span> : null}
             <span>
               行 <code>{lines.length}</code> · 缺口 <code>{body.batch.gaps.length}</code>
             </span>
@@ -319,7 +319,7 @@ export function CachedRowsPanel({ tier, params, onClose }: { tier: InspectTier; 
             columns={body.publish_seqs ? [SEQ_COLUMN, ...ROW_COLUMNS] : ROW_COLUMNS}
             getRowId={(r) => r.bar_start_us}
             label="缓存行"
-            emptyText={ranged ? '这些日没有缓存行（EVICTED / ABSENT 日只有状态；缓存直读从不向上游拉取）' : '没有缓存行'}
+            emptyText="没有缓存行"
           />
         </div>
       ) : null}
@@ -329,7 +329,7 @@ export function CachedRowsPanel({ tier, params, onClose }: { tier: InspectTier; 
 
 // ---------------------------------------------------------------- history tab
 
-const guardCell = (g: HistorySeriesRow['guard']) => (g === null ? dash : g === 'VERIFIED' ? <StatusDot tone="ok" text="VERIFIED" /> : <StatusPill kind="WARN" text="PROVISIONAL" />);
+const guardCell = (g: HistorySeriesRow['guard']) => (g === null ? dash : g === 'VERIFIED' ? <StatusDot tone="ok" text="已核验" /> : <StatusPill kind="WARN" text="暂定" />);
 
 function historyColumns(onOpen: (r: HistorySeriesRow) => void): ColumnDef<HistorySeriesRow, unknown>[] {
   return [
@@ -342,29 +342,29 @@ function historyColumns(onOpen: (r: HistorySeriesRow) => void): ColumnDef<Histor
     { accessorKey: 'gaps', header: '缺口', enableSorting: false, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.gaps} /> },
     { accessorKey: 'first_day', header: '首日', enableSorting: false, cell: (c) => c.row.original.first_day ?? '—' },
     { accessorKey: 'last_day', header: '末日', enableSorting: false, cell: (c) => c.row.original.last_day ?? '—' },
-    { accessorKey: 'anchor_day', header: 'anchor_day', enableSorting: false, cell: (c) => c.row.original.anchor_day ?? '—' },
+    { accessorKey: 'anchor_day', header: '复权基准日', enableSorting: false, cell: (c) => c.row.original.anchor_day ?? '—' },
     {
       accessorKey: 'lru_rank',
-      header: 'LRU 名次',
+      header: '淘汰顺位',
       enableSorting: false,
       meta: { numeric: true },
       cell: (c) =>
         c.row.original.lru_rank === null ? (
-          <span className="qp-muted" title="已全部淘汰，只剩逐日摘要：没有 LRU 名次">
+          <span className="qp-muted" title="已全部淘汰，只剩逐日摘要">
             —（仅剩摘要）
           </span>
         ) : (
           <Num value={c.row.original.lru_rank} />
         ),
     },
-    { accessorKey: 'guard', header: '锚日守卫', enableSorting: false, cell: (c) => guardCell(c.row.original.guard) },
+    { accessorKey: 'guard', header: '复权基准', enableSorting: false, cell: (c) => guardCell(c.row.original.guard) },
     {
       id: 'open',
       header: '序列',
       enableSorting: false,
       cell: (c) => {
         const r = c.row.original;
-        return <OpenButton label="逐日块" onClick={() => onOpen(r)} testId={`history-open-${r.symbol}-${r.period}-${r.adjust_mode}`} />;
+        return <OpenButton label="逐日缓存" onClick={() => onOpen(r)} testId={`history-open-${r.symbol}-${r.period}-${r.adjust_mode}`} />;
       },
     },
   ];
@@ -376,12 +376,12 @@ function blockColumns(onRows: (day: string) => void): ColumnDef<HistoryBlockRow,
     {
       accessorKey: 'state',
       header: '状态',
-      cell: (c) => (c.row.original.state === 'CACHED' ? <StatusDot tone="ok" text="CACHED" /> : <StatusPill kind="STALE" text="EVICTED（仅摘要）" />),
+      cell: (c) => (c.row.original.state === 'CACHED' ? <StatusDot tone="ok" text="已缓存" /> : <StatusPill kind="STALE" text="已淘汰（仅摘要）" />),
     },
     { accessorKey: 'rows', header: '行', enableSorting: false, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.rows} /> },
     { accessorKey: 'gaps', header: '缺口', enableSorting: false, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.gaps} /> },
-    { accessorKey: 'digest_hex', header: '块摘要', enableSorting: false, cell: (c) => <code>{c.row.original.digest_hex}</code> },
-    { accessorKey: 'anchor_day', header: 'anchor_day', enableSorting: false, cell: (c) => c.row.original.anchor_day ?? '—' },
+    { accessorKey: 'digest_hex', header: '摘要', enableSorting: false, cell: (c) => <code>{c.row.original.digest_hex}</code> },
+    { accessorKey: 'anchor_day', header: '复权基准日', enableSorting: false, cell: (c) => c.row.original.anchor_day ?? '—' },
     {
       id: 'rows-open',
       header: '缓存行',
@@ -448,7 +448,7 @@ function SeriesPanel({ sourceId, symbol, period, adjust, deep }: { sourceId: str
     <div className="qp-stack">
       <InspectShell
         testId="series-panel"
-        title={`逐日块 · ${symbol} ${period} ${adjust}`}
+        title={`逐日缓存 · ${symbol} ${period} ${adjust}`}
         icon={CalendarDays}
         state={shellState(read, (b) => b.items.length === 0)}
         errorCode={read.errorCode}
@@ -463,7 +463,7 @@ function SeriesPanel({ sourceId, symbol, period, adjust, deep }: { sourceId: str
           </>
         }
         actions={
-          <nav className="qp-pager" aria-label="逐日块分页">
+          <nav className="qp-pager" aria-label="逐日缓存分页">
             <Button size="sm" disabled={stack.length === 0} onClick={() => setStack((s) => s.slice(0, -1))}>
               上一页
             </Button>
@@ -477,7 +477,7 @@ function SeriesPanel({ sourceId, symbol, period, adjust, deep }: { sourceId: str
         }
       >
         {period === '1d' ? <DailyRangeForm key={`${start}-${end}`} start={start ?? ''} end={end ?? ''} onRead={openRows} /> : null}
-        {page && page.items.length > 0 ? <DataTable data={page.items} columns={blockColumns((day) => openRows(day, day))} getRowId={(b) => b.day} label="逐日块" /> : null}
+        {page && page.items.length > 0 ? <DataTable data={page.items} columns={blockColumns((day) => openRows(day, day))} getRowId={(b) => b.day} label="逐日缓存" /> : null}
       </InspectShell>
       {rowsOk ? (
         <CachedRowsPanel
@@ -507,9 +507,6 @@ export function HistoryTab({ sourceId, deep }: { sourceId: string; deep: DeepLin
   return (
     <div className="qp-stack">
       <section className="qp-panel-quiet qp-subsection" aria-label="历史缓存筛选">
-        <p className="qp-module-quiet">
-          {sourceId} 在 HistoryStore 中的序列（含已全部淘汰、只剩摘要的序列）。时点快照，只在打开、查询、翻页或刷新时读取；不读穿、不触碰 LRU。
-        </p>
         <FilterForm withAdjust onApply={setFilter} testId="history-filter" />
       </section>
       <SeriesList
@@ -540,7 +537,7 @@ function liveColumns(onOpen: (r: LiveSeriesRow) => void): ColumnDef<LiveSeriesRo
     { id: 'last', header: '末窗结束', enableSorting: false, cell: (c) => ts(c.row.original.last_end_us) },
     {
       id: 'seq',
-      header: 'publish_seq',
+      header: '发布序号',
       enableSorting: false,
       cell: (c) =>
         c.row.original.min_publish_seq === null ? (
@@ -578,12 +575,12 @@ export function LiveTab({ sourceId, summary, deep }: { sourceId: string; summary
   if (bound !== sourceId) {
     return (
       <p className="qp-module-quiet" role="status" data-testid="live-gate">
-        当日实时 Live(D) 不按行情源分区，只在当前绑定的 SIGNAL 源页展示（当前绑定：{bound ?? '无'}）。
+        当日实时只在绑定的 SIGNAL 源页展示（当前绑定：{bound ?? '无'}）。
         {bound ? (
           <>
             {' '}
             <Link to={`${dataSourceHref(bound)}?tab=live`} className="qp-section-link">
-              前往 {bound} 的当日实时
+              前往 {bound}
             </Link>
           </>
         ) : null}
@@ -596,7 +593,6 @@ export function LiveTab({ sourceId, summary, deep }: { sourceId: string; summary
   return (
     <div className="qp-stack">
       <section className="qp-panel-quiet qp-subsection" aria-label="当日实时筛选">
-        <p className="qp-module-quiet">当日已封窗口（含每行 publish_seq 与逐行来源）。只读：没有任何操作按钮；时点快照，不随事件刷新。</p>
         <FilterForm withAdjust={false} onApply={setFilter} testId="live-filter" />
       </section>
       <SeriesList
@@ -606,9 +602,9 @@ export function LiveTab({ sourceId, summary, deep }: { sourceId: string; summary
         columns={liveColumns((r) => deep.set({ symbol: r.symbol, period: r.period }))}
         getRowId={(r) => `${r.symbol}|${r.period}`}
         testId="live-series"
-        title="当日实时 Live(D) 序列"
+        title="当日实时序列"
         icon={Radio}
-        emptyText="Live(D) 中没有匹配的序列"
+        emptyText="暂无当日实时序列"
       />
       {rowsOk ? <CachedRowsPanel key={`${symbol}|${period}`} tier="LIVE" params={{ symbol, period }} onClose={() => deep.set({ symbol: null, period: null })} /> : null}
     </div>
@@ -625,7 +621,7 @@ function stagingColumns(onOpen: (r: StagingBlockRow) => void): ColumnDef<Staging
     { accessorKey: 'adjust_mode', header: '复权' },
     { accessorKey: 'rows', header: '行', enableSorting: false, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.rows} /> },
     { accessorKey: 'gaps', header: '缺口', enableSorting: false, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.gaps} /> },
-    { accessorKey: 'digest_hex', header: '块摘要', enableSorting: false, cell: (c) => <code>{c.row.original.digest_hex}</code> },
+    { accessorKey: 'digest_hex', header: '摘要', enableSorting: false, cell: (c) => <code>{c.row.original.digest_hex}</code> },
     {
       id: 'open',
       header: '行',
@@ -640,7 +636,7 @@ function prefixColumns(onOpen: (r: PrefixSeriesRow) => void): ColumnDef<PrefixSe
     { accessorKey: 'symbol', header: '标的', cell: (c) => <code>{c.row.original.symbol}</code> },
     { accessorKey: 'period', header: '周期' },
     { accessorKey: 'day', header: '日期', cell: (c) => <code>{c.row.original.day}</code> },
-    { id: 'cut', header: '前缀截止', enableSorting: false, cell: (c) => ts(c.row.original.cut_us) },
+    { id: 'cut', header: '截止时刻', enableSorting: false, cell: (c) => ts(c.row.original.cut_us) },
     { accessorKey: 'rows', header: '行', enableSorting: false, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.rows} /> },
     { accessorKey: 'gaps', header: '缺口', enableSorting: false, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.gaps} /> },
     {
@@ -668,16 +664,15 @@ export function StagingTab({ sourceId, deep }: { sourceId: string; deep: DeepLin
   const rows = stagingRows(sourceId, deep);
   return (
     <div className="qp-stack">
-      <p className="qp-module-quiet">盘后暂存块（等待次日转正的不复权整日块）与当日前缀（已定稿的当日前段）。只读，时点快照。</p>
       <SeriesList
         tier="STAGING"
         params={{ source_id: sourceId }}
         columns={stagingColumns((r) => deep.set({ kind: 'STAGING', symbol: r.symbol, period: r.period, adjust: r.adjust_mode, day: r.day }))}
         getRowId={(r) => `${r.symbol}|${r.period}|${r.adjust_mode}|${r.day}`}
         testId="staging-blocks"
-        title="暂存块"
+        title="盘后暂存"
         icon={Archive}
-        emptyText="没有暂存块"
+        emptyText="没有盘后暂存"
       />
       <SeriesList
         tier="PREFIX"
@@ -685,9 +680,9 @@ export function StagingTab({ sourceId, deep }: { sourceId: string; deep: DeepLin
         columns={prefixColumns((r) => deep.set({ kind: 'PREFIX', symbol: r.symbol, period: r.period, adjust: null, day: null }))}
         getRowId={(r) => `${r.symbol}|${r.period}`}
         testId="prefix-series"
-        title="当日前缀"
+        title="当日已定稿"
         icon={Scissors}
-        emptyText="没有当日前缀"
+        emptyText="没有当日已定稿数据"
       />
       {rows ? (
         <CachedRowsPanel

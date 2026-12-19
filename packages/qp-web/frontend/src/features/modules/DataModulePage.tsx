@@ -1,4 +1,4 @@
-import { CalendarClock, Clock3, DatabaseZap, Gauge, RadioTower, SearchCode, ServerCog, Wrench } from 'lucide-react';
+import { CalendarClock, Clock3, DatabaseZap, Gauge, RadioTower, ServerCog, Wrench } from 'lucide-react';
 import { Link } from 'react-router';
 
 import { DataTable } from '@/components/domain/DataTable';
@@ -25,7 +25,6 @@ import {
   SourceCapsTable,
   sourcesTruncatedBadge,
   SummaryClockRows,
-  summaryLine,
   SummaryPanel,
   SummaryRefresh,
 } from './summaryPanels';
@@ -55,7 +54,6 @@ export function DataModulePage() {
           </Link>
         }
         title="qp-data 内部"
-        sub={summaryLine(summary)}
         actions={<SummaryRefresh summary={summary} />}
       />
 
@@ -82,10 +80,10 @@ export function DataModulePage() {
                   rows={[
                     ['进程', <ProcBadge state={d.data.proc_state} />],
                     ['run_id', d.data.run_id ? <code>{d.data.run_id}</code> : null],
-                    ['DataFeed', d.data.feed_addr ? <code>{d.data.feed_addr}</code> : null],
-                    ['feed_instance', d.data.feed_instance ? <code>{d.data.feed_instance}</code> : null],
+                    ['行情服务地址', d.data.feed_addr ? <code>{d.data.feed_addr}</code> : null],
+                    ['实例', d.data.feed_instance ? <code>{d.data.feed_instance}</code> : null],
                     [
-                      'config_sha256',
+                      '配置指纹',
                       d.data.config_sha256 ? <code title={d.data.config_sha256}>{sha12(d.data.config_sha256)}</code> : null,
                     ],
                     ['行情源', <Num value={`${d.data.sources.length}`} />],
@@ -104,7 +102,7 @@ export function DataModulePage() {
           ) : null}
         </ViewFrame>
 
-        <SummaryPanel summary={summary} testId="data-clock" title="读锚与序号" icon={Clock3}>
+        <SummaryPanel summary={summary} testId="data-clock" title="交易日与序号" icon={Clock3}>
           {(body) => <SummaryClockRows body={body} />}
         </SummaryPanel>
 
@@ -118,11 +116,10 @@ export function DataModulePage() {
 
         <SubscribersSection />
 
-        <SubSection testId="data-read-through" icon={SearchCode} title="读穿查询（K 线探查）" stale={false}>
-          <p className="qp-module-quiet">只查当前绑定的 SIGNAL 源；缓存缺块时可能触发上游拉取，并计入近期读取集。</p>
+        <div data-testid="data-read-through">
           {/* Mounted once its defaults are known: a later remount would drop a query the operator already started. */}
           {webSettings.loaded ? <DataBarExplorer defaults={webSettings.doc?.settings ?? null} /> : <Skeleton rows={2} label="读取查询默认值" />}
-        </SubSection>
+        </div>
 
         <section className="qp-panel-quiet" aria-label="操作" data-testid="data-ops">
           <div className="qp-section-head">

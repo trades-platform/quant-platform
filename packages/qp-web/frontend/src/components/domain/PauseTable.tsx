@@ -79,7 +79,7 @@ export const PAUSE_COLUMNS: ColumnDef<PauseRow, unknown>[] = [
   { accessorKey: 'kind', header: '种类', cell: (c) => <PauseKindBadge kind={c.row.original.kind} /> },
   {
     accessorKey: 'pause_ver',
-    header: 'ver',
+    header: '版本',
     sortingFn: decSortingFn,
     meta: { numeric: true },
     cell: (c) => <Num value={c.row.original.pause_ver} />,

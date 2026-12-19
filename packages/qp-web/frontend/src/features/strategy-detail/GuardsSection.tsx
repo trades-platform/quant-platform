@@ -153,7 +153,7 @@ export function GuardsSection({ d }: { d: StrategyDetailData }) {
         ]}
       />
       <p className="m-0 text-xs text-[var(--fg-3)]" data-testid="crash-log-note">
-        崩溃日志：当前视图不供给，请在主机上查看该 run_id 的日志。
+        崩溃日志请在主机上按 run_id 查看
       </p>
     </DetailSection>
   );

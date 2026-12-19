@@ -95,11 +95,11 @@ export function AccountOnboarding() {
           <div className="qp-stack" data-testid="onboard-discovery">
             <p className="qp-note-line">
               {state.gateway_discovery.state === 'UNOBSERVED' ? (
-                <StatusPill kind="UNOBSERVED" text="UNOBSERVED（待网关 #40 发现接口接入）" />
+                <StatusPill kind="UNOBSERVED" text="UNOBSERVED" />
               ) : (
                 <StatusPill kind={state.gateway_discovery.state === 'OK' ? 'OK' : 'WARN'} text={state.gateway_discovery.state} />
               )}
-              <span>网关自动发现待 qmt-gateway#40 接入；可人工填报账户发起同一审批流。</span>
+              <span>网关自动发现</span>
             </p>
             {state.gateway_discovery.items.length > 0 ? (
               <div className="qp-table-wrap" tabIndex={0} role="region" aria-label="网关已映射未托管账户">

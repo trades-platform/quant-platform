@@ -48,8 +48,8 @@ function RestoredBanner({ w }: { w: WizardState }) {
       <UiIcon icon={History} size={16} />
       <span className="font-semibold">草稿恢复</span>
       <span>
-        已从本浏览器会话恢复未提交草稿（上次停在 {circled(r.step)} {STEP_TITLE[r.step]}）。恢复后不会自动发送任何写请求；
-        {r.recheck.length > 0 ? `需重新核对：${r.recheck.join('、')}。` : '服务端答复按指纹核对。'}
+        已恢复未提交草稿（停在 {circled(r.step)} {STEP_TITLE[r.step]}），不会自动发送写请求
+        {r.recheck.length > 0 ? `；需重新核对：${r.recheck.join('、')}` : ''}
       </span>
       <span className="ml-auto inline-flex gap-2">
         <Button size="sm" onClick={w.dismissRestored} data-testid="btn-keep-draft">

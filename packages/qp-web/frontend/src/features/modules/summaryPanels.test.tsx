@@ -11,6 +11,7 @@ import { fixtureEngine, FX_NOW_US } from '@/test/fixtureEngine';
 import { DataModulePage } from './DataModulePage';
 import { DataSourcePage } from './DataSourcePage';
 import { sourceDetail, summaryEnvelope } from './inspect.testkit';
+import { HEAVY_GATE_NOTE } from './summaryPanels';
 import { SUMMARY_REFRESH_MS } from './useDataSummary';
 
 const T = FX_NOW_US;
@@ -115,14 +116,13 @@ describe('/modules/data summary panels', () => {
     await renderAt('/modules/data', [() => json(summaryEnvelope())]);
     await untilState('data-clock', 'ready');
     const clock = screen.getByTestId('data-clock');
-    expect(kv(clock, '读锚日 D')).toBe('20261218');
+    expect(kv(clock, '当前交易日')).toBe('20261218');
     expect(kv(clock, '换日次数')).toBe('1');
-    expect(kv(clock, 'epoch_seq')).toBe('9,007,199,254,740,993'); // beyond 2^53, exact
-    expect(kv(clock, 'current_seq')).toBe('9,007,199,254,741,000');
+    expect(kv(clock, '当日起始序号')).toBe('9,007,199,254,740,993'); // beyond 2^53, exact
+    expect(kv(clock, '当前序号')).toBe('9,007,199,254,741,000');
     expect(kv(clock, '允许迟到')).toBe('3 s');
-    expect(kv(clock, 'T(s)')).toMatch(/^2025-12-1[78] /);
+    expect(kv(clock, '可见截止时刻')).toMatch(/^2025-12-1[78] /);
     expect(kv(clock, '维护操作')).toBe('PREFETCH VERIFY');
-    expect(screen.getByTestId('data-module-page').textContent).toContain('页面可见时每 10 秒刷新');
 
     const caps = screen.getByTestId('data-source-caps');
     const row = (id: string) => within(caps).getByText(id).closest('tr') as HTMLElement;
@@ -132,23 +132,23 @@ describe('/modules/data summary panels', () => {
     expect(row('tickflow_cn').textContent).toContain('120 / 4');
     expect(row('qmt_qpd').textContent).toContain('兜底');
     expect(row('qmt_qpd').textContent).toContain('可信');
-    expect(row('qmt_qpd').textContent).toContain('是 · 盘中禁重拉');
+    expect(within(row('qmt_qpd')).getByTitle(HEAVY_GATE_NOTE).textContent).toBe('是');
     expect(within(caps).getByRole('link', { name: 'tickflow_cn' }).getAttribute('href')).toBe('/modules/data/sources/tickflow_cn');
 
     const cache = screen.getByTestId('cache-overview');
     expect(kv(cache, '行 / 上限')).toBe('123,456 / 4,000,000');
     expect(kv(cache, '序列（其中仅剩摘要）')).toBe('42 / 3');
-    expect(kv(cache, '守卫 VERIFIED / PROVISIONAL')).toBe('11 / 2');
-    expect(kv(cache, '转正 / 拒转')).toBe('8 / 0');
+    expect(kv(cache, '复权基准 已核验 / 暂定')).toBe('11 / 2');
+    expect(kv(cache, '暂存转入 / 拒绝')).toBe('8 / 0');
     expect(kv(cache, '上游调用')).toBe('77');
     expect(kv(cache, '每序列上限')).toBe('10,000');
 
     const schedule = screen.getByTestId('schedule');
     expect(kv(schedule, '盘后暂存完成日')).toBe('20261217');
     expect(kv(schedule, '盘前预热完成日')).toBe('本实例尚未执行');
-    expect(kv(schedule, 'post_close_delay')).toBe('1800 s');
-    expect(kv(schedule, 'pre_open_ready_hms')).toBe('09:00:00');
-    expect(kv(schedule, 'front_warm_series')).toBe('12');
+    expect(kv(schedule, '收盘后延迟')).toBe('1800 s');
+    expect(kv(schedule, '盘前就绪时刻')).toBe('09:00:00');
+    expect(kv(schedule, '前复权预热序列')).toBe('12');
     for (const id of ['cache-overview', 'schedule']) expect(screen.queryByTestId(`planned-${id}`)).toBeNull();
   });
 
@@ -230,12 +230,12 @@ describe('source overview capabilities', () => {
     const caps = screen.getByTestId('source-caps');
     expect(kv(caps, '绑定')).toBe('兜底');
     expect(kv(caps, '外部 / 可信')).toBe('可信');
-    expect(kv(caps, 'heavy_gate')).toBe('是 · 交易日 09:15–15:30 禁止离线重拉与手动维护');
+    expect(kv(caps, '盘中限拉')).toBe('是 · 交易日 09:15–15:30 禁止离线重拉与手动维护');
     expect(kv(caps, '复权模式')).toBe('NONE');
     expect(kv(caps, '原生周期')).toBe('1m 5m');
-    expect(kv(caps, '上卷对')).toBe('1m→5m');
+    expect(kv(caps, '合成周期')).toBe('1m→5m');
     expect(kv(caps, '水位能力')).toBe('否');
-    expect(kv(caps, '封窗 水位 / 截止')).toBe('120 / 4');
+    expect(kv(caps, '封窗（水位 / 截止）')).toBe('120 / 4');
     expect(screen.queryByTestId('planned-source-caps')).toBeNull();
   });
 

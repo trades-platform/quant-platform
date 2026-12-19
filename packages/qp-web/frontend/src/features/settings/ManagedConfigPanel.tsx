@@ -147,7 +147,7 @@ function ManagedErrors({ st, w }: { st: ConfigState; w: Writer }) {
       <p className="qp-note-line">
         <StatusPill kind="DANGER" text="覆盖文件无效" />
         <span>
-          qp.managed.toml 无法合并：qp-exec / qp-data 会拒绝启动（BOOT_REFUSED），生效值暂按 qp.toml 显示。逐条撤销出错的覆盖，或整体回滚到上次应用前的备份。
+          qp.managed.toml 无法合并，qp-exec / qp-data 会拒绝启动；请撤销出错的覆盖或回滚。
         </span>
       </p>
       <ul className="m-0 flex flex-col gap-1 pl-0">
@@ -187,8 +187,8 @@ function Pending({ st, w }: { st: ConfigState; w: Writer }) {
       <p className="qp-note-line">
         <StatusPill kind="WARN" text="待应用" />
         <span>
-          暂存 {p.audit_id}（seq {p.seq}，{p.os_user}）：尚未写入 qp.managed.toml，qp-data 即使崩溃重拉也不会读取暂存内容。
-          {stale ? ' 配置文件在暂存后已变化：此暂存已过期，请丢弃后重新暂存。' : ''}
+          暂存 {p.audit_id}（seq {p.seq}，{p.os_user}），尚未写入 qp.managed.toml
+          {stale ? '；配置文件已变化，此暂存已过期，请丢弃后重新暂存' : ''}
         </span>
       </p>
       <DiffTable rows={p.diff} testId="config-pending-diff" />
@@ -473,10 +473,6 @@ export function ManagedConfigPanel({ st, onChanged }: { st: ConfigState; onChang
     <SubSection testId="managed-config" icon={DatabaseZap} title="网页可改配置（qp.managed.toml · Tier 2-D / 2-X）" stale={false}>
       <div className="flex flex-col gap-4">
         <DataBootRefusedBanner onRolledBack={() => void onChanged()} />
-        <p className="qp-note-line">
-          流程：暂存（校验，不落盘）→ 应用（写入 qp.managed.toml，可回滚）→ 单独一步「重启 qp-data 使其生效」。qp.toml 本身从不被改写；每一步都追加审计
-          run/config_audit.jsonl。
-        </p>
         <ManagedErrors st={st} w={w} />
         <Pending st={st} w={w} />
         {/* Remounted (form reloaded) whenever the disk config changes: after a write or someone else's change. */}

@@ -93,7 +93,7 @@ export function ModuleCard({
           {state === 'DISABLED'
             ? '该模块在当前配置下未启用'
             : state === 'UNOBSERVED'
-              ? '没有可用的观测手段，不展示推测值'
+              ? '没有可用的观测手段'
               : '此 qp-exec 未提供该模块的观测字段'}
         </p>
       ) : (
@@ -107,10 +107,10 @@ export function ModuleCard({
 }
 
 const SESSION_COLUMNS: ColumnDef<SessionFact, unknown>[] = [
-  { id: 'broker', header: 'broker', accessorFn: (s) => s.domain.broker_id },
-  { id: 'gateway', header: 'gateway_id', accessorFn: (s) => s.domain.gateway_id, cell: (c) => <code>{c.row.original.domain.gateway_id}</code> },
-  { id: 'identity', header: 'identity', accessorFn: (s) => s.domain.identity, cell: (c) => <code>{c.row.original.domain.identity}</code> },
-  { accessorKey: 'session_gen', header: 'session_gen', cell: (c) => <code>{c.row.original.session_gen}</code> },
+  { id: 'broker', header: '券商', accessorFn: (s) => s.domain.broker_id },
+  { id: 'gateway', header: '网关', accessorFn: (s) => s.domain.gateway_id, cell: (c) => <code>{c.row.original.domain.gateway_id}</code> },
+  { id: 'identity', header: '身份', accessorFn: (s) => s.domain.identity, cell: (c) => <code>{c.row.original.domain.identity}</code> },
+  { accessorKey: 'session_gen', header: '会话代次', cell: (c) => <code>{c.row.original.session_gen}</code> },
   {
     accessorKey: 'state',
     header: '状态',
@@ -121,7 +121,7 @@ const SESSION_COLUMNS: ColumnDef<SessionFact, unknown>[] = [
 
 const READINESS_COLUMNS: ColumnDef<ReadinessFact, unknown>[] = [
   { accessorKey: 'account_id', header: '账户', cell: (c) => <code>{c.row.original.account_id}</code> },
-  { id: 'gw', header: 'gateway_id', accessorFn: (r) => r.domain.gateway_id },
+  { id: 'gw', header: '网关', accessorFn: (r) => r.domain.gateway_id },
   {
     accessorKey: 'readiness',
     header: '就绪度',
@@ -132,7 +132,7 @@ const READINESS_COLUMNS: ColumnDef<ReadinessFact, unknown>[] = [
         <StatusPill kind={c.row.original.readiness === 'OFFLINE' ? 'DANGER' : 'WARN'} text={c.row.original.readiness} />
       ),
   },
-  { accessorKey: 'state_ver', header: 'state_ver', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.state_ver} /> },
+  { accessorKey: 'state_ver', header: '状态版本', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.state_ver} /> },
 ];
 
 export const ACTOR_COLUMNS: ColumnDef<Actor, unknown>[] = [
@@ -225,7 +225,7 @@ function WebSelf() {
       <KeyValueList
         rows={[
           ['版本', w?.web_ver ?? null],
-          ['web_instance', w ? <code>{w.web_instance}</code> : null],
+          ['实例', w ? <code>{w.web_instance}</code> : null],
           ['SSE 客户端', w ? <span className="qp-num">{`${w.sse_clients} / ${w.sse_clients_max}`}</span> : null],
           ['视图缓存条目', w ? <Num value={w.cache_entries} /> : null],
           ['qp-exec 重连', w ? <Num value={w.exec_reconnects} /> : null],
@@ -279,9 +279,9 @@ export function ModulesPage() {
                   icon={Activity}
                   obs={d.loop.obs}
                   rows={[
-                    ['lag ms', <Num value={d.loop.lag_ms} />],
-                    ['P99 ms', <Num value={d.loop.lag_p99_ms} />],
-                    ['max ms', <Num value={d.loop.lag_max_ms ?? null} />],
+                    ['延迟 ms', <Num value={d.loop.lag_ms} />],
+                    ['P99 延迟 ms', <Num value={d.loop.lag_p99_ms} />],
+                    ['最大延迟 ms', <Num value={d.loop.lag_max_ms ?? null} />],
                   ]}
                 />
                 <ModuleCard
@@ -289,9 +289,9 @@ export function ModulesPage() {
                   icon={BookOpen}
                   obs={d.journal.obs}
                   rows={[
-                    ['synchronous', d.journal.synchronous],
-                    ['DB bytes', <Num value={d.journal.db_bytes ?? null} />],
-                    ['WAL bytes', <Num value={d.journal.wal_bytes} />],
+                    ['同步模式', d.journal.synchronous],
+                    ['数据库字节', <Num value={d.journal.db_bytes ?? null} />],
+                    ['WAL 字节', <Num value={d.journal.wal_bytes} />],
                     ['60s 提交', <Num value={d.journal.commits_60s} />],
                     ['提交 P99 µs', <Num value={d.journal.commit_p99_us ?? null} />],
                     [
@@ -313,7 +313,7 @@ export function ModulesPage() {
                   present={d.ref !== undefined}
                   rows={[
                     ['订阅 / 上限', <span className="qp-num">{`${d.ref?.subscribed_cnt ?? '—'} / ${d.ref?.subscribe_cap ?? '—'}`}</span>],
-                    ['ref_gen', <Num value={d.ref?.ref_gen ?? null} />],
+                    ['报价代次', <Num value={d.ref?.ref_gen ?? null} />],
                     ['过期条数', <Num value={d.ref?.stale_cnt ?? null} />],
                     ['最旧年龄 ms', <Num value={d.ref?.oldest_age_ms ?? null} />],
                   ]}
@@ -378,7 +378,7 @@ export function ModulesPage() {
                   rows={[
                     ['进程', <ProcBadge state={d.data.proc_state} />],
                     ['run_id', d.data.run_id ? <code>{d.data.run_id}</code> : null],
-                    ['DataFeed', d.data.feed_addr ? <code>{d.data.feed_addr}</code> : null],
+                    ['行情服务地址', d.data.feed_addr ? <code>{d.data.feed_addr}</code> : null],
                     ['行情源', <Num value={`${d.data.sources.length}`} />],
                   ]}
                 >
@@ -399,16 +399,13 @@ export function ModulesPage() {
           <div className="qp-section-head">
             <h2 className="qp-section-title">
               <UiIcon icon={ChartCandlestick} size={16} />
-              <span>qp-data 缓存 Bar 查询与缓存检视</span>
+              <span>K 线查询与缓存检视</span>
             </h2>
             <Link to={DATA_MODULE_HREF} className="qp-section-link" data-testid="link-data-explorer">
               <span>去 qp-data 内部页</span>
               <UiIcon icon={ArrowRight} size={14} />
             </Link>
           </div>
-          <p className="qp-module-quiet">
-            读穿查询（K 线探查）、检视摘要、缓存清单与缓存行、手动维护都在 qp-data 内部页及各行情源详情页。
-          </p>
         </section>
 
         <SubSection testId="actors" icon={Cpu} title="账户执行体（actors）" stale={stale} sampleUs={frame.sampleUs}>

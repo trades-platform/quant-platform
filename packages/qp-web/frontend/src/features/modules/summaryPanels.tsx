@@ -41,7 +41,7 @@ export const UNAVAILABLE_TEXT: Readonly<Record<string, string>> = {
   E_NOT_FOUND: 'qp-data 缓存中没有该对象（可能已换日或重启）',
   E_INSTANCE_MISMATCH: 'qp-data 已换实例，请重查',
   E_CAPACITY: '应答超过 512 KiB 上限，请缩小范围',
-  E_CALENDAR: '交易日历未覆盖今日，无读锚日',
+  E_CALENDAR: '交易日历未覆盖今日',
   E_NETWORK: '无法连接 qp-web',
 };
 
@@ -53,11 +53,6 @@ export function SummaryRefresh({ summary }: { summary: DataSummaryState }) {
       <span>刷新检视摘要</span>
     </Button>
   );
-}
-
-export function summaryLine(summary: DataSummaryState): string {
-  const at = summary.asOfUs ? `时点快照 ${fmtTsUs(summary.asOfUs)}` : '尚无快照';
-  return `qp-data 检视摘要 · ${at} · 页面可见时每 10 秒刷新`;
 }
 
 export type ShellState = 'loading' | 'error' | 'ready' | 'stale' | 'empty';
@@ -172,13 +167,13 @@ export function SummaryClockRows({ body }: { body: DataInspectSummaryBody }) {
     <KeyValueList
       testId="data-clock-rows"
       rows={[
-        ['读锚日 D', body.day ? <code>{body.day}</code> : <span className="qp-muted">日历未覆盖今日（无读锚）</span>],
+        ['当前交易日', body.day ? <code>{body.day}</code> : <span className="qp-muted">日历未覆盖今日</span>],
         ['换日次数', <Num value={body.day_rolls} />],
-        ['epoch_seq', <Num value={body.epoch_seq} />],
-        ['current_seq', <Num value={body.current_seq} />],
-        ['T(s)', ts(body.t_cut_us)],
+        ['当日起始序号', <Num value={body.epoch_seq} />],
+        ['当前序号', <Num value={body.current_seq} />],
+        ['可见截止时刻', ts(body.t_cut_us)],
         ['允许迟到', fmtDurationUs(body.allowed_lateness_us)],
-        ['as_of_us', ts(body.as_of_us)],
+        ['快照时刻', ts(body.as_of_us)],
         ['订阅 / 观测标的', pair(body.subscribed_symbols, body.observed_symbols)],
         ['跨日丢弃 / 隔离连接', pair(body.dropped_off_day, body.isolated_conns)],
         ['维护操作', list(body.maint_ops)],
@@ -209,16 +204,16 @@ const SOURCE_CAPS_COLUMNS: ColumnDef<DataInspectSourceDetail, unknown>[] = [
   { id: 'trust', header: '外部 / 可信', cell: (c) => trustText(c.row.original) },
   {
     id: 'heavy',
-    header: 'heavy_gate',
-    cell: (c) => (c.row.original.caps.heavy_gate ? <span title={HEAVY_GATE_NOTE}>是 · 盘中禁重拉</span> : '否'),
+    header: '盘中限拉',
+    cell: (c) => (c.row.original.caps.heavy_gate ? <span title={HEAVY_GATE_NOTE}>是</span> : '否'),
   },
   { id: 'native', header: '原生周期', enableSorting: false, cell: (c) => list(c.row.original.caps.native_bar_periods) },
-  { id: 'rollup', header: '上卷对', enableSorting: false, cell: (c) => list(rollups(c.row.original)) },
+  { id: 'rollup', header: '合成周期', enableSorting: false, cell: (c) => list(rollups(c.row.original)) },
   { id: 'adjust', header: '复权模式', enableSorting: false, cell: (c) => list(c.row.original.caps.supported_adjust_modes) },
   { id: 'wm', header: '水位能力', cell: (c) => yesNo(c.row.original.supports_watermark) },
   {
     id: 'sealed',
-    header: '封窗 水位 / 截止',
+    header: '封窗（水位 / 截止）',
     enableSorting: false,
     meta: { numeric: true },
     cell: (c) => pair(c.row.original.sealed_watermark, c.row.original.sealed_deadline),
@@ -242,7 +237,7 @@ export function SourceCapsRows({ body, sourceId }: { body: DataInspectSummaryBod
   if (s === undefined) {
     return (
       <p className="qp-module-quiet" data-testid="source-caps-missing">
-        检视摘要未包含该行情源（qp-data 未注册该源{body.sources.length >= SUMMARY_SOURCES_MAX ? '，或超出摘要的前 16 个源' : ''}）
+        检视摘要未包含该行情源{body.sources.length >= SUMMARY_SOURCES_MAX ? '（摘要仅含前 16 个源）' : ''}
       </p>
     );
   }
@@ -253,14 +248,14 @@ export function SourceCapsRows({ body, sourceId }: { body: DataInspectSummaryBod
         ['角色', <code>{s.role}</code>],
         ['绑定', s.bound_signal ? <Badge tone="ok">绑定 SIGNAL</Badge> : bindingText(s)],
         ['外部 / 可信', trustText(s)],
-        ['heavy_gate', s.caps.heavy_gate ? `是 · ${HEAVY_GATE_NOTE}` : '否'],
+        ['盘中限拉', s.caps.heavy_gate ? `是 · ${HEAVY_GATE_NOTE}` : '否'],
         ['原生周期', list(s.caps.native_bar_periods)],
-        ['上卷对', list(rollups(s))],
+        ['合成周期', list(rollups(s))],
         ['复权模式', list(s.caps.supported_adjust_modes)],
         ['水位能力', yesNo(s.supports_watermark)],
-        ['原生序号 / tick 历史 / 下载', `${yesNo(s.caps.has_native_seq)} / ${yesNo(s.caps.supports_tick_history)} / ${yesNo(s.caps.supports_download)}`],
+        ['原生序号 / 逐笔历史 / 下载', `${yesNo(s.caps.has_native_seq)} / ${yesNo(s.caps.supports_tick_history)} / ${yesNo(s.caps.supports_download)}`],
         ['单次标的上限', <Num value={s.caps.max_symbols_per_call} />],
-        ['封窗 水位 / 截止', pair(s.sealed_watermark, s.sealed_deadline)],
+        ['封窗（水位 / 截止）', pair(s.sealed_watermark, s.sealed_deadline)],
         ['迟到', <Num value={s.late_count} />],
       ]}
     />
@@ -282,7 +277,7 @@ export function CacheOverview({ body }: { body: DataInspectSummaryBody }) {
   const h = body.history;
   return (
     <div className="qp-module-grid" data-testid="cache-overview-groups">
-      <Group title="HistoryStore">
+      <Group title="历史缓存">
         <KeyValueList
           rows={[
             ['行 / 上限', pair(h.rows, h.max_rows)],
@@ -293,7 +288,7 @@ export function CacheOverview({ body }: { body: DataInspectSummaryBody }) {
           ]}
         />
       </Group>
-      <Group title="当日实时 Live(D)">
+      <Group title="当日实时">
         <KeyValueList
           rows={[
             ['序列', <Num value={body.live.series} />],
@@ -303,14 +298,14 @@ export function CacheOverview({ body }: { body: DataInspectSummaryBody }) {
           ]}
         />
       </Group>
-      <Group title="暂存、前缀与锚日守卫">
+      <Group title="暂存与复权基准核验">
         <KeyValueList
           rows={[
             ['暂存块', <Num value={h.staging_blocks} />],
-            ['当日前缀序列', <Num value={h.prefix_series} />],
-            ['守卫 VERIFIED / PROVISIONAL', pair(h.guard_verified, h.guard_provisional)],
-            ['守卫失败', <Num value={h.guard_failures} />],
-            ['转正 / 拒转', pair(h.promoted, h.stage_rejected)],
+            ['当日已定稿序列', <Num value={h.prefix_series} />],
+            ['复权基准 已核验 / 暂定', pair(h.guard_verified, h.guard_provisional)],
+            ['复权基准核验失败', <Num value={h.guard_failures} />],
+            ['暂存转入 / 拒绝', pair(h.promoted, h.stage_rejected)],
           ]}
         />
       </Group>
@@ -337,10 +332,10 @@ export function ScheduleRows({ body }: { body: DataInspectSummaryBody }) {
       rows={[
         ['盘后暂存完成日', s.post_close_done_day ? <code>{s.post_close_done_day}</code> : <span className="qp-muted">本实例尚未执行</span>],
         ['盘前预热完成日', s.pre_open_done_day ? <code>{s.pre_open_done_day}</code> : <span className="qp-muted">本实例尚未执行</span>],
-        ['history_warm_days', <Num value={s.history_warm_days} />],
-        ['post_close_delay', fmtDurationUs(s.post_close_delay_us)],
-        ['pre_open_ready_hms', <code>{s.pre_open_ready_hms}</code>],
-        ['front_warm_series', <Num value={s.front_warm_series} />],
+        ['预热天数', <Num value={s.history_warm_days} />],
+        ['收盘后延迟', fmtDurationUs(s.post_close_delay_us)],
+        ['盘前就绪时刻', <code>{s.pre_open_ready_hms}</code>],
+        ['前复权预热序列', <Num value={s.front_warm_series} />],
       ]}
     />
   );

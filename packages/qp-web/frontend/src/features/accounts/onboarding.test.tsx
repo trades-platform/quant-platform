@@ -102,7 +102,7 @@ describe('account onboarding dialog', () => {
   it('Tier A, focus on cancel, nothing preset; a STOCK onboarding posts the live ctx and decimal strings', async () => {
     const h = harness();
     await render(h);
-    expect(screen.getByTestId('onboard-discovery').textContent).toContain('UNOBSERVED（待网关 #40 发现接口接入）');
+    expect(screen.getByTestId('onboard-discovery').textContent).toContain('UNOBSERVED');
     const dlg = await openDialog();
     expect(dlg.getAttribute('data-tier')).toBe('A');
     await waitFor(() => expect(document.activeElement).toBe(within(dlg).getByTestId('onboard-cancel')));

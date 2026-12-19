@@ -138,20 +138,20 @@ const ANOMALY_COLUMNS: ColumnDef<AnomalyRow, unknown>[] = [
 
 const WATERMARK_COLUMNS: ColumnDef<WatermarkRow, unknown>[] = [
   { accessorKey: 'segment', header: '段', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.segment} /> },
-  { accessorKey: 'verified_seq', header: 'verified', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.verified_seq} /> },
-  { accessorKey: 'replay_head_seq', header: 'replay head', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.replay_head_seq} /> },
-  { accessorKey: 'last_applied_seq', header: 'applied', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.last_applied_seq} /> },
+  { accessorKey: 'verified_seq', header: '已核验序号', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.verified_seq} /> },
+  { accessorKey: 'replay_head_seq', header: '回放头序号', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.replay_head_seq} /> },
+  { accessorKey: 'last_applied_seq', header: '已应用序号', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.last_applied_seq} /> },
   { accessorKey: 'verified_by', header: '核验方式' },
-  { id: 'observe_all', header: 'observe_all', enableSorting: false, cell: (c) => (c.row.original.observe_all === null ? '—' : String(c.row.original.observe_all)) },
+  { id: 'observe_all', header: '全量观测', enableSorting: false, cell: (c) => (c.row.original.observe_all === null ? '—' : String(c.row.original.observe_all)) },
 ];
 
 const MARK_COLUMNS: ColumnDef<ReplayMarkRow, unknown>[] = [
   { accessorKey: 'segment', header: '段', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.segment} /> },
-  { accessorKey: 'broker_session_gen', header: 'session_gen', cell: (c) => <code>{c.row.original.broker_session_gen}</code> },
-  { accessorKey: 'cursor_seq', header: 'cursor', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.cursor_seq} /> },
+  { accessorKey: 'broker_session_gen', header: '会话代次', cell: (c) => <code>{c.row.original.broker_session_gen}</code> },
+  { accessorKey: 'cursor_seq', header: '游标序号', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.cursor_seq} /> },
   {
     accessorKey: 'trusted_origin',
-    header: 'trusted_origin',
+    header: '可信来源',
     cell: (c) => (c.row.original.trusted_origin ? '是' : <StatusPill kind="WARN" text="否" />),
   },
   { accessorKey: 'recorded_us', header: '记录', sortingFn: decSortingFn, cell: (c) => <span className="qp-ts">{fmtTsUs(c.row.original.recorded_us)}</span> },

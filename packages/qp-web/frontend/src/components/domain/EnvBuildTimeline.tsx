@@ -23,7 +23,7 @@ export function EnvBuildTimeline({ job }: { job: DeployJobView }) {
         <JobStateBadge state={job.state} />
         <span className="qp-build-meta">
           创建 {fmtTsUs(job.created_us ?? null)}
-          {job.cancel_requested ? ' · 已请求取消（仅写取消标记，进程退出以任务状态为准）' : ''}
+          {job.cancel_requested ? ' · 已请求取消' : ''}
         </span>
       </div>
       {job.error ? (

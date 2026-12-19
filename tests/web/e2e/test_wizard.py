@@ -45,7 +45,7 @@ def test_scenario5_eight_step_wizard_full_flow_and_reload_recovery(
     restored_banner = page.locator('[data-testid="draft-restored-banner"]')
     restored_banner.wait_for(state="visible", timeout=5_000)
     assert "草稿恢复" in restored_banner.inner_text()
-    assert "不会自动发送任何写请求" in restored_banner.inner_text()
+    assert "不会自动发送写请求" in restored_banner.inner_text()
     page.locator('[data-testid="btn-keep-draft"]').click()
     restored_banner.wait_for(state="detached", timeout=5_000)
 
