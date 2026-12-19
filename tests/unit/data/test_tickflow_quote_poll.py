@@ -160,6 +160,7 @@ def test_polls_never_overlap_even_with_a_manual_poll() -> None:
 
 def test_failed_polls_back_off_report_a_code_and_recover_without_leaking_secrets(
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     marker = "tf-api-key-value"
     transport = Transport(
@@ -169,6 +170,16 @@ def test_failed_polls_back_off_report_a_code_and_recover_without_leaking_secrets
         real_payload(),
     )
     src = source(transport, poll_backoff_s=(0.05, 0.1))
+    delays: list[float] = []
+    orig_delay = src._poll_delay_s
+
+    def record_delay(failures: int) -> float:
+        delay = orig_delay(failures)
+        if failures > 0:
+            delays.append(delay)
+        return delay
+
+    monkeypatch.setattr(src, "_poll_delay_s", record_delay)
     codes: list[str] = []
     src.add_poll_error_listener(codes.append)
     src.add_poll_error_listener(lambda code: (_ for _ in ()).throw(ValueError("listener bug")))
@@ -191,8 +202,10 @@ def test_failed_polls_back_off_report_a_code_and_recover_without_leaking_secrets
         elapsed = asyncio.run(scenario())
     assert codes == ["E_UPSTREAM_HTTP", "E_UPSTREAM_HTTP", "RuntimeError"]
     assert src.poll_failures == 3
-    # Three failures wait 0.05 + 0.1 + 0.1 s (the last backoff repeats), never the 10 ms poll interval.
-    assert elapsed >= 0.25
+    # Three failures wait 0.05 + 0.1 + 0.1 s (the last backoff repeats), never the 10 ms poll interval;
+    # keep a margin on elapsed time for Windows' 15.625 ms monotonic clock tick.
+    assert delays == [0.05, 0.1, 0.1]
+    assert elapsed >= 0.20
     text = caplog.text
     assert marker not in text
     # One warning per distinct failure streak / code, one recovery note.
