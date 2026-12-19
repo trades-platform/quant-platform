@@ -226,7 +226,8 @@ def test_crash_log_captures_faulthandler_and_host_fd1_without_log_file(tmp_path:
     r = boot(f"app:{app}", "qp_cli", "crash", pre=("--crash-log", str(crash)), env=ctx_env)
     assert r.returncode == 9 and r.stderr == ""
     assert "Current thread" in crash.read_text() or "Stack (most recent call first)" in crash.read_text()
-    assert oct(crash.stat().st_mode & 0o777) == oct(0o600)
+    if sys.platform != "win32":  # POSIX permission bits; Windows reports 0o666 for any writable file
+        assert oct(crash.stat().st_mode & 0o777) == oct(0o600)
 
     env_root = make_root(tmp_path, "env")
     host_crash = tmp_path / "logs" / "host.crash.log"
