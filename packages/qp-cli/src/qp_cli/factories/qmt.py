@@ -21,6 +21,7 @@ from collections.abc import Callable
 from typing import cast
 
 from qp_broker_qmt import (
+    AccountCatalogConfig,
     QmtBrokerConfig,
     QmtBrokerPort,
     QmtDataConfig,
@@ -181,3 +182,23 @@ def monitor(cfg: PlatformConfig, resolver: SecretResolver | None) -> Callable[[i
         return QmtMonitorEventPort(dataclasses.replace(validated, boot_seq=boot_seq))
 
     return make
+
+
+def catalog_config(cfg: PlatformConfig, resolver: SecretResolver | None) -> AccountCatalogConfig:
+    """Short-lived read-only catalog config over `[exec.monitor]` (requires `allow_account_catalog` on gateway)."""
+    sess, secret = _session(cfg, "monitor", resolver)
+    assert resolver is not None and sess.url is not None  # noqa: S101 - checked by _session
+    try:
+        return AccountCatalogConfig(
+            url=sess.url,
+            identity=cfg.exec.monitor_identity,
+            secret=secret,
+            gateway_id=cfg.exec.gateway_id,
+            broker_id=cfg.exec.broker_id,
+            tls=_tls(sess.tls),
+            zmq=_zmq(sess.zmq, resolver),
+            channel_mode=sess.channel_mode,
+            channel_binding=sess.channel_binding,
+        )
+    except ValueError as exc:
+        raise ValueError(f"[exec.monitor]: {exc}") from None

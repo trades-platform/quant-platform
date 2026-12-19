@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import sys
 import tomllib
 import uuid
@@ -20,6 +21,7 @@ from qp_cli.commands.config_write import read_config_audits
 from qp_cli.commands.up import accept_config_precheck, web_argv
 from qp_cli.config import ConfigError, PlatformConfig, load_config
 from qp_cli.main import main
+from qp_cli.runstate import write_json_atomic
 
 
 def _sha(path: Path) -> str:
@@ -388,3 +390,231 @@ def test_gateway_identities_use_the_declared_reference_identity(tmp_path: Path, 
     cfg = load_config(path)
     assert acc.gateway_identities(cfg) == ["qpx-g1", "qpm-g1", "qpd-ref-g1"]
     assert acc.onboard_state(cfg)["gateway_identities"][-1] == "qpd-ref-g1"
+
+
+def test_onboard_state_discover_without_monitor_is_unobserved(cfg: PlatformConfig) -> None:
+    state = acc.onboard_state(cfg, discover=True)
+    assert state["gateway_discovery"]["state"] == "UNOBSERVED"
+    assert "[exec.monitor]" in state["gateway_discovery"]["detail"]
+
+
+MONITOR_SECRET = "synthetic-monitor-7f3a9c"  # noqa: S105 - synthetic test fixture
+
+
+@pytest.fixture
+def monitor_cfg(tmp_path: Path, write_sim_config: Any) -> PlatformConfig:
+    path = write_sim_config(tmp_path)
+    secrets_path = tmp_path / "secrets.toml"
+    secrets_path.write_text("[exec]\nqpm_secret = " + json.dumps(MONITOR_SECRET) + "\n")
+    secrets_path.chmod(0o600)
+    monitor = '\n[exec.monitor]\nurl = "tcp://127.0.0.1:7201"\nsecret = "secret://exec/qpm_secret"\n'
+    path.write_text(path.read_text() + monitor)
+    return load_config(path)
+
+
+def _mapping(account_id: str, account_type: str, *, in_scope: bool, updated_us: int) -> Any:
+    from qp_broker_qmt.catalog import CatalogMapping
+
+    return CatalogMapping(
+        account_id=account_id,
+        account_type=account_type,
+        provider="qmt",
+        agent_id="ag1",
+        broker_account_mask="****0001",
+        source="overlay",
+        state="active",
+        effective=True,
+        pending_restart=False,
+        readiness="READY",
+        risk_configured=True,
+        in_scope=in_scope,
+        updated_us=updated_us,
+    )
+
+
+def _snapshot(existing_id: str) -> Any:
+    from qp_broker_qmt.catalog import AccountCatalogSnapshot, CatalogDiscovered
+
+    return AccountCatalogSnapshot(
+        mappings=(
+            _mapping(existing_id, "STOCK", in_scope=True, updated_us=100),
+            _mapping("new_acc", "CREDIT", in_scope=False, updated_us=200),
+        ),
+        discovered=(
+            CatalogDiscovered(
+                discovery_id=3,
+                agent_id="ag1",
+                provider="qmt",
+                broker_account_mask="****9999",
+                trust="UNVERIFIED",
+                declared_account_types=("STOCK",),
+                present=True,
+                stale=False,
+                first_seen_us=150,
+                last_reported_us=250,
+                status="pending",
+                effective_status="pending",
+                mapped_account_id=None,
+                mapped_account_type=None,
+                mapping_source=None,
+                type_report_mismatch=False,
+            ),
+        ),
+        agents=(),
+        server_us=300,
+    )
+
+
+def _forbid_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail the test if anything decrypts secrets or reaches the catalog query."""
+    import qp_broker_qmt
+    from qp_cli import secrets as qp_secrets
+
+    def _boom(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("must not decrypt secrets or contact the gateway")
+
+    monkeypatch.setattr(qp_secrets, "SectionedSecrets", _boom)
+    monkeypatch.setattr(qp_broker_qmt, "fetch_account_catalog", _boom)
+
+
+def test_onboard_state_discover_maps_snapshot_and_handles_catalog_error(
+    monitor_cfg: PlatformConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import qp_broker_qmt
+    from qp_broker_qmt.catalog import AccountCatalogSnapshot, CatalogError
+
+    snap = _snapshot(monitor_cfg.exec.accounts[0].account_id)
+
+    async def _fake_fetch(_cfg: Any, **_kw: Any) -> AccountCatalogSnapshot:
+        return snap
+
+    monkeypatch.setattr(qp_broker_qmt, "fetch_account_catalog", _fake_fetch)
+    gd = acc.onboard_state(monitor_cfg, discover=True)["gateway_discovery"]
+    assert gd["state"] == "OK"
+    assert gd["items"] == [
+        {"account_id": "new_acc", "reported_account_type": "CREDIT", "mapped_at_us": "200", "approved_by": None}
+    ]
+    # Only the querying (monitor) identity is proven out of scope; qpx/qpd are never claimed.
+    assert gd["needs_gateway_grant"] == [{"account_id": "new_acc", "missing_identities": ["qpm-g1"]}]
+    assert gd["discovered_pending"][0]["broker_account_mask"] == "****9999"
+    assert gd["server_us"] == "300"
+
+    async def _fake_err(_cfg: Any, **_kw: Any) -> AccountCatalogSnapshot:
+        raise CatalogError("E_FORBIDDEN", "allow_account_catalog disabled")
+
+    monkeypatch.setattr(qp_broker_qmt, "fetch_account_catalog", _fake_err)
+    err_gd = acc.onboard_state(monitor_cfg, discover=True)["gateway_discovery"]
+    assert err_gd["state"] == "ERROR"
+    assert "E_FORBIDDEN" in err_gd["detail"]
+
+
+def test_default_onboard_state_never_decrypts_or_queries_the_gateway(
+    monitor_cfg: PlatformConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forbid_gateway(monkeypatch)
+    gd = acc.onboard_state(monitor_cfg)["gateway_discovery"]
+    assert gd["state"] == "UNOBSERVED" and "--discover" in gd["detail"]
+
+
+@pytest.mark.parametrize("case", ["alive", "unreadable", "launching"])
+def test_discover_refuses_while_qp_exec_may_hold_the_monitor_session(
+    monitor_cfg: PlatformConfig, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    _forbid_gateway(monkeypatch)
+    run = monitor_cfg.run_dir
+    run.mkdir(parents=True, exist_ok=True)
+    if case == "alive":  # this test process stands in for a live qp-exec (unknown creation time = alive)
+        write_json_atomic(monitor_cfg.status_path, {"pid": os.getpid(), "lifecycle_state": "RUNNING"})
+    elif case == "unreadable":
+        monitor_cfg.status_path.write_text("{not json")
+    else:
+        write_json_atomic(run / "launch.json", {"attempts": [{"result": "SPAWNED", "pid": os.getpid()}]})
+    gd = acc.onboard_state(monitor_cfg, discover=True)["gateway_discovery"]
+    assert gd["state"] == "ERROR" and gd["items"] == [] and gd["needs_gateway_grant"] == []
+    assert "one session per identity" in gd["detail"] and "qpm-g1" in gd["detail"]
+
+
+def test_discover_proceeds_when_the_recorded_qp_exec_is_gone(
+    monitor_cfg: PlatformConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import qp_broker_qmt
+
+    calls: list[Any] = []
+
+    async def _fake_fetch(cat_cfg: Any, **_kw: Any) -> Any:
+        calls.append(cat_cfg)
+        return _snapshot("none")
+
+    monkeypatch.setattr(qp_broker_qmt, "fetch_account_catalog", _fake_fetch)
+    # Same pid, different creation time: a previous qp-exec instance that has exited.
+    status = {"pid": os.getpid(), "proc_create_us": 1, "lifecycle_state": "STOPPED_CLEAN"}
+    write_json_atomic(monitor_cfg.status_path, status)
+    assert acc.onboard_state(monitor_cfg, discover=True)["gateway_discovery"]["state"] == "OK"
+    assert len(calls) == 1 and calls[0].identity == monitor_cfg.exec.monitor_identity
+
+
+@pytest.mark.parametrize("failure", ["ctor_config_error", "auth_error"])
+def test_discover_errors_never_echo_the_secret(
+    monitor_cfg: PlatformConfig, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from qp_broker_qmt import catalog  # the SDK error types it maps (tests/unit/cli never imports the SDK)
+
+    gw_config_error, gateway_error = vars(catalog)["ConfigError"], vars(catalog)["GatewayError"]
+
+    class _Client:
+        def __init__(self, url: str, identity: str, secret: str, **_kw: Any) -> None:
+            assert secret == MONITOR_SECRET
+            if failure == "ctor_config_error":
+                raise gw_config_error(f"rejected {secret}")
+
+        async def start(self) -> None:
+            raise gateway_error("E_AUTH", f"bad credentials {MONITOR_SECRET}")
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(catalog, "GatewayClient", _Client)
+    gd = acc.onboard_state(monitor_cfg, discover=True)["gateway_discovery"]
+    assert gd["state"] == "ERROR"
+    assert MONITOR_SECRET not in json.dumps(gd)
+    assert gd["detail"] == (
+        "E_CLIENT: ConfigError" if failure == "ctor_config_error" else "E_AUTH: bad credentials ***"
+    )
+
+
+def test_catalog_config_uses_the_monitor_session(monitor_cfg: PlatformConfig, tmp_path: Path) -> None:
+    from qp_cli.factories.qmt import catalog_config
+    from qp_cli.secrets import SectionedSecrets
+
+    store = SectionedSecrets(monitor_cfg.secrets_path, sections=("exec",))
+    cat = catalog_config(monitor_cfg, store)
+    assert (cat.identity, cat.url, cat.gateway_id) == ("qpm-g1", "tcp://127.0.0.1:7201", monitor_cfg.exec.gateway_id)
+    assert cat.identity == monitor_cfg.exec.monitor_identity and cat.secret == MONITOR_SECRET
+
+    class _Empty:
+        def resolve(self, _ref: str) -> Any:
+            return type("V", (), {"reveal": lambda _self: ""})()
+
+    with pytest.raises(ValueError, match=r"^\[exec\.monitor\]: "):
+        catalog_config(monitor_cfg, _Empty())
+    with pytest.raises(ValueError, match=r"needs the \[exec\] secrets resolver"):
+        catalog_config(monitor_cfg, None)
+
+
+def test_cli_discover_flag_reaches_onboard_state(
+    cfg: PlatformConfig, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[bool] = []
+    real = acc.onboard_state
+
+    def _spy(c: PlatformConfig, *, discover: bool = False) -> dict[str, Any]:
+        seen.append(discover)
+        return real(c, discover=discover)
+
+    monkeypatch.setattr(acc, "onboard_state", _spy)
+    base = ["account", "--config", str(cfg.path), "onboard-state"]
+    assert _cli(base, monkeypatch) == exitcodes.OK
+    assert _cli([*base, "--discover"], monkeypatch) == exitcodes.OK
+    assert seen == [False, True]
+    outs = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [o["gateway_discovery"]["state"] for o in outs] == ["UNOBSERVED", "UNOBSERVED"]
