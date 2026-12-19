@@ -415,3 +415,73 @@ def test_e2e_disconnect_replay_and_changed_epoch_resync_fail_closed(tmp_path: Pa
             j.close()
 
     asyncio.run(_run())
+
+
+def test_e2e_supersede_cancel_replan_fill(tmp_path: Path) -> None:
+    """T1 rests below the market; T2 supersedes it -> P1 cancel (1.9s propagation) -> re-plan -> fill on the first
+    bar starting at or after the re-planned send, at that bar's end."""
+
+    async def _run() -> None:
+        clk, ex, port, ref, j, actor = _setup_stack(tmp_path)
+        try:
+            await ref.ensure_instruments([SYM])
+            await ref.subscribe([SYM])
+            await port.open(actor, ["a1"], "EARLIEST")
+            await clk.run_until(at_us(DAY, "09:31:03"))
+            await ref.on_quote(_quote(clk.now_us(), 100_000))
+            await _sync_cash_from_broker(port, actor)
+            prof = ExecProfile(name="dl", params=DirectLimitParams(price_anchor="LIMIT"))
+
+            def batch(tid: int, qty: int, px: int) -> AccountTargetBatch:
+                now = clk.now_us()
+                return AccountTargetBatch(
+                    "s1",
+                    "main",
+                    1,
+                    tid,
+                    "cg:s1",
+                    now,
+                    180_000,
+                    now + 180_000_000,
+                    500_000 * E4,
+                    prof,
+                    (AccountTargetLeg(SYM, qty, limit_px_e4=px),),
+                )
+
+            t1 = await actor.submit_target_batch(batch(1, 100, 99_000))  # below every later low: never fills
+            assert t1.status == "FAST_PATH_SENT"
+            ex.schedule_bars(
+                [
+                    _bar(at_us(DAY, "09:31:00"), at_us(DAY, "09:32:00"), 100_000, 10_000),
+                    _bar(at_us(DAY, "09:32:00"), at_us(DAY, "09:33:00"), 100_000, 10_000),
+                ]
+            )
+            t2 = await actor.submit_target_batch(batch(2, 200, 100_000))
+            assert t2.status == "SUPERSEDING"
+            assert await actor.on_timer(clk.now_us()) == []  # old order still live
+            assert (await actor.process_next_cancel()) == "ACK:SENT"
+
+            await clk.run_until(at_us(DAY, "09:31:05"))  # past the 1.9s cancel propagation
+            old = orders.get_outbound(j.conn, t1.local_order_ids[0])
+            assert old is not None and old.is_closed == 1 and old.gateway_state == "CANCELLED"
+            await ref.on_quote(_quote(clk.now_us(), 100_000))
+            replanned = await actor.on_timer(clk.now_us())
+            assert [r.status for r in replanned] == ["QUEUED"]
+            sent_us = clk.now_us()
+            (oid,) = replanned[0].local_order_ids
+            assert (await actor.dispatch_prepared(oid)).status == "FAST_PATH_SENT"
+
+            await clk.run_until(at_us(DAY, "09:33:00"))
+            trades = [t for t in ex.trades if t.order.symbol == SYM]
+            assert len(trades) == 1 and trades[0].qty == 200
+            # 09:31 started before the send; the 09:32 bar is the first eligible one and fills at its end.
+            assert sent_us > at_us(DAY, "09:31:00") and trades[0].trade_us == at_us(DAY, "09:33:00")
+            pos = get_book_position(j.conn, "a1", "s1", "main", SYM)
+            assert pos is not None and pos.total_qty == 200
+            state = j.conn.execute("SELECT state FROM strategy_targets WHERE target_id = 2").fetchone()
+            assert state == ("WORKING",)
+            assert barriers.open_barriers(j.conn, "a1") == [] and orders.account_gate(j.conn, "a1").open
+        finally:
+            j.close()
+
+    asyncio.run(_run())

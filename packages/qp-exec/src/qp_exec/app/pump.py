@@ -218,6 +218,10 @@ class ActorHost:
         rows = fetch_all(self._journal.conn, sql + " ORDER BY local_order_id", tuple(args))
         return [(as_int(r[0]), as_str(r[1]), as_str(r[2]), as_str(r[3]), as_opt_str(r[4])) for r in rows]
 
+    def book_busy(self, strategy_id: str, book_id: str) -> bool:
+        """The book has a superseded target awaiting re-planning, an open order or an unsettled fill."""
+        return self.actor.book_busy(strategy_id, book_id)
+
     def enqueue_cleanup(self, priority: CancelPriority, strategy_id: str | None, book_id: str | None = None) -> int:
         """Enqueue C1 (P0/P1) cancels for every known non-terminal order of the scope (never `cancel_all`).
 

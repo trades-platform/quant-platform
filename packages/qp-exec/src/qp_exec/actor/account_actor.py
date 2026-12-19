@@ -93,6 +93,10 @@ class ActorConfig:
     fee_schedule: FeeSchedule
     max_open_orders: int = 100
     rate_limit_backoff_ms: int = 500
+    # Throttle of re-planning a superseded target whose legs are still blocked (gate, quote, 9-item checks).
+    replan_retry_ms: int = 1000
+    # Minimum gap before a P1 cleanup cancel of a still-open order is enqueued again (grows with the backlog).
+    cleanup_retry_ms: int = 2000
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,6 +258,21 @@ class _ActiveParent:
     next_wakeup_us: int | None = None
 
 
+@dataclass(slots=True)
+class _PendingReplan:
+    """A superseding target accepted while the book still had live work; re-planned by `_drive_superseded`."""
+
+    batch: AccountTargetBatch
+    next_try_us: int
+
+
+_LIVE_WORK_SQL = (
+    "SELECT 1 FROM outbound_orders WHERE account_id = ? AND strategy_id = ? AND book_id = ?"
+    " AND ((is_closed = 0 AND dispatch_state != 'ABORTED_BEFORE_SEND')"
+    " OR settled_trade_qty != filled_qty OR settled_trade_amount_e4 != filled_amount_e4)"
+)
+
+
 @dataclass(frozen=True, slots=True)
 class ActorDeps:
     journal: Journal
@@ -297,6 +316,10 @@ class AccountActor:
         self._parents: dict[str, _ActiveParent] = {}
         self._cid_to_parent: dict[str, str] = {}
         self._commit_counter: int = 0
+        self._replan: dict[tuple[str, str], _PendingReplan] = {}
+        self._p1_last_us: dict[int, int] = {}
+        self._cancel_key_by_oid: dict[int, tuple[str, int]] = {}
+        self._per_cancel_us: int = 60_000_000 * 100 // (85 * max(1, caps.cancels_per_min))
 
     @property
     def state(self) -> AccountActorState:
@@ -355,10 +378,24 @@ class AccountActor:
         )
         return [(as_int(r[0]), as_str(r[1]), as_opt_str(r[2])) for r in rows]
 
-    def _enqueue_p1_cleanup(self, strategy_id: str, book_id: str, open_rows: list[tuple[int, str, str | None]]) -> None:
+    def _enqueue_p1_cleanup(
+        self, strategy_id: str, book_id: str, open_rows: list[tuple[int, str, str | None]], now_us: int
+    ) -> int:
+        """P1 cleanup cancels: at most one queued task per order, re-sent after a backlog-scaled gap with the
+        order's latest `(cancel_key, attempt_no)` (never an already FAILED key)."""
+        retry_us = self._cfg.cleanup_retry_ms * 1000 + 2 * self._cancel_sched.pending_count * self._per_cancel_us
+        count = 0
         for oid, cid, gw_uid in open_rows:
-            _, day, actor_no, seq = parse_client_key(cid)
-            ckey = format_cancel_key(day, actor_no, seq)
+            if self._cancel_sched.has_pending(oid, 1):
+                continue
+            last = self._p1_last_us.get(oid)
+            if last is not None and now_us - last < retry_us:
+                continue
+            key = self._cancel_key_by_oid.get(oid)
+            if key is None:
+                _, day, actor_no, seq = parse_client_key(cid)
+                key = (format_cancel_key(day, actor_no, seq), 1)
+                self._cancel_key_by_oid[oid] = key
             self._cancel_sched.enqueue(
                 CancelTask(
                     local_order_id=oid,
@@ -366,12 +403,231 @@ class AccountActor:
                     strategy_id=strategy_id,
                     book_id=book_id,
                     cid=cid,
-                    cancel_key=ckey,
-                    attempt_no=1,
+                    cancel_key=key[0],
+                    attempt_no=key[1],
                     priority=1,
                     gateway_order_uid=gw_uid,
                 )
             )
+            self._p1_last_us[oid] = now_us
+            count += 1
+        return count
+
+    # ------------------------------------------------------------------ superseded-target re-planning
+
+    def _book_has_live_work(
+        self, conn: sqlite3.Connection, strategy_id: str, book_id: str, exclude: tuple[int, int] | None = None
+    ) -> bool:
+        """An open (not aborted-before-send) order or an unsettled fill (exact qty and `_e4` amount) in the book."""
+        sql = _LIVE_WORK_SQL
+        args: list[object] = [self._cfg.account_id, strategy_id, book_id]
+        if exclude is not None:
+            sql += " AND NOT (generation = ? AND target_id = ?)"
+            args += [exclude[0], exclude[1]]
+        return fetch_one(conn, sql + " LIMIT 1", tuple(args)) is not None
+
+    def book_busy(self, strategy_id: str, book_id: str) -> bool:
+        """Intake must engage this actor: a superseded target awaits re-planning or the book has live work."""
+        return (strategy_id, book_id) in self._replan or self._book_has_live_work(
+            self._journal.conn, strategy_id, book_id
+        )
+
+    def _retire_parents(self, uow: UnitOfWork, strategy_id: str, book_id: str, keep: tuple[int, int]) -> list[str]:
+        """Mark the book's in-memory parents of other targets CANCELLED; the caller drops them after commit."""
+        retired: list[str] = []
+        for pid, p in sorted(self._parents.items()):
+            if p.strategy_id == strategy_id and p.book_id == book_id and (p.generation, p.target_id) != keep:
+                uow.conn.execute(
+                    "UPDATE parent_orders SET state = 'CANCELLED', updated_us = ?"
+                    " WHERE parent_id = ? AND state = 'ACTIVE'",
+                    (uow.now_us, pid),
+                )
+                retired.append(pid)
+        return retired
+
+    def _drop_parents(self, pids: Sequence[str]) -> None:
+        gone = set(pids)
+        for pid in gone:
+            self._parents.pop(pid, None)
+        for cid in [c for c, pid in self._cid_to_parent.items() if pid in gone]:
+            del self._cid_to_parent[cid]
+
+    def _target_active(self, conn: sqlite3.Connection, batch: AccountTargetBatch) -> bool:
+        """The DB is the truth: the target is ACCEPTED/WORKING and is the book's active `(generation, target_id)`."""
+        row = fetch_one(
+            conn,
+            "SELECT t.state, b.generation, b.active_target_id FROM strategy_targets t"
+            " JOIN book_versions b ON b.strategy_id = t.strategy_id AND b.book_id = t.book_id"
+            " WHERE t.strategy_id = ? AND t.book_id = ? AND t.generation = ? AND t.target_id = ?",
+            (batch.strategy_id, batch.book_id, batch.generation, batch.target_id),
+        )
+        return (
+            row is not None
+            and as_str(row[0]) in ("ACCEPTED", "WORKING")
+            and as_int(row[1]) == batch.generation
+            and row[2] is not None
+            and as_int(row[2]) == batch.target_id
+        )
+
+    def _prune_cleanup_tracking(self) -> None:
+        for oid in list(self._p1_last_us.keys() | self._cancel_key_by_oid.keys()):
+            row = orders.get_outbound(self._journal.conn, oid)
+            if row is None or row.is_closed == 1:
+                self._p1_last_us.pop(oid, None)
+                self._cancel_key_by_oid.pop(oid, None)
+
+    def _expire_pending(self, batch: AccountTargetBatch) -> None:
+        with self._journal.transaction() as uow:
+            uow.conn.execute(
+                "UPDATE strategy_targets SET state = 'EXPIRED', abort_or_reject_code = 'TTL',"
+                " state_ver = state_ver + 1, updated_us = ? WHERE strategy_id = ? AND book_id = ? AND generation = ?"
+                " AND target_id = ? AND state IN ('ACCEPTED','WORKING')",
+                (uow.now_us, batch.strategy_id, batch.book_id, batch.generation, batch.target_id),
+            )
+            uow.conn.execute(
+                "UPDATE book_versions SET active_target_id = NULL, updated_us = ? WHERE strategy_id = ? AND book_id = ?"
+                " AND generation = ? AND active_target_id = ?",
+                (uow.now_us, batch.strategy_id, batch.book_id, batch.generation, batch.target_id),
+            )
+        self._commit_counter += 1
+
+    def _replan_legs(self, conn: sqlite3.Connection, batch: AccountTargetBatch) -> list[AccountTargetLeg]:
+        """FULL: the batch legs plus every settled position the target omits (desired 0, no limit price)."""
+        legs = list(batch.legs)
+        named = {leg.symbol for leg in legs}
+        rows = fetch_all(
+            conn,
+            "SELECT symbol FROM book_ledger_positions WHERE account_id = ? AND strategy_id = ? AND book_id = ?"
+            " AND total_qty != 0 ORDER BY symbol",
+            (self._cfg.account_id, batch.strategy_id, batch.book_id),
+        )
+        legs += [AccountTargetLeg(as_str(r[0]), 0) for r in rows if as_str(r[0]) not in named]
+        return legs
+
+    def _leg_owned(self, conn: sqlite3.Connection, batch: AccountTargetBatch, symbol: str) -> bool:
+        """An earlier re-plan of this very target already created the leg's parent."""
+        for p in self._parents.values():
+            if (p.strategy_id, p.book_id, p.symbol, p.generation, p.target_id) == (
+                batch.strategy_id,
+                batch.book_id,
+                symbol,
+                batch.generation,
+                batch.target_id,
+            ):
+                return True
+        pid = f"{self._cfg.account_id}:{batch.strategy_id}:{batch.book_id}:{batch.target_id}:{symbol}"
+        return fetch_one(conn, "SELECT 1 FROM parent_orders WHERE parent_id = ?", (pid,)) is not None
+
+    def _replan_once(
+        self, pend: _PendingReplan, now_us: int
+    ) -> tuple[bool, list[tuple[_ActiveParent, orders.PreparedSlice, list[AlgoAction]]]]:
+        """One re-planning pass in a single transaction; returns `(has_blocked, planned slices)`."""
+        batch = pend.batch
+        has_blocked = False
+        planned: list[tuple[_ActiveParent, orders.PreparedSlice, list[AlgoAction]]] = []
+        with self._journal.transaction() as uow:
+            for leg in self._replan_legs(uow.conn, batch):
+                res = plan_phase_a_leg(uow.conn, self._cfg.account_id, self._cfg.account_type, batch, leg)
+                if res is None:
+                    continue
+                if isinstance(res, RuleError):
+                    has_blocked = True
+                    continue
+                if self._leg_owned(uow.conn, batch, leg.symbol):
+                    continue
+                planned_slice = self._plan_single_slice(batch, res, uow.now_us)
+                if planned_slice is None:
+                    has_blocked = True
+                    continue
+                parent, action, rest = planned_slice
+                opts = _SliceCommitOpts("PREPARED", False, res.phys_sellable_qty)
+                prep, _, _ = self._commit_slice_in_uow(uow, parent, batch, action, opts)
+                if prep is None:
+                    has_blocked = True
+                    continue
+                planned.append((parent, prep, rest))
+            if planned:
+                uow.conn.execute(
+                    "UPDATE strategy_targets SET state = 'WORKING', state_ver = state_ver + 1, updated_us = ?"
+                    " WHERE strategy_id = ? AND book_id = ? AND generation = ? AND target_id = ?"
+                    " AND state = 'ACCEPTED'",
+                    (uow.now_us, batch.strategy_id, batch.book_id, batch.generation, batch.target_id),
+                )
+        self._commit_counter += 1
+        return has_blocked, planned
+
+    def _cleanup_pending(self, batch: AccountTargetBatch, now_us: int) -> bool:
+        """True while older orders of the book are open or have unsettled fills (open ones get P1 cleanup)."""
+        mine = (batch.generation, batch.target_id)
+        conn = self._journal.conn
+        if not self._book_has_live_work(conn, batch.strategy_id, batch.book_id, exclude=mine):
+            return False
+        rows = fetch_all(
+            conn,
+            "SELECT local_order_id, cid, gateway_order_uid FROM outbound_orders WHERE account_id = ?"
+            " AND strategy_id = ? AND book_id = ? AND is_closed = 0 AND dispatch_state != 'ABORTED_BEFORE_SEND'"
+            " AND NOT (generation = ? AND target_id = ?) ORDER BY local_order_id",
+            (self._cfg.account_id, batch.strategy_id, batch.book_id, *mine),
+        )
+        open_rows = [(as_int(r[0]), as_str(r[1]), as_opt_str(r[2])) for r in rows]
+        self._enqueue_p1_cleanup(batch.strategy_id, batch.book_id, open_rows, now_us)
+        return True
+
+    def _register_planned(
+        self, planned: Sequence[tuple[_ActiveParent, orders.PreparedSlice, list[AlgoAction]]]
+    ) -> None:
+        for parent, prep, rest in planned:
+            self._parents[parent.parent_id] = parent
+            self._cid_to_parent[prep.cid] = parent.parent_id
+            for extra in rest:
+                if extra.kind == "SCHEDULE_WAKEUP" and extra.wakeup_at_us is not None:
+                    parent.next_wakeup_us = extra.wakeup_at_us
+
+    def _drive_superseded(self, now_us: int) -> list[DispatchResult]:
+        """Re-plan superseding targets once the book's older orders are broker-terminal and every fill is settled.
+
+        doc/03 §4.2: never after the target's deadline (EXPIRED instead); blocked legs retry every
+        `replan_retry_ms`; slices are committed PREPARED and sent by the two-phase `dispatch_prepared`.
+        """
+        results: list[DispatchResult] = []
+        if self._replan:
+            self._prune_cleanup_tracking()
+        conn = self._journal.conn
+        for key in sorted(self._replan):
+            pend = self._replan[key]
+            batch = pend.batch
+            if not self._target_active(conn, batch):
+                del self._replan[key]
+                continue
+            if now_us >= batch.abs_deadline_us:
+                self._expire_pending(batch)
+                del self._replan[key]
+                continue
+            if now_us < pend.next_try_us:
+                continue
+            if self._cleanup_pending(batch, now_us):
+                continue
+            if self._state not in ("BOOTING", "REPLAYING", "DRAINING", "STOPPED"):
+                self._refresh_actor_state()
+            if self._state != "READY" or self._gateway_paused:
+                pend.next_try_us = now_us + self._cfg.replan_retry_ms * 1000
+                continue
+            has_blocked, planned = self._replan_once(pend, now_us)
+            self._register_planned(planned)
+            if has_blocked:
+                pend.next_try_us = now_us + self._cfg.replan_retry_ms * 1000
+            else:
+                del self._replan[key]
+            if planned:
+                results.append(
+                    DispatchResult(
+                        status="QUEUED",
+                        local_order_ids=tuple(prep.local_order_id for _, prep, _ in planned),
+                        cids=tuple(prep.cid for _, prep, _ in planned),
+                        commit_count=1,
+                    )
+                )
+        return results
 
     def _build_algo_context(
         self,
@@ -833,8 +1089,8 @@ class AccountActor:
         return results
 
     async def on_timer(self, now_us: int) -> list[DispatchResult]:
-        """Advance active multi-slice ExecAlgo timers at `now_us` (slot wakeups, TTL, chase intervals)."""
-        results: list[DispatchResult] = []
+        """Re-plan superseded targets, then advance active ExecAlgo timers at `now_us` (wakeups, TTL, chase)."""
+        results: list[DispatchResult] = self._drive_superseded(now_us)
         for pid in sorted(self._parents):
             parent = self._parents.get(pid)
             if parent is None:
@@ -909,32 +1165,62 @@ class AccountActor:
             return DispatchResult(status="BLOCKED", blocked=(BlockedReason.QUOTA,), detail="all_slices_blocked")
         return DispatchResult(status="QUEUED", local_order_ids=tuple(oids), cids=tuple(cids), commit_count=1)
 
+    @staticmethod
+    def _target_spec(batch: AccountTargetBatch) -> orders.TargetSpec:
+        return orders.TargetSpec(
+            strategy_id=batch.strategy_id,
+            book_id=batch.book_id,
+            generation=batch.generation,
+            target_id=batch.target_id,
+            mode="FULL",
+            resolved_exec=batch.profile.name,
+            asof_us=batch.asof_us,
+            ttl_ms=batch.ttl_ms,
+            abs_deadline_us=batch.abs_deadline_us,
+            orig_ack="ACCEPTED",
+            payload=batch.payload,
+        )
+
+    def _supersede(self, batch: AccountTargetBatch, now_us: int) -> DispatchResult:
+        """Live work in the book: accept, void never-sent PREPARED slices, retire the other targets' parents, P1
+        the open orders and leave the target pending until `_drive_superseded` re-plans it (doc/03 §4.2)."""
+        sid, book = batch.strategy_id, batch.book_id
+        with self._journal.transaction() as uow:
+            orders.accept_target(uow, self._target_spec(batch))
+            prepared = fetch_all(
+                uow.conn,
+                "SELECT local_order_id FROM outbound_orders WHERE account_id = ? AND strategy_id = ? AND book_id = ?"
+                " AND dispatch_state = 'PREPARED' ORDER BY local_order_id",
+                (self._cfg.account_id, sid, book),
+            )
+            for r in prepared:
+                orders.abort_before_send(uow, as_int(r[0]))
+            retired = self._retire_parents(uow, sid, book, keep=(batch.generation, batch.target_id))
+        self._commit_counter += 1
+        self._drop_parents(retired)
+        open_rows = self._open_orders_for_book(self._journal.conn, sid, book)
+        self._enqueue_p1_cleanup(sid, book, open_rows, now_us)
+        self._replan[(sid, book)] = _PendingReplan(batch, next_try_us=now_us)
+        return DispatchResult(status="SUPERSEDING", detail=f"p1_cancelling={len(open_rows)}", commit_count=1)
+
+    def _settle_replaced_pending(self, batch: AccountTargetBatch) -> None:
+        """The new target is active on a clean book: drop the stale pending target and retire its parents."""
+        key = (batch.strategy_id, batch.book_id)
+        if not self._target_active(self._journal.conn, batch):
+            return
+        self._replan.pop(key, None)
+        if any(p.strategy_id == key[0] and p.book_id == key[1] for p in self._parents.values()):
+            with self._journal.transaction() as uow:
+                retired = self._retire_parents(uow, key[0], key[1], keep=(batch.generation, batch.target_id))
+            self._commit_counter += 1
+            self._drop_parents(retired)
+
     async def submit_target_batch(self, batch: AccountTargetBatch) -> DispatchResult:
-        """Accept a routed per-account target batch via single-commit fast path or queued path."""
+        """Accept a routed per-account target batch: superseding (live work) or fast / queued path (clean book)."""
         self._commit_counter = 0
         now_us = self._clock()
-        open_rows = self._open_orders_for_book(self._journal.conn, batch.strategy_id, batch.book_id)
-        if open_rows:
-            with self._journal.transaction() as uow:
-                orders.accept_target(
-                    uow,
-                    orders.TargetSpec(
-                        strategy_id=batch.strategy_id,
-                        book_id=batch.book_id,
-                        generation=batch.generation,
-                        target_id=batch.target_id,
-                        mode="FULL",
-                        resolved_exec=batch.profile.name,
-                        asof_us=batch.asof_us,
-                        ttl_ms=batch.ttl_ms,
-                        abs_deadline_us=batch.abs_deadline_us,
-                        orig_ack="ACCEPTED",
-                        payload=batch.payload,
-                    ),
-                )
-            self._commit_counter += 1
-            self._enqueue_p1_cleanup(batch.strategy_id, batch.book_id, open_rows)
-            return DispatchResult(status="SUPERSEDING", detail=f"p1_cancelling={len(open_rows)}", commit_count=1)
+        if self._book_has_live_work(self._journal.conn, batch.strategy_id, batch.book_id):
+            return self._supersede(batch, now_us)
 
         plans: list[PhaseAPlan] = []
         for leg in batch.legs:
@@ -946,10 +1232,20 @@ class AccountActor:
             if res is not None:
                 plans.append(res)
         if not plans:
+            if (batch.strategy_id, batch.book_id) in self._replan:
+                # Zero delta, but the pending target must still be replaced by this one.
+                with self._journal.transaction() as uow:
+                    orders.accept_target(uow, self._target_spec(batch))
+                self._commit_counter += 1
+                self._settle_replaced_pending(batch)
+                return DispatchResult(status="NOOP", detail="zero_delta", commit_count=self._commit_counter)
             return DispatchResult(status="NOOP", detail="zero_delta")
         if len(plans) == 1 and batch.prefer_fast_path:
-            return await self._run_fast_path(batch, plans[0], now_us)
-        return self._run_queued_path(batch, plans)
+            result = await self._run_fast_path(batch, plans[0], now_us)
+        else:
+            result = self._run_queued_path(batch, plans)
+        self._settle_replaced_pending(batch)
+        return result
 
     async def dispatch_prepared(self, local_order_id: int) -> DispatchResult:
         """Two-phase wakeup: re-run all 9 checks, commit PREPARED -> DISPATCHING, then place."""
@@ -1204,6 +1500,9 @@ class AccountActor:
                 # CancelState.FAILED -> bump attempt_no with fresh cancel_key (doc/03 §7)
                 fresh_cid = orders.allocate_cid(uow, self._cfg.account_id, self._cfg.trading_day)
                 _, day, actor_no, seq = parse_client_key(fresh_cid)
+                fresh_key = format_cancel_key(day, actor_no, seq)
+                # Every later P1 re-send of this order reuses the fresh attempt-2 key, never the FAILED one.
+                self._cancel_key_by_oid[as_int(row[0])] = (fresh_key, 2)
                 self._cancel_sched.enqueue(
                     CancelTask(
                         local_order_id=as_int(row[0]),
@@ -1211,7 +1510,7 @@ class AccountActor:
                         strategy_id=as_str(row[1]),
                         book_id=as_str(row[2]),
                         cid=fact.cid,
-                        cancel_key=format_cancel_key(day, actor_no, seq),
+                        cancel_key=fresh_key,
                         attempt_no=2,
                         priority=1,
                         gateway_order_uid=as_opt_str(row[3]),
