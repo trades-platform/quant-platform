@@ -17,9 +17,19 @@ it: only the Tier 2-D keys of `MANAGED_KEYS` may appear there, anything else mak
     db = "data/exec.db"
     broker_id = "sim"; gateway_id = "gw1"; identity = "qpx-g1"; monitor_identity = "qpm-g1"
     ctl_port = 0
-    broker_factory = "pkg.module:function"     # live only: (PlatformConfig, SecretResolver, boot_seq) -> BrokerPort
-    reference_factory = "pkg.module:function"  # live only: (PlatformConfig, SecretResolver) -> MarketDataSource
-                                               # built-in QMT factory: "qp_cli.factories.qmt:reference"
+    # live: all three factories are required (fail closed); built-in QMT factories shown
+    broker_factory = "qp_cli.factories.qmt:broker"       # (PlatformConfig, SecretResolver, boot_seq) -> BrokerPort
+    reference_factory = "qp_cli.factories.qmt:reference" # (PlatformConfig, SecretResolver) -> MarketDataSource
+    monitor_factory = "qp_cli.factories.qmt:monitor"     # (PlatformConfig, SecretResolver) -> (boot_seq -> port)
+    [exec.broker]                # exec session `identity` (qpx-); read by qp_cli.factories.qmt:broker
+    url = "tcp://127.0.0.1:9000"
+    secret = "secret://exec/qmt_exec_secret"
+    seq_store = "data/qpx.seq.json"   # default <exec.db dir>/qpx.seq.json; must differ from the monitor's
+    [exec.monitor]               # observe-all session `monitor_identity` (qpm-); read by ...qmt:monitor
+    url = "tcp://127.0.0.1:9000" # default: [exec.broker].url
+    secret = "secret://exec/qmt_monitor_secret"  # always explicit, never inherited from [exec.broker]
+    seq_store = "data/qpm.seq.json"   # default <exec.db dir>/qpm.seq.json
+    # both tables also take channel_mode, channel_binding, [*.tls] and [*.zmq] like [data.qmt]
     [[exec.accounts]]
     account_id = "a1"; account_type = "STOCK"; entity_id = "E1"; capital_cap_e4 = 5000000000
     [exec.fees]
@@ -218,6 +228,9 @@ class ExecCfg:
     reference_identity: str | None = None
     reference_url: str | None = None
     reference_secret: str | None = None
+    monitor_factory: str | None = None
+    broker: QmtSessionCfg | None = None
+    monitor: QmtSessionCfg | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,6 +257,19 @@ class QmtZmqCfg:
     quote_server_public_key: str | None = None
     client_public_key: str | None = None
     client_secret_key: str | None = None  # secret://data/... reference
+
+
+@dataclass(frozen=True, slots=True)
+class QmtSessionCfg:
+    """`[exec.broker]` / `[exec.monitor]`: one qmt-gateway session of qp-exec (secrets only from section `exec`)."""
+
+    url: str | None = None
+    secret: str | None = None  # secret://exec/... reference
+    seq_store: Path | None = None  # resolved; never shared between sessions
+    channel_mode: Literal["multiplexed", "split"] = "multiplexed"
+    channel_binding: Literal["required", "allow_none"] = "required"
+    tls: QmtTlsCfg | None = None
+    zmq: QmtZmqCfg | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -428,6 +454,9 @@ def config_tree(cfg: PlatformConfig) -> dict[str, Any]:
                 "url": ex.reference_url,
                 "secret": ex.reference_secret,
             },
+            "monitor_factory": ex.monitor_factory,
+            "broker": _session_tree(ex.broker),
+            "monitor": _session_tree(ex.monitor),
         },
         "sim": sim,
         "data": {
@@ -456,6 +485,20 @@ def config_tree(cfg: PlatformConfig) -> dict[str, Any]:
             "wheelhouse": str(cfg.deploy.wheelhouse),
             "host_wheels": str(cfg.deploy.host_wheels),
         },
+    }
+
+
+def _session_tree(sess: QmtSessionCfg | None) -> dict[str, Any] | None:
+    if sess is None:
+        return None
+    return {
+        "url": sess.url,
+        "secret": sess.secret,
+        "seq_store": None if sess.seq_store is None else str(sess.seq_store),
+        "channel_mode": sess.channel_mode,
+        "channel_binding": sess.channel_binding,
+        "tls": None if sess.tls is None else {k: _jsonable(v) for k, v in dataclasses.asdict(sess.tls).items()},
+        "zmq": None if sess.zmq is None else dataclasses.asdict(sess.zmq),
     }
 
 
@@ -1127,6 +1170,69 @@ def _reference_cfg(ex: Mapping[str, Any]) -> tuple[str | None, str | None, str |
     return identity, url, secret
 
 
+QMT_BROKER_FACTORY = "qp_cli.factories.qmt:broker"
+QMT_MONITOR_FACTORY = "qp_cli.factories.qmt:monitor"
+QMT_REFERENCE_FACTORY = "qp_cli.factories.qmt:reference"
+MONITOR_IDENTITY_PREFIX = "qpm-"
+
+
+def _qmt_session(
+    ex: Mapping[str, Any], key: str, *, home: Path, default_seq: Path, default_url: str | None = None
+) -> QmtSessionCfg:
+    """`[exec.<key>]`; seq_store resolves against platform.home (default next to exec.db)."""
+    w = f"exec.{key}"
+    t = _sub_table(ex, key, where="exec") or {}
+    seq = _opt_str(t, "seq_store", where=w)
+    channel_mode = _choice(t, "channel_mode", "multiplexed", ("multiplexed", "split"), where=w)
+    channel_binding = _choice(t, "channel_binding", "required", ("required", "allow_none"), where=w)
+    return QmtSessionCfg(
+        url=_opt_str(t, "url", where=w) or default_url,
+        secret=_section_secret(t, "secret", "exec", where=w, required=False),
+        seq_store=(home / seq).resolve() if seq else default_seq.resolve(),
+        channel_mode="split" if channel_mode == "split" else "multiplexed",
+        channel_binding="allow_none" if channel_binding == "allow_none" else "required",
+        tls=_qmt_tls(t, where=w, home=home),
+        zmq=_qmt_zmq(t, where=w, section="exec"),
+    )
+
+
+def _check_live_exec(exec_cfg: ExecCfg) -> None:
+    """Live boots fail closed: every factory, the monitor identity and independent seq stores, checked at load."""
+    missing = [
+        k for k in ("broker_factory", "reference_factory", "monitor_factory") if getattr(exec_cfg, k) is None
+    ]
+    if missing:
+        raise ConfigError(f"live mode needs [exec] {', '.join(missing)} (no monitor opt-out)")
+    mid = exec_cfg.monitor_identity
+    if not mid.startswith(MONITOR_IDENTITY_PREFIX) or mid == MONITOR_IDENTITY_PREFIX:
+        raise ConfigError(f"exec.monitor_identity must be '{MONITOR_IDENTITY_PREFIX}<name>', got {mid!r}")
+    broker, monitor = exec_cfg.broker, exec_cfg.monitor
+    assert broker is not None and monitor is not None  # noqa: S101 - always parsed
+    stores = {
+        "exec.broker.seq_store": broker.seq_store,
+        "exec.monitor.seq_store": monitor.seq_store,
+        "exec.db": exec_cfg.db.resolve(),
+    }
+    seen: dict[Path | None, str] = {}
+    for name, p in stores.items():
+        if p in seen:
+            raise ConfigError(f"{name} must differ from {seen[p]} (each session keeps its own sequence store)")
+        seen[p] = name
+    if exec_cfg.broker_factory == QMT_BROKER_FACTORY:
+        for k in ("url", "secret"):
+            if getattr(broker, k) is None:
+                raise ConfigError(f"{QMT_BROKER_FACTORY} needs [exec.broker].{k}")
+    if exec_cfg.monitor_factory == QMT_MONITOR_FACTORY:
+        if monitor.url is None:
+            raise ConfigError(f"{QMT_MONITOR_FACTORY} needs [exec.monitor].url (or [exec.broker].url)")
+        if monitor.secret is None:
+            raise ConfigError(f"{QMT_MONITOR_FACTORY} needs [exec.monitor].secret (never inherited from the broker)")
+    if exec_cfg.reference_factory == QMT_REFERENCE_FACTORY:
+        for k in ("url", "secret"):
+            if getattr(exec_cfg, f"reference_{k}") is None:
+                raise ConfigError(f"{QMT_REFERENCE_FACTORY} needs [exec.reference].{k}")
+
+
 def _check_identity_collisions(exec_cfg: ExecCfg, group: str, data_cfg: DataCfg) -> None:
     named = [
         ("exec.identity", exec_cfg.identity),
@@ -1282,8 +1388,13 @@ def _build(
     alerts = _table(ex, "alerts")
     fee_id, fee_comps = _fees(ex)
     ref_identity, ref_url, ref_secret = _reference_cfg(ex)
+    db_path = home / _str(ex, "db", "data/exec.db", where="exec")
+    broker_session = _qmt_session(ex, "broker", home=home, default_seq=db_path.parent / "qpx.seq.json")
+    monitor_session = _qmt_session(
+        ex, "monitor", home=home, default_seq=db_path.parent / "qpm.seq.json", default_url=broker_session.url
+    )
     exec_cfg = ExecCfg(
-        db=home / _str(ex, "db", "data/exec.db", where="exec"),
+        db=db_path,
         broker_id=_str(ex, "broker_id", "sim" if env == "sim" else None, where="exec"),
         gateway_id=_str(ex, "gateway_id", where="exec"),
         identity=_str(ex, "identity", where="exec"),
@@ -1302,7 +1413,12 @@ def _build(
         reference_identity=ref_identity,
         reference_url=ref_url,
         reference_secret=ref_secret,
+        monitor_factory=_opt_str(ex, "monitor_factory", where="exec"),
+        broker=broker_session,
+        monitor=monitor_session,
     )
+    if env == "live":
+        _check_live_exec(exec_cfg)
     warnings: list[str] = []
     if env == "live" and "sim" in doc:
         warnings.append(

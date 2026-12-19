@@ -189,6 +189,13 @@ def make_wheel() -> MakeWheel:
     return make
 
 
+# Live configs must name all three exec factories (load-time fail-closed check); load_config never imports them.
+LIVE_FACTORIES = (
+    'broker_factory = "tests.fake:broker"\nreference_factory = "tests.fake:reference"\n'
+    'monitor_factory = "tests.fake:monitor"\n'
+)
+LIVE_EDIT = ("ctl_port = 0\n", "ctl_port = 0\n" + LIVE_FACTORIES)
+
 SIM_TOML = """
 [platform]
 env = "sim"

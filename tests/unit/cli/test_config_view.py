@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.unit.cli.conftest import LIVE_EDIT
 
 from qp_cli.commands.up import web_argv
 from qp_cli.config import ConfigError, load_config
@@ -89,6 +90,8 @@ def test_schema_lists_every_section_with_tiers_locks_and_annotations(
         "[exec.fees]",
         "[exec.alerts]",
         "[exec.reference]",
+        "[exec.broker]",
+        "[exec.monitor]",
         "[[exec.accounts]]",
         "[sim]",
         "[[sim.instruments]]",
@@ -128,6 +131,7 @@ def test_state_reports_values_fingerprints_and_inactive_keys(
         tmp_path,
         write_sim_config,
         ('env = "sim"', 'env = "live"'),
+        LIVE_EDIT,
         extra=(
             '\n[exec.alerts]\nwebhook_url = "https://u:p@hooks.example.com/x?token=abc"\n'
             '\n[data]\nsource = "tickflow"\n[data.tickflow]\ntoken = "secret://data/tickflow_token"\n'

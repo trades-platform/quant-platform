@@ -190,6 +190,9 @@ def _recon_view(rt: ExecRuntime, now: int) -> RuntimeReconView:
             return rt.monitor.recon_view()
         except Exception:
             return RuntimeReconView(obs=_obs("STALE", now))
+    if rt.ports.monitor_factory is not None:
+        # Configured but not running (start failed, retrying): stale, never "DISABLED" or "OK".
+        return RuntimeReconView(obs=_obs("STALE", now))
     return RuntimeReconView(obs=_obs("DISABLED" if rt.ports.recon_health is None else "OK", now))
 
 

@@ -101,6 +101,10 @@ from qp_exec.ref import RefCache
 ReconHealth = Callable[[], Health]
 
 
+# Retry delays of a failed monitor start: 1/2/5/10 s, then every 30 s until it starts or qp-exec shuts down.
+MONITOR_START_BACKOFF_S: tuple[float, ...] = (1.0, 2.0, 5.0, 10.0, 30.0)
+
+
 @runtime_checkable
 class _SegmentSeedable(Protocol):
     def seed_segments(self, segments: Mapping[str, int]) -> None: ...
@@ -204,6 +208,8 @@ class ExecRuntime:
         self.journal_faults = 0
         self.post_commit_errors = 0
         self.monitor: ReconMonitor | None = None
+        # Retry delays of a failed monitor start (seconds; the last one repeats).
+        self.monitor_start_backoff_s: tuple[float, ...] = MONITOR_START_BACKOFF_S
         self.monitor_errors = 0
 
     # ------------------------------------------------------------------ accessors
@@ -426,16 +432,35 @@ class ExecRuntime:
         comp.alerts.alert("CRITICAL", "accounts_frozen", reason)
 
     async def _start_monitor(self, factory: MonitorFactory) -> None:
-        """The monitor runs on its own observe-all session; a failure to start is alerted, never fatal."""
+        """The monitor runs on its own observe-all session. A failure to start is alerted (CRITICAL) and retried with
+        backoff until it starts or shutdown cancels the retry; meanwhile health is not OK and recon reports STALE."""
+        if not await self._try_start_monitor(factory):
+            self._spawn(self._retry_monitor_start(factory))
+
+    async def _try_start_monitor(self, factory: MonitorFactory) -> bool:
+        monitor: ReconMonitor | None = None
         try:
             monitor = factory(self)
             await monitor.start()
         except Exception as exc:
             self.monitor_errors += 1
             self.c.alerts.alert("CRITICAL", "monitor_start", f"monitor not started: {type(exc).__name__}")
-            return
+            if monitor is not None:
+                with contextlib.suppress(Exception):
+                    await monitor.close()
+            return False
         self.monitor = monitor
         self._spawn(self._monitor_loop(monitor))
+        return True
+
+    async def _retry_monitor_start(self, factory: MonitorFactory) -> None:
+        attempt = 0
+        while self.monitor is None:
+            delay = self.monitor_start_backoff_s[min(attempt, len(self.monitor_start_backoff_s) - 1)]
+            await asyncio.sleep(delay)
+            attempt += 1
+            if await self._try_start_monitor(factory):
+                return
 
     async def _monitor_loop(self, monitor: ReconMonitor) -> None:
         interval = self.config.timing.recon_interval_ms / 1000
@@ -550,6 +575,9 @@ class ExecRuntime:
                 return Health(False, f"actor {host.account_id} stalled")
         if self.journal_faults:
             return Health(False, "journal write fault")
+        if self.monitor is None and self.ports.monitor_factory is not None:
+            # A configured monitor that is not running is never reported healthy (no false green).
+            return Health(False, "monitor not started")
         recon = self.monitor.health if self.monitor is not None else self.ports.recon_health
         return Health(True) if recon is None else recon()
 
