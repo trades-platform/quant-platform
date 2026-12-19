@@ -13,7 +13,7 @@ from typing import Any, Generic, Protocol, TypeVar
 import msgspec
 
 from qp_contracts.canonical import full_canonical_json, sha256_hex
-from qp_contracts.ids import Sha256Hex, ShortStr, StrategyId, Symbol
+from qp_contracts.ids import BookId, Sha256Hex, ShortStr, StrategyId, Symbol
 from qp_contracts.model.base import QpStruct
 from qp_contracts.model.market import DataStatusEvent
 from qp_contracts.model.target import BookView, StrategyTarget, TargetAck, TargetStatus
@@ -122,6 +122,12 @@ class StrategyContext(Protocol[P_co]):
     def strategy_id(self) -> StrategyId: ...
 
     @property
+    def book(self) -> BookId: ...
+
+    @property
+    def generation(self) -> int: ...
+
+    @property
     def params(self) -> P_co: ...
 
     @property
@@ -149,6 +155,10 @@ class StrategyContext(Protocol[P_co]):
     def logger(self) -> StrategyLogger: ...
 
     def book_view(self) -> BookView: ...
+
+    def next_target_id(self) -> int:
+        """Next unused target_id: one above the highest the book reported at link-up or this instance submitted."""
+        ...
 
     async def submit(self, target: StrategyTarget) -> TargetAck: ...
 

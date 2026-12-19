@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.metadata
 import json
 import sys
 import zipfile
@@ -133,11 +134,19 @@ def in_process_describe(events: list[Any], envs: Path, *, fail: bool = False) ->
         sp = str(site_packages(root))
         sys.path.insert(0, sp)
         importlib.invalidate_caches()
+        all_eps = describe_mod._entry_points
+
+        def env_eps() -> list[importlib.metadata.EntryPoint]:
+            # The real describe runs isolated (-I) in the env; in-process, skip the dev venv's own strategies.
+            return [e for e in all_eps() if e.dist is not None and str(e.dist.locate_file("")).startswith(sp)]
+
+        describe_mod._entry_points = env_eps
         try:
             manifest = describe_mod.load_manifest(root)
             describe_mod.verify_provenance(root, manifest, modules=("qp_dep_strat",))
             return describe_mod.describe(root)
         finally:
+            describe_mod._entry_points = all_eps
             sys.path.remove(sp)
             sys.modules.pop("qp_dep_strat", None)
             importlib.invalidate_caches()
