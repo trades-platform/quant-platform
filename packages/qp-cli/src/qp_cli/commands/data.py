@@ -83,7 +83,10 @@ def _register_sources(
         tf_cfg = TickFlowConfig(**opts)
         source = TickFlowSource(tf_cfg, token_provider=token.reveal)
         reg = router.register_source(source, is_external=True, role="SIGNAL", make_active=True)
-        return SignalSourceHandle(reg.source_id)
+        sid = reg.source_id
+        # The source polls quotes itself once subscribed; a failed poll marks it STALE until a fresh quote arrives.
+        source.add_poll_error_listener(lambda code: router.mark_source_stale(sid, f"quotes: {code}"))
+        return SignalSourceHandle(sid)
     if cfg.data.source == "qmt":
         from qp_cli.factories.qmt import signal_source
 

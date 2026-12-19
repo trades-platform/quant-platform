@@ -8,9 +8,10 @@ Live REST API (authenticated with the `x-api-key` header):
   "amount": [...]}}`. Native periods include 1m/5m/15m/30m/60m/1d; 120m is not native (rolled up from 60m).
   A minute bar is stamped with its window start; a daily bar with 00:00 (UTC+8) of its trading day. Rows that
   do not map onto a session window are rejected, so a different stamping convention fails closed.
-- `GET /v1/quotes?symbols` -> `{"data": [{symbol, last_price, prev_close, open, high, low, volume, amount,
-  timestamp, ...}]}` (polled; the streaming `/v1/ws/stream` endpoint needs a WebSocket client and is not used
-  by this stdlib-only adapter).
+- `GET /v1/quotes?symbols` -> `{"data": [{symbol, region, last_price, prev_close, open, high, low, volume, amount,
+  timestamp, session?, ext?}]}` (prices / amount are JSON doubles in yuan, `volume` an integer, `timestamp` epoch
+  ms). Polled every `poll_interval_ms` by a background task that runs while a subscription is open; the streaming
+  `/v1/ws/stream` endpoint needs a WebSocket client and is not used by this stdlib-only adapter.
 - `GET /v1/klines/ex-factors?symbols&start_time&end_time` -> `{"data": {symbol: [{ex_factor, timestamp}]}}`
   (read-only reference; qp-data never applies factors).
 """
@@ -18,8 +19,10 @@ Live REST API (authenticated with the `x-api-key` header):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import http.client
 import json
+import logging
 import time
 import urllib.parse
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -54,6 +57,9 @@ from qp_data.sources.base import (
     ensure_signal_only_roles,
 )
 from qp_data.store.memory import build_bar_batch
+
+_LOG = logging.getLogger("qp.data.tickflow")
+PollErrorListener = Callable[[str], None]
 
 
 def _default_now_us() -> int:
@@ -267,6 +273,8 @@ class TickFlowConfig:
     has_native_seq: bool = False
     supports_tick_history: bool = False
     poll_interval_ms: int = 1000
+    # Delay after the n-th consecutive failed quote poll (the last entry repeats); never shorter than the interval.
+    poll_backoff_s: tuple[float, ...] = (1.0, 2.0, 5.0, 10.0, 30.0)
     timeout_s: float = 5.0
     # Verified live: 1m/5m/15m/30m/60m/1d are native with adjust=forward; 120m is rolled up from 60m.
     native_bar_periods: frozenset[BarPeriod] = frozenset({"1m", "5m", "15m", "30m", "60m", "1d"})
@@ -284,6 +292,8 @@ class TickFlowConfig:
             raise ValueError("max_symbols_per_call must be >= 1")
         if self.poll_interval_ms < 1:
             raise ValueError("poll_interval_ms must be >= 1")
+        if not self.poll_backoff_s or any(not d > 0 for d in self.poll_backoff_s):
+            raise ValueError("poll_backoff_s must be a non-empty sequence of positive delays")
         if not self.native_bar_periods <= _TICKFLOW_NATIVE:
             raise ValueError(f"TickFlow serves natively only {sorted(_TICKFLOW_NATIVE)}")
         if not 1 <= self.kline_count <= 10_000:
@@ -305,13 +315,21 @@ class _TickFlowSubscription:
         self.closed = False
 
     def close(self) -> None:
-        self.closed = True
+        if not self.closed:
+            self.closed = True
+            self._owner._on_subscription_closed()
 
 
 class TickFlowSource(ExternalSignalSourceMixin):
     """External TickFlow SIGNAL adapter implementing qp_contracts.ports.data_source.MarketDataSource.
 
     Strictly SIGNAL-only: refuses REFERENCE configuration and fails closed on calendar/instrument/snapshot.
+
+    Live quotes: `subscribe_quotes` starts one background poll task (if none runs) that calls `poll_quotes_once`
+    every `poll_interval_ms` (measured from the start of the previous poll; polls never overlap) and stops on its
+    own once no subscription is open; `close()` cancels and awaits it. A failed poll never raises out of the task:
+    it is logged (error code only, never request headers), reported to the `add_poll_error_listener` hooks and
+    retried after `poll_backoff_s`. Quotes are delivered exactly as TickFlow stamped them; nothing is synthesised.
     """
 
     def __init__(
@@ -334,6 +352,11 @@ class TickFlowSource(ExternalSignalSourceMixin):
         self._src_gen: int = 1
         self._subs: list[_TickFlowSubscription] = []
         self._closed: bool = False
+        self._poll_task: asyncio.Task[None] | None = None
+        self._poll_lock = asyncio.Lock()
+        self._poll_wake = asyncio.Event()
+        self._poll_error_listeners: list[PollErrorListener] = []
+        self.poll_failures = 0
 
     @property
     def src_gen(self) -> int:
@@ -457,7 +480,69 @@ class TickFlowSource(ExternalSignalSourceMixin):
             )
         sub = _TickFlowSubscription(self, frozenset(symbols), on_quote)
         self._subs.append(sub)
+        if self._poll_task is None or self._poll_task.done():
+            self._poll_task = asyncio.get_running_loop().create_task(
+                self._poll_loop(), name=f"tickflow-quotes-{self._source_id}"
+            )
         return sub
+
+    def add_poll_error_listener(self, listener: PollErrorListener) -> None:
+        """`listener(code)` after every failed background quote poll (`code` is a short error code, no secrets)."""
+        self._poll_error_listeners.append(listener)
+
+    @property
+    def polling(self) -> bool:
+        return self._poll_task is not None and not self._poll_task.done()
+
+    def _on_subscription_closed(self) -> None:
+        self._subs = [s for s in self._subs if not s.closed]
+        self._poll_wake.set()
+
+    def _report_poll_error(self, code: str) -> None:
+        for listener in tuple(self._poll_error_listeners):
+            try:
+                listener(code)
+            except Exception as exc:
+                _LOG.warning("%s quote poll error listener failed: %s", self._source_id, type(exc).__name__)
+
+    def _poll_delay_s(self, failures: int) -> float:
+        interval = self._config.poll_interval_ms / 1000
+        if failures == 0:
+            return interval
+        backoff = self._config.poll_backoff_s
+        return max(interval, backoff[min(failures, len(backoff)) - 1])
+
+    async def _poll_loop(self) -> None:
+        loop = asyncio.get_running_loop()
+        failures = 0
+        last_code: str | None = None
+        while not self._closed:
+            self._poll_wake.clear()
+            if not any(not s.closed for s in self._subs):
+                return
+            started = loop.time()
+            code: str | None = None
+            try:
+                await self.poll_quotes_once()
+            except Exception as exc:
+                # Only the code leaves this block: upstream exception texts are never logged or forwarded.
+                code = exc.code if isinstance(exc, DataSourceError) else type(exc).__name__
+            if code is None:
+                if failures:
+                    _LOG.info("%s quote poll recovered after %d failure(s)", self._source_id, failures)
+                failures, last_code = 0, None
+                delay = max(0.0, self._poll_delay_s(0) - (loop.time() - started))
+            else:
+                failures += 1
+                self.poll_failures += 1
+                if failures == 1 or code != last_code:
+                    _LOG.warning("%s quote poll failed (%s), retrying with backoff", self._source_id, code)
+                last_code = code
+                self._report_poll_error(code)
+                delay = self._poll_delay_s(failures)
+            # A closed subscription wakes the wait early so the task ends without waiting out the interval.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._poll_wake.wait(), timeout=delay)
 
     def parse_quote(self, raw: Mapping[str, Any], *, recv_us: int | None = None) -> Quote:
         """Convert a raw TickFlow JSON quote dict into a strict Quote DTO with native (src_gen, src_seq)."""
@@ -498,7 +583,11 @@ class TickFlowSource(ExternalSignalSourceMixin):
         return quote
 
     async def poll_quotes_once(self) -> tuple[Quote, ...]:
-        """Fetch one batch of latest quotes for active subscribed symbols via transport."""
+        """Fetch one batch of latest quotes for active subscribed symbols via transport (one poll at a time)."""
+        async with self._poll_lock:
+            return await self._poll_quotes()
+
+    async def _poll_quotes(self) -> tuple[Quote, ...]:
         self._check_open()
         wanted = sorted({sym for s in self._subs if not s.closed for sym in s.symbols})
         if not wanted:
@@ -559,5 +648,9 @@ class TickFlowSource(ExternalSignalSourceMixin):
     async def close(self) -> None:
         self._closed = True
         for sub in self._subs:
-            sub.close()
+            sub.closed = True
         self._subs.clear()
+        task, self._poll_task = self._poll_task, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

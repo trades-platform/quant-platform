@@ -67,25 +67,32 @@ token = "secret://data/tickflow_token"
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     calls: list[dict[str, str]] = []
+    quote_polls: list[dict[str, str]] = []
 
     def do_GET(self) -> None:  # noqa: N802 - http.server API
-        q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).items()}
-        _Handler.calls.append(q)
-        closes = CLOSES[q["adjust"]] if q["period"] == "60m" else []
-        starts = [s // 1000 for s, _ in bar_windows(P, q["period"])][: len(closes)]
-        body = json.dumps(
-            {
-                "data": {
-                    "timestamp": starts,
-                    "open": closes,
-                    "high": closes,
-                    "low": closes,
-                    "close": closes,
-                    "volume": [1000] * len(closes),
-                    "amount": ["3300.0"] * len(closes),
+        url = urllib.parse.urlsplit(self.path)
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+        if url.path == "/v1/quotes":
+            # The subscribed source polls quotes on its own; an empty answer keeps the bars below deterministic.
+            _Handler.quote_polls.append(q)
+            body = json.dumps({"data": []}).encode()
+        else:
+            _Handler.calls.append(q)
+            closes = CLOSES[q["adjust"]] if q["period"] == "60m" else []
+            starts = [s // 1000 for s, _ in bar_windows(P, q["period"])][: len(closes)]
+            body = json.dumps(
+                {
+                    "data": {
+                        "timestamp": starts,
+                        "open": closes,
+                        "high": closes,
+                        "low": closes,
+                        "close": closes,
+                        "volume": [1000] * len(closes),
+                        "amount": ["3300.0"] * len(closes),
+                    }
                 }
-            }
-        ).encode()
+            ).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -99,6 +106,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 @pytest.fixture
 def kline_server() -> Iterator[str]:
     _Handler.calls.clear()
+    _Handler.quote_polls.clear()
     httpd = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -192,6 +200,7 @@ def _run(tmp_path: Path, base_url: str, extra: str) -> tuple[dict[str, Any], Sou
         finally:
             await client.close()
             await server.stop()
+            await router.close()
 
     return asyncio.run(scenario()), router
 
@@ -209,6 +218,8 @@ def test_default_config_serves_cross_day_bars_and_history(tmp_path: Path, kline_
     assert isinstance(hist_front, BarBatch) and hist_front.anchor_day == D
     assert hist_front.columns["close_e4"][:2] == (32_000, 34_000)
     assert {c["adjust"] for c in _Handler.calls} == {"none", "forward"}
+    # Subscribing started the background quote poll for the configured symbols (stopped by router.close()).
+    assert _Handler.quote_polls and _Handler.quote_polls[0] == {"symbols": SYM}
     assert router.get_registration("tickflow").role == "SIGNAL"
     src = router.signal_source()
     assert src is not None and src[1].caps().roles == frozenset({"SIGNAL"})
@@ -224,3 +235,35 @@ def test_adjust_modes_none_only_rejects_front_ratio(tmp_path: Path, kline_server
 def test_leftover_retired_key_does_not_close_history(tmp_path: Path, kline_server: str) -> None:
     out, _ = _run(tmp_path, kline_server, "stable_final_history = false")
     assert all(isinstance(out[name], BarBatch) for name in ("bars_none", "bars_front", "hist_none", "hist_front"))
+
+
+def test_qp_data_run_polls_quotes_for_the_configured_symbols_and_stops_cleanly(
+    tmp_path: Path, kline_server: str
+) -> None:
+    from qp_cli import exitcodes
+    from qp_cli.commands.data import run_data
+    from qp_data.service.stdio_health import ReadyFrame, StdioFrameDecoder
+
+    path = tmp_path / "qp.toml"
+    path.write_text(
+        QP_TOML.format(day=D, calendar=json.dumps(list(CAL.days)), sym=SYM, base_url=kline_server, extra=""),
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    out = bytearray()
+
+    async def main() -> tuple[int, set[asyncio.Task[Any]]]:
+        stop = asyncio.Event()
+        task = asyncio.ensure_future(run_data(cfg, resolver=_Resolver(), write_fn=out.extend, stop=stop, tick_s=0.05))  # type: ignore[arg-type]
+        for _ in range(200):
+            if _Handler.quote_polls:
+                break
+            await asyncio.sleep(0.02)
+        stop.set()
+        rc = await asyncio.wait_for(task, 10)
+        return rc, {t for t in asyncio.all_tasks() if t is not asyncio.current_task()}
+
+    rc, leftover = asyncio.run(main())
+    assert rc == exitcodes.OK and leftover == set()
+    assert any(isinstance(f, ReadyFrame) for f in StdioFrameDecoder().feed(bytes(out)))
+    assert _Handler.quote_polls and _Handler.quote_polls[0] == {"symbols": SYM}
