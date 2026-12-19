@@ -1,6 +1,6 @@
-"""Sole isolation boundary for qmt-gateway-sdk==0.1.0 GatewayClient private seams (G-SDK-1 & G-SDK-2).
+"""Sole isolation boundary for qmt-gateway-sdk==0.2.0 GatewayClient private seams (G-SDK-1 & G-SDK-2).
 
-qmt-gateway-sdk 0.1.0 exposes the underlying session generation (`_gen`), cursor/auth metadata (`_book`), and
+qmt-gateway-sdk 0.2.0 exposes the underlying session generation (`_gen`), cursor/auth metadata (`_book`), and
 generation-pinned RPC channel (`_call_on`) as private attributes on `GatewayClient`. All access to those private
 members is confined strictly to this module and guarded by a fail-closed structural self-check.
 """

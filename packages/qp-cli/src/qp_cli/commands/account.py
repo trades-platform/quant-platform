@@ -1,7 +1,9 @@
 """`qp account`: narrow-permission `qp.toml` account onboarding (doc/06 §1.4).
 
 - `onboard-state`: disk config sha + `[[exec.accounts]]`, fee schedule, gateway identities to authorise, pending
-  acceptance and recent audits (gateway discovery is `UNOBSERVED` until the gateway exposes it).
+  acceptance and recent audits. `gateway_discovery` is `UNOBSERVED` unless the operator passes `--discover`, which
+  runs a short read-only Gateway account catalog query as `[exec.monitor]` (`OK` / `ERROR` inside the payload). The
+  Gateway admits one session per identity, so `--discover` refuses (`ERROR`) unless qp-exec is known to be offline.
 - `onboard`: reads one JSON request `{request_key, expected_config_sha256, params}` on stdin and only ever appends one
   `[[exec.accounts]]` table: strict per-field validation, templated write, then a semantic proof that the new config
   equals the old one plus exactly that account. CAS on the disk sha, idempotent per `request_key`.
@@ -10,7 +12,8 @@
   exec-scope changes nobody accepted (`BOOT_REFUSED`), `qp up --accept-config` accepts them. Onboarding and rollback
   records take their `seq` from the shared run/config.seq.
 
-Nothing here decrypts `secrets.toml`, talks to qp-exec or hot-reloads anything. Every change is appended to the
+Only `onboard-state --discover` decrypts `secrets.toml` (the `[exec]` section, for the monitor session secret);
+qp-web never passes `--discover`. Nothing here talks to qp-exec or hot-reloads anything. Every change is appended to the
 independent audit log `<qp_home>/run/onboard_audit.jsonl`. Results are one JSON line on stdout; refusals exit
 `REFUSED` with `{"ok": false, "status": <http>, "code": ..., "field": ...}`.
 """
@@ -281,12 +284,126 @@ def _public_audit(r: dict[str, Any]) -> dict[str, Any]:
 # ------------------------------------------------------------------------------------------------ state
 
 
-def onboard_state(cfg: PlatformConfig) -> dict[str, Any]:
+def _exec_maybe_running(cfg: PlatformConfig) -> str | None:
+    """Why qp-exec may currently hold the monitor session (None only when it is known to be offline)."""
+    from qp_cli.runstate import ExecStatusFile, LaunchRecord, attempt_in_progress
+
+    status = ExecStatusFile.load(cfg.status_path)
+    if status is None and cfg.status_path.exists():
+        return "qp-exec liveness is unknown (exec.status.json is unreadable)"
+    if status is not None and status.process_alive():
+        return f"qp-exec is running (lifecycle {status.lifecycle_state or 'unknown'})"
+    if attempt_in_progress(LaunchRecord(cfg.run_dir / "launch.json").latest(), status):
+        return "a qp-exec launch is in progress"
+    return None
+
+
+def _discover_gateway(cfg: PlatformConfig, disk_account_ids: frozenset[str]) -> dict[str, Any]:
+    """Opt-in read-only Gateway catalog query via `[exec.monitor]`; fails gracefully inside the JSON payload."""
+    if cfg.exec.monitor is None or cfg.exec.monitor.url is None or cfg.exec.monitor.secret is None:
+        return {
+            "state": "UNOBSERVED",
+            "items": [],
+            "needs_gateway_grant": [],
+            "detail": "[exec.monitor] url/secret is not configured for gateway discovery",
+        }
+    # The Gateway keeps one session per identity: connecting as the monitor identity would replace qp-exec's live
+    # monitor session (reconciliation goes dark) or be refused as a duplicate. Online discovery would need a
+    # dedicated catalog identity, which does not exist yet.
+    busy = _exec_maybe_running(cfg)
+    if busy is not None:
+        return {
+            "state": "ERROR",
+            "items": [],
+            "needs_gateway_grant": [],
+            "detail": (
+                f"discovery refused: {busy}; the gateway allows one session per identity and "
+                f"{cfg.exec.monitor_identity} is qp-exec's monitor session. Stop qp-exec (qp down) and retry"
+            ),
+        }
+    import asyncio
+
+    from qp_broker_qmt import CatalogError, fetch_account_catalog
+    from qp_cli.factories.qmt import catalog_config
+    from qp_cli.secrets import SecretError, SectionedSecrets
+
+    try:
+        # Loads (and decrypts) every [exec] secret eagerly, although only the monitor session secret is used.
+        secrets_store = SectionedSecrets(cfg.secrets_path, sections=("exec",))
+        cat_cfg = catalog_config(cfg, secrets_store)
+        snap = asyncio.run(fetch_account_catalog(cat_cfg, status="pending"))
+    except (SecretError, ValueError) as exc:
+        return {
+            "state": "ERROR",
+            "items": [],
+            "needs_gateway_grant": [],
+            "detail": str(exc)[:200],
+        }
+    except CatalogError as exc:
+        return {
+            "state": "ERROR",
+            "items": [],
+            "needs_gateway_grant": [],
+            "detail": f"{exc.code}: {exc.detail}"[:200],
+        }
+
+    items = [
+        {
+            "account_id": m.account_id,
+            "reported_account_type": m.account_type,
+            "mapped_at_us": str(m.updated_us) if m.updated_us is not None else None,
+            "approved_by": None,
+        }
+        for m in snap.mappings
+        if m.effective and m.account_id not in disk_account_ids
+    ]
+    # `in_scope` is evaluated by the Gateway for the querying session only, so only that identity is proven missing.
+    needs_grant = [
+        {"account_id": m.account_id, "missing_identities": [cfg.exec.monitor_identity]}
+        for m in snap.mappings
+        if m.effective and not m.in_scope
+    ]
+    discovered_pending = [
+        {
+            "discovery_id": str(d.discovery_id),
+            "agent_id": d.agent_id,
+            "provider": d.provider,
+            "broker_account_mask": d.broker_account_mask,
+            "declared_account_types": list(d.declared_account_types),
+            "present": d.present,
+            "stale": d.stale,
+            "last_reported_us": str(d.last_reported_us),
+            "effective_status": d.effective_status,
+        }
+        for d in snap.discovered
+    ]
+    return {
+        "state": "OK",
+        "items": items,
+        "needs_gateway_grant": needs_grant,
+        "discovered_pending": discovered_pending,
+        "server_us": str(snap.server_us),
+        "detail": None,
+    }
+
+
+def onboard_state(cfg: PlatformConfig, *, discover: bool = False) -> dict[str, Any]:
     raw = cfg.path.read_bytes()
     disk = sha256_hex(raw)
     disk_cfg = cfg if disk == cfg.raw_sha256 else load_config(cfg.path)
     records = read_audits(cfg)
     pending = pending_acceptance(disk_cfg)
+    disk_account_ids = frozenset(a.account_id for a in disk_cfg.exec.accounts)
+    discovery = (
+        _discover_gateway(disk_cfg, disk_account_ids)
+        if discover
+        else {
+            "state": "UNOBSERVED",
+            "items": [],
+            "needs_gateway_grant": [],
+            "detail": "pass --discover to query the gateway account catalog",
+        }
+    )
     return {
         "disk_config_sha256": disk,
         # What qp-exec reports as platform_config.config_sha256 once it runs this config (pending_restart compares it).
@@ -308,12 +425,7 @@ def onboard_state(cfg: PlatformConfig) -> dict[str, Any]:
                 for c in disk_cfg.exec.fee_components
             ],
         },
-        "gateway_discovery": {
-            "state": "UNOBSERVED",
-            "items": [],
-            "needs_gateway_grant": [],
-            "detail": "gateway discovery is not available yet (qmt-gateway#40); enter the account manually",
-        },
+        "gateway_discovery": discovery,
         "gateway_identities": gateway_identities(disk_cfg),
         "accept_pending": (
             {
@@ -652,9 +764,18 @@ def rollback(cfg: PlatformConfig, to_sha: str) -> dict[str, Any]:
 
 
 def add_parser(sub: Any) -> None:
-    acc = sub.add_parser("account", help="account onboarding: append [[exec.accounts]] (audited, never decrypts)")
+    acc = sub.add_parser(
+        "account",
+        help="account onboarding: append [[exec.accounts]] (audited; only onboard-state --discover decrypts [exec])",
+    )
     a_sub = acc.add_subparsers(dest="account_cmd", required=True)
-    a_sub.add_parser("onboard-state", help="disk config, fee schedule, gateway identities, pending acceptance")
+    st = a_sub.add_parser("onboard-state", help="disk config, fee schedule, gateway identities, pending acceptance")
+    st.add_argument(
+        "--discover",
+        action="store_true",
+        help="read-only gateway account catalog query as [exec.monitor]; decrypts [exec] secrets and refuses "
+        "while qp-exec may be running (one gateway session per identity)",
+    )
     a_sub.add_parser("onboard", help="append one [[exec.accounts]] table; JSON request on stdin")
     rb = a_sub.add_parser("rollback", help="undo the latest onboarding (CAS on audit, disk sha and backup)")
     rb.add_argument("--to", required=True, help="prev_config_sha256 recorded by the onboarding to undo")
@@ -670,7 +791,7 @@ def _refused(exc: OnboardError) -> int:
 def run_account(cfg: PlatformConfig, args: argparse.Namespace) -> int:
     try:
         if args.account_cmd == "onboard-state":
-            emit(onboard_state(cfg))
+            emit(onboard_state(cfg, discover=bool(args.discover)))
             return exitcodes.OK
         if args.account_cmd == "onboard":
             data = sys.stdin.buffer.read(MAX_REQUEST_BYTES + 1)

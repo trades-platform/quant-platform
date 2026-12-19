@@ -567,13 +567,13 @@ wheels = [
 
 [[package]]
 name = "qmt-gateway-sdk"
-version = "0.1.0"
-source = { url = "https://github.com/trades-platform/qmt-gateway/releases/download/v0.1.0-rc.1/qmt_gateway_sdk-0.1.0-py3-none-any.whl" }
+version = "0.2.0"
+source = { url = "https://github.com/trades-platform/qmt-gateway/releases/download/v0.2.0/qmt_gateway_sdk-0.2.0-py3-none-any.whl" }
 dependencies = [
     { name = "msgspec" },
 ]
 wheels = [
-    { url = "https://github.com/trades-platform/qmt-gateway/releases/download/v0.1.0-rc.1/qmt_gateway_sdk-0.1.0-py3-none-any.whl", hash = "sha256:07c78f09c93d2cfac988114867e04cc8b351e3068d20b5c279dd4526f6d8623f" },
+    { url = "https://github.com/trades-platform/qmt-gateway/releases/download/v0.2.0/qmt_gateway_sdk-0.2.0-py3-none-any.whl", hash = "sha256:c8c5a94c088b6fcf198028e3863833dfe3b69640b246b664c271a2fa62ecf4d9" },
 ]
 
 [package.metadata]
@@ -596,7 +596,7 @@ split = [
 [package.metadata]
 requires-dist = [
     { name = "pyzmq", marker = "extra == 'split'", specifier = ">=26" },
-    { name = "qmt-gateway-sdk", url = "https://github.com/trades-platform/qmt-gateway/releases/download/v0.1.0-rc.1/qmt_gateway_sdk-0.1.0-py3-none-any.whl" },
+    { name = "qmt-gateway-sdk", url = "https://github.com/trades-platform/qmt-gateway/releases/download/v0.2.0/qmt_gateway_sdk-0.2.0-py3-none-any.whl" },
     { name = "qp-contracts", editable = "packages/qp-contracts" },
 ]
 provides-extras = ["split"]

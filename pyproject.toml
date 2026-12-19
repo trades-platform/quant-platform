@@ -9,7 +9,7 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 # NEVER commit a local path, directory, git, or local-file source here (G1: ci_gates lock).
-qmt-gateway-sdk = { url = "https://github.com/trades-platform/qmt-gateway/releases/download/v0.1.0-rc.1/qmt_gateway_sdk-0.1.0-py3-none-any.whl" }
+qmt-gateway-sdk = { url = "https://github.com/trades-platform/qmt-gateway/releases/download/v0.2.0/qmt_gateway_sdk-0.2.0-py3-none-any.whl" }
 
 [dependency-groups]
 dev = [
@@ -25,8 +25,8 @@ e2e = ["playwright==1.66.0"]
 # ---------------------------------------------------------------- gates config
 [tool.qp-gates.sdk]
 required = true
-version = "0.1.0"
-sha256 = "07c78f09c93d2cfac988114867e04cc8b351e3068d20b5c279dd4526f6d8623f"
+version = "0.2.0"
+sha256 = "c8c5a94c088b6fcf198028e3863833dfe3b69640b246b664c271a2fa62ecf4d9"
 allowed-url-prefixes = ["https://github.com/trades-platform/qmt-gateway/releases/download/"]
 allowed-indexes = []                # e.g. ["https://<private-index>/simple"] once qp-private exists
 
