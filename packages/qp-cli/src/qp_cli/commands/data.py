@@ -6,6 +6,11 @@ heartbeats. Only the `[data]` section of `secrets.toml` is decrypted (TickFlow t
 The SIGNAL quote subscription is never on the startup path: `ready` is reported first and a background loop
 subscribes (and re-subscribes after reconnects) with a 1 s -> 2 s -> 5 s -> 10 s -> 30 s backoff, the source staying
 `STALE` meanwhile. The process exits when its parent closes stdin, or on SIGTERM.
+
+`data.source = "sim"` serves the `[sim.market]` synthetic path. In sim env qp-exec passes `--clock-offset-us=<n>`
+(its fixed `sim t0 - wall t0`): qp-data then runs router, feed server, maintenance and health on `wall + n`, the
+same instant as the qp-exec sim clock. The offset only applies to `data.source in ("none", "sim")`; a real source
+(tickflow / qmt) always runs on the plain wall clock.
 """
 
 from __future__ import annotations
@@ -38,8 +43,16 @@ _LOG = logging.getLogger("qp.data")
 
 
 class _WallClock:
+    """Wall clock shifted by a fixed `offset_us` (the sim clock of a sim-env qp-exec; 0 otherwise)."""
+
+    def __init__(self, offset_us: int = 0) -> None:
+        self.offset_us = offset_us
+
     def now_us(self) -> int:
-        return time.time_ns() // 1000
+        return time.time_ns() // 1000 + self.offset_us
+
+
+OFFSET_SOURCES = ("none", "sim")
 
 
 # (state, terminal) connection hook of a SIGNAL source (`QmtMarketDataSource.add_connection_listener`).
@@ -65,8 +78,27 @@ def data_secrets(cfg: PlatformConfig) -> SecretResolver | None:
 
 
 def _register_sources(
-    cfg: PlatformConfig, router: SourceRouter, resolver: SecretResolver | None
+    cfg: PlatformConfig,
+    router: SourceRouter,
+    resolver: SecretResolver | None,
+    *,
+    now_us_fn: Callable[[], int] | None = None,
 ) -> SignalSourceHandle | None:
+    if cfg.data.source == "sim":
+        from qp_cli.config import sim_source_instruments
+        from qp_cli.sim_market import build_market
+        from qp_data.sources.synthetic import SyntheticSource, SyntheticSourceConfig
+
+        if cfg.sim is None:
+            raise ValueError("data.source sim requires a [sim] section")
+        market = build_market(cfg, sim_source_instruments(cfg))
+        syn = SyntheticSource(
+            SyntheticSourceConfig(quote_interval_ms=cfg.sim.market.quote_interval_ms),
+            market=market,
+            now_us_fn=now_us_fn,
+        )
+        reg = router.register_source(syn, is_external=True, role="SIGNAL", make_active=True)
+        return SignalSourceHandle(reg.source_id)
     if cfg.data.source == "tickflow":
         from qp_data.sources import TickFlowConfig, TickFlowSource
 
@@ -210,18 +242,21 @@ async def run_data(
     config_sha256: str | None = None,
     run_id: str | None = None,
     start_stdin: Callable[[Callable[[bytes], None]], object] | None = None,
+    clock_offset_us: int = 0,
 ) -> int:
     """Serve until `stop`; `config_sha256` (default `cfg.data_config_sha256`) is reported on ready/health frames.
 
     `run_id` is the identity qp-exec gave this child (`--run-id <boot_seq>:<n>`); standalone runs use `<pid>:1`.
     `start_stdin(on_line)` starts delivering qp-exec's stdin command lines once the maintenance service is up.
     Every stdout frame (ready, health, maint_ack, maint_result) goes through one `StdioControlWriter`.
+    `clock_offset_us` shifts every clock of this process (sim env, `data.source in OFFSET_SOURCES` only).
     """
+    check_clock_offset(cfg, clock_offset_us)
     reported_sha = cfg.data_config_sha256 if config_sha256 is None else config_sha256
-    clock = _WallClock()
+    clock = _WallClock(clock_offset_us)
     calendar = TradingCalendar(market="CN_A", days=tuple(sorted(set(cfg.data.calendar))))
     router = SourceRouter(calendar=calendar, clock=clock, allowed_lateness_us=cfg.data.allowed_lateness_ms * 1000)
-    signal_src = _register_sources(cfg, router, resolver)
+    signal_src = _register_sources(cfg, router, resolver, now_us_fn=clock.now_us)
     subscriber: SignalSubscriber | None = None
     if signal_src is not None and cfg.data.symbols:
         router.mark_source_stale(signal_src.source_id, "awaiting subscription")
@@ -278,6 +313,14 @@ async def run_data(
             await router.close()
 
 
+def check_clock_offset(cfg: PlatformConfig, clock_offset_us: int) -> None:
+    """A real market source never runs on a shifted clock: its quotes carry real exchange time."""
+    if clock_offset_us and cfg.data.source not in OFFSET_SOURCES:
+        raise ValueError(
+            f"--clock-offset-us={clock_offset_us} only applies to data.source 'none' or 'sim', not {cfg.data.source!r}"
+        )
+
+
 def start_stdin_reader(
     loop: asyncio.AbstractEventLoop,
     stop: asyncio.Event,
@@ -306,12 +349,17 @@ def start_stdin_reader(
     return thread
 
 
-def main_run(cfg: PlatformConfig, *, run_id: str | None = None) -> int:
+def main_run(cfg: PlatformConfig, *, run_id: str | None = None, clock_offset_us: int = 0) -> int:
     # stdout is the control channel to qp-exec: keep a private copy and point fd 1 at stderr (crash log).
     sys.stdout.flush()
     ctrl_fd = os.dup(1)
     os.dup2(2, 1)
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    try:
+        check_clock_offset(cfg, clock_offset_us)
+    except ValueError as exc:
+        note(f"qp-data boot refused: {exc}")
+        return exitcodes.BOOT_REFUSED
     try:
         resolver = data_secrets(cfg)
     except Exception as exc:
@@ -337,6 +385,7 @@ def main_run(cfg: PlatformConfig, *, run_id: str | None = None) -> int:
             stop=stop,
             run_id=run_id,
             start_stdin=lambda on_line: start_stdin_reader(loop, stop, on_line),
+            clock_offset_us=clock_offset_us,
         )
 
     try:
