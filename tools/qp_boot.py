@@ -89,6 +89,8 @@ def parse_args(argv: list[str]) -> BootArgs:
             i += 1
         if name == "--root":
             root_spec = value
+        elif not value:
+            raise BootRefused(EXIT_USAGE, "--crash-log needs a non-empty path")
         else:
             crash_log = value
         i += 1
@@ -161,6 +163,16 @@ def verify_root(root: Path, kind: str) -> list[str]:
         return ["installed distributions unreadable"]
     if actual != manifest.get("distributions"):
         return ["installed distributions differ from manifest"]
+    if kind == "app":
+        boot_copy = root / "qp_boot.py"
+        if not boot_copy.is_file():
+            return ["qp_boot.py missing from root"]
+        try:
+            boot_sha = _file_sha256(boot_copy)
+        except OSError:
+            return ["qp_boot.py unreadable"]
+        if boot_sha != manifest.get("qp_boot_sha256"):
+            return ["qp_boot.py differs from manifest qp_boot_sha256"]
     return []
 
 
@@ -171,10 +183,13 @@ def _open_crash_log(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
     try:
-        sys.stderr.flush()
+        if sys.stderr is not None:
+            sys.stderr.flush()
         os.dup2(fd, 2)
     finally:
         os.close(fd)
+    if sys.stderr is None:  # no console (Windows service / pythonw): give fd 2 a text stream
+        sys.stderr = open(2, "w", encoding="utf-8", errors="backslashreplace", closefd=False)  # noqa: SIM115
     import faulthandler
 
     faulthandler.enable(sys.stderr)
@@ -270,8 +285,9 @@ def main(argv: list[str] | None = None) -> NoReturn:
     try:
         rc = boot(list(sys.argv[1:] if argv is None else argv))
     except BootRefused as exc:
-        sys.stderr.write(f"qp_boot: refused ({exc.code}): {exc.reason}\n")
-        sys.stderr.flush()
+        if sys.stderr is not None:
+            sys.stderr.write(f"qp_boot: refused ({exc.code}): {exc.reason}\n")
+            sys.stderr.flush()
         rc = exc.code
     sys.exit(rc)
 

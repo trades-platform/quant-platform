@@ -44,7 +44,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from qp_cli.deploy.builder import Installer, InstallPlan, UvInstaller, installed_distributions, site_packages
 from qp_cli.deploy.wheelhouse import LockedRequirement, LockFile, file_sha256, normalize_name
@@ -67,7 +67,8 @@ APP_MANIFEST_SCHEMA = "qp-app-manifest/1"
 EXIT_FAILED = 1
 EXIT_USAGE = 2
 EXIT_MISMATCH = 73
-_DIRECT_URL_RE = re.compile(r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)\s*@\s*(?P<url>\S+)(?P<rest>.*)$")
+_DIRECT_URL_RE = re.compile(r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[^\]]*\])?)\s*@\s*(?P<url>\S+)(?P<rest>.*)$")
+_ANY_URL_RE = re.compile(r"@\s*(?P<url>[A-Za-z][A-Za-z0-9+.-]*://\S+)")
 
 
 class BuildFailed(RuntimeError):
@@ -127,13 +128,20 @@ def offline_rewrite(reqs: Sequence[LockedRequirement], deps_dir: Path) -> list[s
         if url.startswith("file://"):
             lines.append(req.line)
             continue
-        local = deps_dir / Path(urlparse(url).path).name
+        fname = unquote(urlparse(url).path.rsplit("/", 1)[-1])
+        if not fname or fname in (".", "..") or "/" in fname or "\\" in fname:
+            raise BuildFailed(EXIT_FAILED, f"{req.name}: cannot derive a wheel file name from {url!r}")
+        local = deps_dir / fname
         if not local.is_file():
             raise BuildFailed(EXIT_FAILED, f"{req.name}: {local.name} is missing from {deps_dir}")
         sha = file_sha256(local)
         if sha not in req.hashes:
             raise BuildFailed(EXIT_FAILED, f"{req.name}: {local.name} (sha256 {sha}) matches no hash of its lock line")
         lines.append(f"{m.group('name')} @ {local.resolve().as_uri()}{m.group('rest')}")
+    for line in lines:
+        hit = _ANY_URL_RE.search(line)
+        if hit is not None and not hit.group("url").startswith("file://"):
+            raise BuildFailed(EXIT_FAILED, f"offline lock still references {hit.group('url')!r}")
     return lines
 
 
@@ -162,11 +170,15 @@ def check_invariants(root: Path, *, include_sim: bool) -> list[str]:
 
 def _write_atomic(path: Path, text: str) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(text)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def activate(home: Path, version: str) -> None:
@@ -195,6 +207,8 @@ def build_app(
     ver = version or default_version(run)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}", ver):
         raise BuildFailed(EXIT_USAGE, f"invalid version {ver!r}")
+    if wheelhouse is None and (fetch_deps or offline):
+        raise BuildFailed(EXIT_USAGE, f"{'--fetch-deps' if fetch_deps else '--offline'} needs --wheelhouse")
     apps = home / "app"
     final = apps / ver
     if final.exists():
@@ -217,14 +231,10 @@ def build_app(
         lock_path = work / "requirements.lock.txt"
         lock_path.write_text("".join(f"{r.line}\n" for r in reqs), encoding="utf-8")
         deps_dir = None if wheelhouse is None else wheelhouse / "deps"
-        if fetch_deps:
-            if wheelhouse is None:
-                raise BuildFailed(EXIT_USAGE, "--fetch-deps needs --wheelhouse")
+        if fetch_deps and wheelhouse is not None:
             lock = LockFile(path=lock_path, sha256=file_sha256(lock_path), requirements=tuple(reqs))
             release.download_deps(wheelhouse, lock, platforms, python_version, run=run)
-        if offline:
-            if deps_dir is None:
-                raise BuildFailed(EXIT_USAGE, "--offline needs --wheelhouse")
+        if offline and deps_dir is not None:
             lines = offline_rewrite(reqs, deps_dir)
         else:
             lines = [r.line for r in reqs]

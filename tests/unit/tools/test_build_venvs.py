@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from qp_cli.deploy.builder import InstallPlan
+from qp_cli.deploy.wheelhouse import LockedRequirement, parse_lock_text
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -110,7 +111,7 @@ class FakeInstaller:
         site = root / "lib" / "python3" / "site-packages"
         dists: list[tuple[str, str, str]] = []
         for line in self.requirements.splitlines():
-            name = line.split("@")[0].split("==")[0].strip()
+            name = line.split("@")[0].split("==")[0].split("[")[0].strip()
             ver = line.split("==")[1].split()[0] if "==" in line else "0.1.0"
             dists.append((name, ver, ""))
         for name, ver, eps in [*dists, *self.extra]:
@@ -230,6 +231,52 @@ def test_offline_without_a_verified_sdk_wheel_fails_closed(tmp_path: Path, deps:
     assert not (tmp_path / "home" / "app" / "v1").exists()
 
 
+def test_offline_rewrite_keeps_extras_and_unquotes_the_wheel_name(tmp_path: Path) -> None:
+    deps = tmp_path / "deps"
+    deps.mkdir()
+    local = deps / "qmt_gateway_sdk-0.1.0+local-py3-none-any.whl"
+    local.write_bytes(SDK_BLOB)
+    url = "https://h.example/dl/qmt_gateway_sdk-0.1.0%2Blocal-py3-none-any.whl"
+    reqs = parse_lock_text(f"qmt-gateway-sdk[zmq] @ {url} --hash=sha256:{_sha(SDK_BLOB)}\n")
+    assert bv.offline_rewrite(reqs, deps) == [
+        f"qmt-gateway-sdk[zmq] @ {local.resolve().as_uri()} --hash=sha256:{_sha(SDK_BLOB)}"
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "qmt-gateway-sdk (>=0.1) @ https://h.example/dl/qmt_gateway_sdk-0.1.0-py3-none-any.whl",
+        "qmt-gateway-sdk @ https://h.example/dl/..%2Fevil-0.1.0-py3-none-any.whl",
+    ],
+)
+def test_offline_rewrite_fails_closed_on_any_remaining_remote_url(tmp_path: Path, line: str) -> None:
+    (tmp_path / "evil-0.1.0-py3-none-any.whl").write_bytes(SDK_BLOB)
+    (tmp_path / "deps").mkdir()
+    with pytest.raises(bv.BuildFailed) as exc:
+        bv.offline_rewrite([LockedRequirement("qmt-gateway-sdk", line, (_sha(SDK_BLOB),))], tmp_path / "deps")
+    assert exc.value.code == 1
+
+
+@pytest.mark.parametrize("flag", ["--offline", "--fetch-deps"])
+def test_wheelhouse_flags_without_wheelhouse_fail_before_building(tmp_path: Path, flag: str) -> None:
+    tools = FakeTools()
+    assert bv.main(["--home", str(tmp_path / "home"), "--version", "v1", flag], run=tools) == 2
+    assert [c for c in tools.calls if c[:2] == ["uv", "build"]] == []
+
+
+def test_activate_leaves_no_temp_file_when_replace_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "app").mkdir()
+
+    def boom(*_a: Any) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(bv.os, "replace", boom)
+    with pytest.raises(OSError, match="replace failed"):
+        bv.activate(tmp_path, "v1")
+    assert list((tmp_path / "app").iterdir()) == []
+
+
 def test_fetch_deps_fills_the_wheelhouse_through_the_b1b_download(tmp_path: Path) -> None:
     tools, inst = FakeTools(), FakeInstaller()
     wh = tmp_path / "wh"
@@ -269,6 +316,19 @@ def test_existing_dir_is_reused_or_refused_and_activate_writes_current(tmp_path:
     record.write_text("tampered\n")
     rc = bv.main(["--home", str(home), "--version", "0.1.0+gtest"], run=FakeTools())
     assert rc == 73
+
+
+@pytest.mark.parametrize("damage", ["missing", "tampered"])
+def test_reuse_refuses_a_root_whose_qp_boot_differs_from_the_manifest(tmp_path: Path, damage: str) -> None:
+    home = tmp_path / "home"
+    _build(tmp_path, FakeTools(), FakeInstaller())
+    boot_copy = home / "app" / "0.1.0+gtest" / "qp_boot.py"
+    if damage == "missing":
+        boot_copy.unlink()
+    else:
+        boot_copy.write_text("# tampered\n")
+    rc = bv.main(["--home", str(home), "--version", "0.1.0+gtest", "--activate"], run=FakeTools())
+    assert rc == 73 and not (home / "app" / "CURRENT").exists()
 
 
 def test_default_version_is_cli_version_plus_head(tmp_path: Path) -> None:

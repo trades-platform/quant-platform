@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -93,6 +94,9 @@ def make_root(
     if manifest:
         schema = qp_boot.MANIFEST_SCHEMAS[kind]
         doc = {"schema": schema, "distributions": qp_boot.installed_distributions(root)}
+        if kind == "app":
+            (root / "qp_boot.py").write_bytes(QP_BOOT.read_bytes())
+            doc["qp_boot_sha256"] = hashlib.sha256(QP_BOOT.read_bytes()).hexdigest()
         (root / "manifest.json").write_text(json.dumps(doc), encoding="utf-8")
     return root
 
@@ -148,7 +152,16 @@ def test_entry_allowlist_exits_2(tmp_path: Path, kind: str, entry: str) -> None:
     assert r.returncode == 2 and "not allowed" in r.stderr
 
 
-@pytest.mark.parametrize("argv", [["qp_cli"], ["--bogus", "x", "--root", "app:/x", "qp_cli"], ["--root", "app:/x"]])
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["qp_cli"],
+        ["--bogus", "x", "--root", "app:/x", "qp_cli"],
+        ["--root", "app:/x"],
+        ["--crash-log=", "--root", "app:/x", "qp_cli"],
+        ["--crash-log", "", "--root", "app:/x", "qp_cli"],
+    ],
+)
 def test_usage_errors_exit_2(argv: list[str]) -> None:
     r = subprocess.run(  # noqa: S603
         [sys.executable, "-I", "-S", str(QP_BOOT), *argv], capture_output=True, text=True, timeout=60, check=False
@@ -156,7 +169,10 @@ def test_usage_errors_exit_2(argv: list[str]) -> None:
     assert r.returncode == 2
 
 
-@pytest.mark.parametrize("damage", ["missing_manifest", "manifest_mismatch", "tampered_record", "wrong_schema"])
+@pytest.mark.parametrize(
+    "damage",
+    ["missing_manifest", "manifest_mismatch", "tampered_record", "wrong_schema", "missing_qp_boot", "tampered_qp_boot"],
+)
 def test_unverified_root_exits_73_and_never_runs_its_pth(tmp_path: Path, ctx_env: dict[str, str], damage: str) -> None:
     root = make_root(tmp_path, pth=SENTINEL_PTH, manifest=damage != "missing_manifest")
     manifest = root / "manifest.json"
@@ -171,6 +187,10 @@ def test_unverified_root_exits_73_and_never_runs_its_pth(tmp_path: Path, ctx_env
         doc = json.loads(manifest.read_text())
         doc["schema"] = qp_boot.ENV_MANIFEST_SCHEMA
         manifest.write_text(json.dumps(doc))
+    elif damage == "missing_qp_boot":
+        (root / "qp_boot.py").unlink()
+    elif damage == "tampered_qp_boot":
+        (root / "qp_boot.py").write_text("# tampered\n")
     r = boot(f"app:{root}", "qp_cli", env=ctx_env)
     assert r.returncode == 73, r.stderr
     assert not Path(ctx_env["QPB_SENTINEL"]).exists()
@@ -213,6 +233,35 @@ def test_crash_log_captures_faulthandler_and_host_fd1_without_log_file(tmp_path:
     r = boot(f"env:{env_root}", "qp_cli.host", pre=(f"--crash-log={host_crash}",))
     assert r.returncode == 0
     assert "host-print-to-fd1" in host_crash.read_text()  # fd 1 fell back to fd 2 = the crash log
+
+
+def _boot_without_stderr(*argv: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Run qp_boot the way a console-less Windows launch does: `sys.stderr is None`."""
+    code = (
+        "import runpy, sys\n"
+        "sys.stderr = None\n"
+        f"sys.argv = [{str(QP_BOOT)!r}, *{list(argv)!r}]\n"
+        f"runpy.run_path({str(QP_BOOT)!r}, run_name='__main__')\n"
+    )
+    return subprocess.run(  # noqa: S603
+        [sys.executable, "-I", "-S", "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={**os.environ, **env},
+        check=False,
+    )
+
+
+def test_missing_stderr_still_refuses_and_writes_the_crash_log(tmp_path: Path, ctx_env: dict[str, str]) -> None:
+    unverified = make_root(tmp_path, manifest=False)
+    assert _boot_without_stderr("--root", f"app:{unverified}", "qp_cli", env=ctx_env).returncode == 73
+    crash = tmp_path / "logs" / "crash.log"
+    r = _boot_without_stderr("--crash-log", str(crash), "--root", f"app:{unverified}", "qp_cli", env=ctx_env)
+    assert r.returncode == 73 and "qp_boot: refused (73)" in crash.read_text()
+    good = make_root(tmp_path / "ok")
+    r = _boot_without_stderr("--crash-log", str(crash), "--root", f"app:{good}", "qp_cli", "crash", env=ctx_env)
+    assert r.returncode == 9 and "most recent call first" in crash.read_text()
 
 
 def test_entry_args_pass_through_verbatim(tmp_path: Path) -> None:
