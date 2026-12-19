@@ -24,7 +24,7 @@ export function Kv({ rows, label }: { rows: readonly KvRow[]; label: string }) {
   );
 }
 
-/** Numbered section shell: hairline head + optional actions; `data-section` is the stable test hook. */
+/** Section shell: hairline head (optional number) + optional actions; `data-section` is the stable test hook. */
 export function DetailSection({
   num,
   id,
@@ -33,7 +33,7 @@ export function DetailSection({
   actions,
   children,
 }: {
-  num: string;
+  num?: string;
   id: string;
   title: string;
   icon: ReactNode;
@@ -45,7 +45,7 @@ export function DetailSection({
     <section className="qp-panel-quiet flex flex-col gap-3 pb-4" data-section={id} aria-labelledby={headId}>
       <div className="qp-section-head">
         <h2 className="qp-section-title" id={headId}>
-          <span className="qp-section-num">{num}</span>
+          {num ? <span className="qp-section-num">{num}</span> : null}
           {icon}
           <span>{title}</span>
         </h2>

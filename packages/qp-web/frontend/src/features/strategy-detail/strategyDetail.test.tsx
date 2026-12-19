@@ -167,10 +167,16 @@ function harness(views: Record<string, unknown>, caps: readonly string[]) {
   return { posts, es, engine };
 }
 
-/** Same id grammar and `@` alias as the app router (MatchedPage). */
+/** Same id grammar and `@` alias as the app router (MatchedPage); also exposes `?search` for tab assertions. */
 function Routed() {
-  const m = matchRoute(useLocation().pathname);
-  return m.name === 'strategy' ? <StrategyDetailPage strategyId={m.params.strategyId} /> : <h1>未找到页面</h1>;
+  const loc = useLocation();
+  const m = matchRoute(loc.pathname);
+  return (
+    <>
+      <output data-testid="location-search">{loc.search}</output>
+      {m.name === 'strategy' ? <StrategyDetailPage strategyId={m.params.strategyId} /> : <h1>未找到页面</h1>}
+    </>
+  );
 }
 
 async function mount(path: string, views: Record<string, unknown>, caps: readonly string[] = ['scoped_writes', 'switch_cas']) {
@@ -189,46 +195,113 @@ async function mount(path: string, views: Record<string, unknown>, caps: readonl
   return h;
 }
 
+const sections = () => [...document.querySelectorAll('[data-section]')].map((s) => s.getAttribute('data-section'));
+const section = (id: string) => document.querySelector<HTMLElement>(`[data-section="${id}"]`) as HTMLElement;
+const tabOf = (name: string) => screen.getByTestId(`strategy-tab-${name}`);
+const selectTab = (name: string) => fireEvent.mouseDown(tabOf(name), { button: 0 });
+const search = () => screen.getByTestId('location-search').textContent;
+
 describe('/strategies/:id detail', () => {
   beforeEach(() => sessionStorage.clear());
   afterEach(() => vi.unstubAllGlobals());
 
-  it.each(['/strategies/s1', '/strategies/@s1'])('%s renders the five sections from live views', async (path) => {
+  it.each(['/strategies/s1', '/strategies/@s1'])('%s shows the pinned header and the overview, then each tab', async (path) => {
     const h = await mount(path, fixture());
     expect(screen.getAllByRole('heading', { level: 1 }).map((x) => x.textContent)).toEqual(['策略 s1']);
-    await screen.findAllByText('pkg.mod:Strategy', {}, { timeout: 3000 });
-    expect([...document.querySelectorAll('[data-section]')].map((s) => s.getAttribute('data-section'))).toEqual([
-      'summary',
-      'generations',
-      'run',
-      'targets',
-      'guards',
-    ]);
-    // 1) summary pins + CLI-only card for the non-MANUAL pause
-    const summary = document.querySelector<HTMLElement>('[data-section="summary"]') as HTMLElement;
-    expect(within(summary).getByText('qp admin resume', { exact: false })).toBeTruthy();
-    expect(within(summary).queryByTestId('btn-start')).toBeNull();
+    // Pinned header + overview only: the other tabs are not rendered until selected.
+    await waitFor(() => expect(sections()).toEqual(['header', 'overview']), { timeout: 3000 });
+    const header = section('header');
+    expect(within(header).getByTestId('strategy-id').textContent).toBe('s1');
+    await waitFor(() => expect(within(header).getByTestId('strategy-active-gen').textContent).toBe('激活代次 #3（最新 #4）'), { timeout: 3000 });
+    expect(within(header).queryByTestId('btn-start')).toBeNull();
     await waitFor(() => expect((screen.getByTestId('btn-stop') as HTMLButtonElement).disabled).toBe(false), { timeout: 3000 });
     expect(screen.getByTestId('btn-stop').getAttribute('data-tier')).toBe('B');
     expect(screen.getByTestId('btn-pause').getAttribute('data-tier')).toBe('C');
-    // 2) lossless params diff between #3 (active) and #4
+    expect(within(header).getByTestId('link-deploy').getAttribute('href')).toBe('/strategies/s1/deploy');
+    expect(header.textContent).not.toContain('STRATEGY:s1');
+
+    // Overview: run state, latest target, sub-ledger totals, issues and the CLI-only card for the non-MANUAL pause.
+    const overview = section('overview');
+    expect(within(overview).getByLabelText('最新目标').textContent).toContain('#12');
+    await waitFor(() => expect(within(overview).getByLabelText('子账本合计').textContent).toContain('123.4567'), { timeout: 3000 });
+    expect(within(overview).getByTestId('overview-issues').textContent).toContain('紧急暂停 p-9');
+    expect(within(overview).getByTestId('overview-issues').textContent).toContain('最近退出原因：SIGKILL');
+    expect(within(overview).getByText('qp admin resume', { exact: false })).toBeTruthy();
+
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map((t) => [t.textContent, t.getAttribute('aria-selected')])).toEqual([
+      ['概览', 'true'],
+      ['目标与账本', 'false'],
+      ['版本', 'false'],
+      ['运行与审计', 'false'],
+    ]);
+    expect(screen.getByRole('tabpanel').contains(overview)).toBe(true);
+
+    // Targets: exact E4 money and this strategy's intents only.
+    selectTab('targets');
+    expect(search()).toBe('?tab=targets');
+    expect(sections()).toEqual(['header', 'targets']);
+    const targets = section('targets');
+    await waitFor(() => expect(within(targets).getByText('c-1')).toBeTruthy(), { timeout: 3000 });
+    expect(within(targets).queryByText('c-2')).toBeNull();
+    expect(targets.querySelector('[data-raw="90071992547409930000"]')).not.toBeNull();
+
+    // Versions: lossless params diff between #3 (active) and #4.
+    selectTab('versions');
+    await screen.findAllByText('pkg.mod:Strategy', {}, { timeout: 3000 });
     const counts = await screen.findByTestId('diff-params-counts', {}, { timeout: 3000 });
     expect(counts.textContent).toBe('新增 0 · 删除 0 · 变更 1 · 未变 1');
     expect(screen.getByTestId('diff-params').textContent).toContain('9007199254740993');
     expect((await screen.findByTestId('diff-book_config-counts')).textContent).toBe('新增 0 · 删除 0 · 变更 0 · 未变 1');
-    // 3) trigger plan from the session
+
+    // Runtime: catalog sample line, trigger plan, child process, guards (barriers, audit, crash-log note).
+    selectTab('runtime');
+    expect(search()).toBe('?tab=runtime');
+    expect(sections()).toEqual(['header', 'run', 'guards']);
+    expect(screen.getByTestId('catalog-sample').textContent).toContain('STRATEGY:s1');
     expect(within(screen.getByTestId('trigger-plan')).getByText('open_rebal')).toBeTruthy();
     expect(screen.getByTestId('child-proc').textContent).toContain('SIGKILL');
-    // 4) exact E4 money and this strategy's intents only
-    const targets = document.querySelector<HTMLElement>('[data-section="targets"]') as HTMLElement;
-    await waitFor(() => expect(within(targets).getByText('c-1')).toBeTruthy(), { timeout: 3000 });
-    expect(within(targets).queryByText('c-2')).toBeNull();
-    expect(targets.querySelector('[data-raw="90071992547409930000"]')).not.toBeNull();
-    // 5) barriers on the strategy's accounts, audit and an honest crash-log note
-    const guards = document.querySelector<HTMLElement>('[data-section="guards"]') as HTMLElement;
+    const guards = section('guards');
     await waitFor(() => expect(within(guards).getAllByText('人工锁门').length).toBeGreaterThan(0), { timeout: 3000 });
     expect(within(guards).getByText('web.k')).toBeTruthy();
     expect(screen.getByTestId('crash-log-note').textContent).toContain('崩溃日志');
+    // The header and its actions stay available on every tab.
+    expect(screen.getByTestId('btn-stop')).toBeTruthy();
+
+    selectTab('overview');
+    expect(search()).toBe('');
+    expect(sections()).toEqual(['header', 'overview']);
+    h.engine.stop();
+  });
+
+  it.each([
+    ['?tab=versions', 'versions', 'generations'],
+    ['?tab=runtime', 'runtime', 'run'],
+    ['?tab=bogus', 'overview', 'overview'],
+    ['?tab=', 'overview', 'overview'],
+  ])('deep link %s opens the %s tab', async (query, tab, first) => {
+    const h = await mount(`/strategies/s1${query}`, fixture());
+    await waitFor(() => expect(sections()[1]).toBe(first), { timeout: 3000 });
+    expect(tabOf(tab).getAttribute('aria-selected')).toBe('true');
+    h.engine.stop();
+  });
+
+  it('moves between tabs with the arrow keys', async () => {
+    const h = await mount('/strategies/s1', fixture());
+    await waitFor(() => expect(sections()).toEqual(['header', 'overview']), { timeout: 3000 });
+    act(() => tabOf('overview').focus());
+    fireEvent.keyDown(tabOf('overview'), { key: 'ArrowRight' });
+    await waitFor(() => expect(tabOf('targets').getAttribute('aria-selected')).toBe('true'));
+    expect(document.activeElement).toBe(tabOf('targets'));
+    expect(search()).toBe('?tab=targets');
+    h.engine.stop();
+  });
+
+  it('jumps from the overview to the targets tab', async () => {
+    const h = await mount('/strategies/s1', fixture());
+    fireEvent.click(await screen.findByTestId('goto-targets', {}, { timeout: 3000 }));
+    expect(search()).toBe('?tab=targets');
+    expect(sections()).toEqual(['header', 'targets']);
     h.engine.stop();
   });
 
@@ -242,7 +315,7 @@ describe('/strategies/:id detail', () => {
   });
 
   it('gates strat-switch on the switch_cas capability and pins CAS fields from the visible catalog row', async () => {
-    const h = await mount('/strategies/s1', fixture(), ['scoped_writes']);
+    const h = await mount('/strategies/s1?tab=versions', fixture(), ['scoped_writes']);
     const why = await screen.findByTestId('why-switch-4', {}, { timeout: 3000 });
     await waitFor(() => expect(why.textContent).toContain('switch_cas'), { timeout: 3000 });
     expect((screen.getByTestId('btn-switch-4') as HTMLButtonElement).disabled).toBe(true);
@@ -251,13 +324,13 @@ describe('/strategies/:id detail', () => {
   });
 
   it('blocks strat-switch when book_ver is missing for an active strategy', async () => {
-    const h = await mount('/strategies/s1', fixture({ book_ver: null }));
+    const h = await mount('/strategies/s1?tab=versions', fixture({ book_ver: null }));
     await waitFor(() => expect(screen.getByTestId('why-switch-4').textContent).toContain('缺 book_ver'), { timeout: 3000 });
     h.engine.stop();
   });
 
   it('sends strat-switch with the frozen request key and the exact CAS pins after Tier A confirmation', async () => {
-    const h = await mount('/strategies/s1', fixture());
+    const h = await mount('/strategies/s1?tab=versions', fixture());
     const btn = (await screen.findByTestId('btn-switch-4', {}, { timeout: 3000 })) as HTMLButtonElement;
     await waitFor(() => expect(btn.disabled).toBe(false), { timeout: 3000 });
     fireEvent.click(btn);
