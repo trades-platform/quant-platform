@@ -5,6 +5,9 @@ description = "Isolated strategy implementations using qp_contracts.strategy_api
 requires-python = ">=3.11,<3.13"
 dependencies = ["qp-contracts"]
 
+[project.entry-points."quant_platform.strategies"]
+sma_cross = "qp_strategies.sma_cross:ENTRY"
+
 [tool.uv.sources]
 qp-contracts = { workspace = true }
 
