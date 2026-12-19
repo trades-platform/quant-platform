@@ -1549,9 +1549,11 @@
     box-shadow: 0 8px 24px var(--shadow);
   }
 
+  /* Editorial tab strip: one hairline under the list; the active tab sits on it with a 2px clay indicator. */
   .qp-tabs-list {
     display: flex;
-    gap: 4px;
+    flex-wrap: wrap;
+    gap: 0 20px;
     border-bottom: 1px solid var(--line);
   }
 
@@ -1575,25 +1577,57 @@
 
   .qp-tabs-trigger {
     height: var(--ctl-h);
-    padding: 0 12px;
+    margin-bottom: -1px;
+    padding: 0 4px;
     border: 0;
     border-bottom: 2px solid transparent;
+    border-radius: 0;
     background: transparent;
-    color: var(--fg-2);
+    color: var(--fg-3);
     font: inherit;
     font-size: 13px;
     cursor: pointer;
+    transition:
+      color 120ms ease,
+      border-color 120ms ease;
+  }
+
+  .qp-tabs-trigger:hover {
+    color: var(--fg);
+    border-bottom-color: var(--line);
   }
 
   .qp-tabs-trigger[data-state="active"] {
-    border-bottom-color: var(--fg);
+    border-bottom-color: var(--brand);
     color: var(--fg);
     font-weight: 600;
   }
 
+  .qp-tabs-trigger:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+    border-radius: var(--radius-ctl);
+  }
+
   .qp-tabs-content {
-    padding-top: 10px;
+    padding-top: 4px;
     font-size: 13px;
+  }
+
+  .qp-tabs-content:focus-visible {
+    outline-offset: 2px;
+  }
+
+  /* The strip's hairline already separates the panel: drop the first section's own heavy top rule. */
+  .qp-tabs-content > .qp-panel-quiet:first-child,
+  .qp-tabs-content > .qp-stack > .qp-panel-quiet:first-child {
+    border-top-color: transparent;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .qp-tabs-trigger {
+      transition: none;
+    }
   }
 
   .qp-checkbox {

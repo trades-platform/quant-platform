@@ -48,6 +48,22 @@ function meta(caps: readonly string[]) {
   };
 }
 
+const ORDERS_KEY = 'activity?kind=orders&strategy_id=s1';
+const TRADES_KEY = 'activity?kind=trades&strategy_id=s1';
+
+const activityRow = (kind: string, id: string, ts: string, sid: string, symbol: string, summary: string) => ({
+  kind,
+  record_id: id,
+  ts_us: ts,
+  account_id: 'acc1',
+  strategy_id: sid,
+  book: 'main',
+  generation: '3',
+  target_id: '12',
+  symbol,
+  summary,
+});
+
 const gen = (g: string, state: string, params: string, book: string) => ({
   generation: g,
   state,
@@ -129,6 +145,15 @@ function fixture(catOver: Record<string, unknown> = {}): Record<string, unknown>
       ],
     },
     barriers: { barriers: [{ barrier_id: '5', account_id: 'acc1', scope_level: 'ACCOUNT', symbol: null, reason: 'RECON', state: 'MANUAL_HOLD', state_ver: '1', created_us: '1' }] },
+    [ORDERS_KEY]: {
+      items: [
+        activityRow('orders', 'c-1', '1000000300', 's1', '600000.SH', 'BUY 100@105000 ACKED'),
+        activityRow('orders', 'c-9', '1000000400', 'other', '600000.SH', 'SELL 1@10000 ACKED'),
+        activityRow('orders', 'c-0', '1000000100', 's1', '600001.SH', 'legacy free text'),
+      ],
+      next_before: null,
+    },
+    [TRADES_KEY]: { items: [activityRow('trades', 't1', '1000000350', 's1', '600000.SH', 'BUY 100@104900')], next_before: null },
     'audit_tail?scope=STRATEGY%3As1': {
       items: [{ audit_id: '31', ts_us: '1000000000', action: 'strat_start', scope_key: 'STRATEGY:s1', result_code: 'OK', os_user: 'op', peer_pid: null, request_key: 'web.k' }],
     },
@@ -220,28 +245,52 @@ describe('/strategies/:id detail', () => {
     expect(within(header).getByTestId('link-deploy').getAttribute('href')).toBe('/strategies/s1/deploy');
     expect(header.textContent).not.toContain('STRATEGY:s1');
 
-    // Overview: run state, latest target, sub-ledger totals, issues and the CLI-only card for the non-MANUAL pause.
+    // Overview: trading state and why it is not normal, money and P&L, then the newest orders and fills.
     const overview = section('overview');
-    expect(within(overview).getByLabelText('最新目标').textContent).toContain('#12');
-    await waitFor(() => expect(within(overview).getByLabelText('子账本合计').textContent).toContain('123.4567'), { timeout: 3000 });
-    expect(within(overview).getByTestId('overview-issues').textContent).toContain('紧急暂停 p-9');
+    expect(within(overview).queryByLabelText('最新目标')).toBeNull();
+    await waitFor(() => expect(within(overview).getByLabelText('交易状态').textContent).toContain('已暂停（1）'), { timeout: 3000 });
+    expect(within(overview).getByTestId('overview-issues').textContent).toContain('紧急暂停 p-9：risk');
     expect(within(overview).getByTestId('overview-issues').textContent).toContain('最近退出原因：SIGKILL');
     expect(within(overview).getByText('qp admin resume', { exact: false })).toBeTruthy();
+    const money = within(overview).getByTestId('overview-money');
+    await waitFor(() => expect(money.textContent).toContain('123.4567'), { timeout: 3000 });
+    const pnl = within(money).getByTestId('metric-realized-pnl').querySelector('.qp-num') as HTMLElement;
+    expect([pnl.getAttribute('data-raw'), pnl.getAttribute('data-dir')]).toEqual(['-25000', 'down']);
+    expect(within(money).getByTestId('metric-unrealized-pnl').textContent).toContain('后端视图暂未提供');
+    expect(within(money).getByTestId('metric-position-cost').textContent).toContain('持仓 0 只');
+    const recent = within(overview).getByRole('table', { name: '最近委托与成交' });
+    await waitFor(() => expect(within(recent).getAllByRole('row')).toHaveLength(4), { timeout: 3000 });
+    const recentRows = within(recent).getAllByRole('row').slice(1).map((r) => r.textContent ?? '');
+    expect(recentRows[0]).toContain('成交');
+    expect(recentRows[0]).toContain('已成交');
+    expect(recentRows[1]).toContain('委托');
+    expect(recentRows[1]).toContain('10.50');
+    expect(recentRows[2]).toContain('legacy free text');
+    expect(recent.textContent).not.toContain('c-9');
 
     const tabs = screen.getAllByRole('tab');
     expect(tabs.map((t) => [t.textContent, t.getAttribute('aria-selected')])).toEqual([
       ['概览', 'true'],
-      ['目标与账本', 'false'],
+      ['目标与交易', 'false'],
       ['版本', 'false'],
       ['运行与审计', 'false'],
     ]);
     expect(screen.getByRole('tabpanel').contains(overview)).toBe(true);
 
-    // Targets: exact E4 money and this strategy's intents only.
+    // Targets: this strategy's orders and fills, exact E4 money and this strategy's intents only.
     selectTab('targets');
     expect(search()).toBe('?tab=targets');
     expect(sections()).toEqual(['header', 'targets']);
     const targets = section('targets');
+    const orders = within(targets).getByTestId('strategy-orders');
+    expect(orders.getAttribute('data-view-key')).toBe(ORDERS_KEY);
+    await waitFor(() => expect(within(orders).getAllByRole('row')).toHaveLength(3), { timeout: 3000 });
+    expect(orders.textContent).toContain('600000.SH');
+    expect(orders.textContent).toContain('ACKED');
+    expect(orders.textContent).not.toContain('SELL');
+    const fills = within(targets).getByTestId('strategy-fills');
+    expect(within(fills).getAllByRole('row')).toHaveLength(2);
+    expect(fills.textContent).toContain('10.49');
     await waitFor(() => expect(within(targets).getByText('c-1')).toBeTruthy(), { timeout: 3000 });
     expect(within(targets).queryByText('c-2')).toBeNull();
     expect(targets.querySelector('[data-raw="90071992547409930000"]')).not.toBeNull();
@@ -302,6 +351,17 @@ describe('/strategies/:id detail', () => {
     fireEvent.click(await screen.findByTestId('goto-targets', {}, { timeout: 3000 }));
     expect(search()).toBe('?tab=targets');
     expect(sections()).toEqual(['header', 'targets']);
+    h.engine.stop();
+  });
+
+  it('shows empty order and fill states when the strategy has not traded', async () => {
+    const views = { ...fixture(), [ORDERS_KEY]: { items: [], next_before: null }, [TRADES_KEY]: { items: [], next_before: null } };
+    const h = await mount('/strategies/s1', views);
+    const recent = await screen.findByRole('table', { name: '最近委托与成交' }, { timeout: 3000 });
+    await waitFor(() => expect(recent.textContent).toContain('本策略暂无委托或成交'), { timeout: 3000 });
+    selectTab('targets');
+    await waitFor(() => expect(screen.getByTestId('strategy-orders').textContent).toContain('本策略暂无委托记录'), { timeout: 3000 });
+    expect(screen.getByTestId('strategy-fills').textContent).toContain('本策略暂无成交记录');
     h.engine.stop();
   });
 

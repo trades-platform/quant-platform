@@ -19,7 +19,7 @@ import { useStrategyDetail } from './useStrategyDetail';
 
 const TABS: readonly { value: DetailTab; label: string }[] = [
   { value: 'overview', label: '概览' },
-  { value: 'targets', label: '目标与账本' },
+  { value: 'targets', label: '目标与交易' },
   { value: 'versions', label: '版本' },
   { value: 'runtime', label: '运行与审计' },
 ];
