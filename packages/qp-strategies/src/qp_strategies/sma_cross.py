@@ -3,6 +3,10 @@
 On every complete bar-close window it reads the last `slow` closes of each symbol, holds `lots` round lots while
 the fast SMA is above the slow SMA and is flat otherwise, and submits one FULL target only when that desired map
 differs from the last map qp-exec accepted.
+
+Each target lives `ttl_ms`, by default three bars of `period` (1m -> 180 000, 5m -> 900 000, 15m -> 2 700 000 ms):
+with no look-ahead an order sent after a window closes can first fill at the end of the next-but-one bar. The
+book's `max_ttl_ms` must be at least that value, otherwise qp-exec rejects the target (`E_TTL_INVALID`).
 """
 
 from __future__ import annotations
@@ -31,6 +35,13 @@ MAX_SLOW = 120
 _FAILED_TERMINAL = frozenset({"REJECTED", "EXPIRED", "SUPERSEDED", "WITHDRAWN", "ABORTED"})
 
 QtyMap = dict[str, int]
+PERIOD_MS: dict[str, int] = {"1m": 60_000, "5m": 300_000, "15m": 900_000}
+TTL_BARS = 3
+
+
+def default_ttl_ms(period: str) -> int:
+    """Target lifetime when `ttl_ms` is not given: `TTL_BARS` bars of `period`."""
+    return TTL_BARS * PERIOD_MS[period]
 
 
 class Params(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -39,7 +50,8 @@ class Params(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=Tr
     fast: Annotated[int, msgspec.Meta(ge=1, le=MAX_SLOW - 1)] = 5
     slow: Annotated[int, msgspec.Meta(ge=2, le=MAX_SLOW)] = 20
     lots: Annotated[int, msgspec.Meta(ge=1, le=100_000)] = 1
-    ttl_ms: Annotated[int, msgspec.Meta(ge=1_000, le=3_600_000)] = 60_000
+    # None: 3 bars of `period` (`default_ttl_ms`).
+    ttl_ms: Annotated[int, msgspec.Meta(ge=1_000, le=3_600_000)] | None = None
 
     def __post_init__(self) -> None:
         if not 1 <= self.fast < self.slow <= MAX_SLOW:
@@ -92,7 +104,7 @@ class SmaCross(StrategyBase[Params]):
             mode="FULL",
             legs=tuple(TargetLeg(symbol=s, qty=desired[s], limit_px_e4=last_close[s]) for s in p.symbols),
             asof_us=ev.visible_until_us,
-            ttl_ms=p.ttl_ms,
+            ttl_ms=p.ttl_ms if p.ttl_ms is not None else default_ttl_ms(p.period),
         )
         ack = await ctx.submit(target)
         if ack.status != "ACCEPTED":

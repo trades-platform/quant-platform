@@ -208,7 +208,7 @@ def test_plan_capabilities_and_params_validation() -> None:
     assert check_strategy_capabilities(ENTRY, ENTRY.create(), resolved.plan) == []
 
     obj, canon, _sha = validate_strategy_params(Params, '{"symbols": ["600519.SH"]}')
-    assert (obj.period, obj.fast, obj.slow, obj.lots, obj.ttl_ms) == ("5m", 5, 20, 1, 60_000)
+    assert (obj.period, obj.fast, obj.slow, obj.lots, obj.ttl_ms) == ("5m", 5, 20, 1, None)
     assert '"symbols":["600519.SH"]' in canon
     bad: dict[str, Any]
     for bad in (
@@ -241,7 +241,7 @@ def test_crossover_submits_one_full_target_with_exact_legs_then_nothing_while_un
                 TargetLeg(symbol=B, qty=0, limit_px_e4=FALLING[-1]),
             ),
             asof_us=2_000,
-            ttl_ms=60_000,
+            ttl_ms=180_000,
         )
     ]
     assert _committed(ctx) == {A: 300, B: 0}
@@ -253,6 +253,13 @@ def test_crossover_submits_one_full_target_with_exact_legs_then_nothing_while_un
     _close(s, ctx)
     assert [(t.target_id, [leg.qty for leg in t.legs]) for t in ctx.submitted[1:]] == [(9, [0, 0])]
     assert _committed(ctx) == {A: 0, B: 0}
+
+
+def test_ttl_defaults_to_three_bars_of_the_period_and_explicit_ttl_passes_through() -> None:
+    for over, ttl in (({"period": "5m"}, 900_000), ({"period": "15m"}, 2_700_000), ({"ttl_ms": 45_000}, 45_000)):
+        ctx = FakeCtx(_params(**over), {A: (1, 2, *RISING), B: FALLING})
+        _close(ENTRY.create(), ctx)
+        assert [t.ttl_ms for t in ctx.submitted] == [ttl], over
 
 
 def test_equal_smas_are_flat() -> None:
