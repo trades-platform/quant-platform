@@ -1,7 +1,7 @@
 import type { ColumnDef } from '@tanstack/react-table';
 import { Link } from 'react-router';
 
-import { accountHref } from '@/lib/domain';
+import { accountHref, statusText } from '@/lib/domain';
 import { decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
 import type { BarrierRow } from '@/types/wire';
@@ -16,9 +16,9 @@ export function isOpenBarrier(b: Pick<BarrierRow, 'state'>): boolean {
 }
 
 export function BarrierStateBadge({ state }: { state: string }) {
-  if (state === 'MANUAL_HOLD') return <StatusPill kind="MANUAL_HOLD" text="MANUAL_HOLD" />;
-  if (state === 'VERIFIED') return <StatusDot tone="muted" text="VERIFIED（已闭合）" />;
-  return <StatusPill kind="WARN" text={state} />;
+  if (state === 'MANUAL_HOLD') return <StatusPill kind="MANUAL_HOLD" text={statusText('MANUAL_HOLD')} />;
+  if (state === 'VERIFIED') return <StatusDot tone="muted" text="已闭合" />;
+  return <StatusPill kind="WARN" text={statusText(state)} />;
 }
 
 export const BARRIER_COLUMNS: ColumnDef<BarrierRow, unknown>[] = [

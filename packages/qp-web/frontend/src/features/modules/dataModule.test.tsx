@@ -177,8 +177,8 @@ describe('/modules/data/sources/:sourceId', () => {
     expect([...crumbs.querySelectorAll('.qp-route-sep')].map((s) => s.textContent)).toEqual(['/', '/']);
 
     const health = screen.getByTestId('source-health');
-    expect(health.textContent).toContain('GAP');
-    expect(health.textContent).toContain('仅影响信号，不冻账户');
+    expect(health.textContent).toContain('行情缺口');
+    expect(health.textContent).toContain('不影响账户');
     expect(health.textContent).toContain('E_UPSTREAM');
     expect(within(health).getByText('12')).toBeTruthy();
     expect(screen.getByTestId('link-read-through').getAttribute('href')).toBe('/modules/data');

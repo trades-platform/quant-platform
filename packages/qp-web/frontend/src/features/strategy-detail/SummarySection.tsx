@@ -6,7 +6,7 @@ import { Num } from '@/components/domain/Num';
 import { StatusDot, StatusPill } from '@/components/domain/StatusPill';
 import { Button } from '@/components/ui/Button';
 import { UiIcon } from '@/components/ui/UiIcon';
-import { cliResume } from '@/lib/domain';
+import { cliResume, statusText } from '@/lib/domain';
 import { fmtTsUs } from '@/lib/time';
 
 import { DetailSection, Kv } from './Kv';
@@ -54,7 +54,7 @@ export function SummarySection({ d, actions }: { d: StrategyDetailData; actions:
             v: ses ? (
               <StatusDot
                 tone={ses.process.proc_state === 'LIVE' ? 'ok' : 'muted'}
-                text={ses.host_state ? `${ses.process.proc_state} · ${ses.host_state}` : ses.process.proc_state}
+                text={ses.host_state ? `${statusText(ses.process.proc_state)} · ${statusText(ses.host_state)}` : statusText(ses.process.proc_state)}
               />
             ) : (
               <StatusPill kind="UNOBSERVED" text="无会话行" />

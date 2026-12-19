@@ -568,14 +568,14 @@ export function LiveTab({ sourceId, summary, deep }: { sourceId: string; summary
   if (summary.body === null) {
     return (
       <p className="qp-module-quiet" role="status" data-testid="live-gate">
-        {summary.errorCode ? `无法确认当前绑定的 SIGNAL 源（检视摘要不可用：${summary.errorCode}）` : '正在确认当前绑定的 SIGNAL 源…'}
+        {summary.errorCode ? `无法确认当前绑定的信号源（检视摘要不可用：${summary.errorCode}）` : '正在确认当前绑定的信号源…'}
       </p>
     );
   }
   if (bound !== sourceId) {
     return (
       <p className="qp-module-quiet" role="status" data-testid="live-gate">
-        当日实时只在绑定的 SIGNAL 源页展示（当前绑定：{bound ?? '无'}）。
+        当日实时只在绑定的信号源页展示（当前绑定：{bound ?? '无'}）。
         {bound ? (
           <>
             {' '}

@@ -67,7 +67,7 @@ def test_manual_verify_on_the_bound_source_dual_theme(
         wait_qp_ready(page, expected_transport="stream")
         block = page.get_by_test_id("data-maint-area-block")
         block.wait_for(state="visible", timeout=5_000)
-        assert block.inner_text() == f"只能维护当前绑定的 SIGNAL 源（当前绑定：{BOUND}）"
+        assert block.inner_text() == f"只能维护当前绑定的信号源（当前绑定：{BOUND}）"
         assert page.get_by_test_id("data-maint-form").get_by_label("标的").is_disabled()
         run_axe_strict(page)
 
@@ -117,7 +117,7 @@ def test_manual_verify_on_the_bound_source_dual_theme(
         for panel in ("data-clock", "data-source-caps", "cache-overview", "schedule"):
             page.wait_for_selector(f'[data-testid="{panel}"][data-state="ready"]', timeout=5_000)
         assert "20261216" in page.get_by_test_id("data-clock").inner_text()
-        assert "绑定 SIGNAL" in page.get_by_test_id("data-source-caps").inner_text()
+        assert "绑定信号源" in page.get_by_test_id("data-source-caps").inner_text()
         cache = page.get_by_test_id("cache-overview")
         cache.scroll_into_view_if_needed()
         cache.screenshot(path=str(tmp_path / f"data-cache-overview-{theme}.png"))

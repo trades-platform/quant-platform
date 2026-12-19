@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/Button';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { SUMMARY_SOURCES_MAX, type DataInspectSourceDetail, type DataInspectSummaryBody } from '@/lib/api';
+import { sourceRoleText } from '@/lib/domain';
 import { fmtDurationUs, fmtTsUs } from '@/lib/time';
 
 import { SourceIdCell } from './sourceColumns';
@@ -186,7 +187,7 @@ export function SummaryClockRows({ body }: { body: DataInspectSummaryBody }) {
 // ---------------------------------------------------------------- B: what every source declares
 
 export function bindingText(s: DataInspectSourceDetail): string {
-  if (s.bound_signal) return '绑定 SIGNAL';
+  if (s.bound_signal) return '绑定信号源';
   if (s.fallback) return '兜底';
   return '未绑定';
 }
@@ -199,7 +200,7 @@ const rollups = (s: DataInspectSourceDetail) => s.caps.rollup_pairs.map(([a, b])
 
 const SOURCE_CAPS_COLUMNS: ColumnDef<DataInspectSourceDetail, unknown>[] = [
   { accessorKey: 'source_id', header: '源', cell: (c) => <SourceIdCell id={c.row.original.source_id} /> },
-  { accessorKey: 'role', header: '角色' },
+  { accessorKey: 'role', header: '角色', cell: (c) => sourceRoleText(c.row.original.role) },
   { id: 'binding', header: '绑定', cell: (c) => bindingText(c.row.original) },
   { id: 'trust', header: '外部 / 可信', cell: (c) => trustText(c.row.original) },
   {
@@ -245,8 +246,8 @@ export function SourceCapsRows({ body, sourceId }: { body: DataInspectSummaryBod
     <KeyValueList
       testId="source-caps-rows"
       rows={[
-        ['角色', <code>{s.role}</code>],
-        ['绑定', s.bound_signal ? <Badge tone="ok">绑定 SIGNAL</Badge> : bindingText(s)],
+        ['角色', sourceRoleText(s.role)],
+        ['绑定', s.bound_signal ? <Badge tone="ok">绑定信号源</Badge> : bindingText(s)],
         ['外部 / 可信', trustText(s)],
         ['盘中限拉', s.caps.heavy_gate ? `是 · ${HEAVY_GATE_NOTE}` : '否'],
         ['原生周期', list(s.caps.native_bar_periods)],

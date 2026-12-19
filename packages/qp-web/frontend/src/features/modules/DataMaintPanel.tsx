@@ -134,11 +134,11 @@ export function DataMaintPanel({ sourceId, summary }: { sourceId: string; summar
   // Area-level refusal: the console cannot prove this page is the bound SIGNAL source.
   const areaBlock =
     summary.errorCode !== null
-      ? `无法确认当前绑定的 SIGNAL 源（qp-data 检视摘要不可用：${summary.errorCode}）`
+      ? `无法确认当前绑定的信号源（qp-data 检视摘要不可用：${summary.errorCode}）`
       : body === null
         ? '正在读取 qp-data 检视摘要…'
         : bound !== sourceId
-        ? `只能维护当前绑定的 SIGNAL 源（当前绑定：${bound ?? '无'}）`
+        ? `只能维护当前绑定的信号源（当前绑定：${bound ?? '无'}）`
         : null;
   const precondition =
     areaBlock ??
@@ -195,7 +195,7 @@ export function DataMaintPanel({ sourceId, summary }: { sourceId: string; summar
         <h2 className="qp-section-title">
           <UiIcon icon={ShieldCheck} size={16} />
           <span>手动维护（校验重拉 / 预热）</span>
-          {bound ? <span className="qp-section-count">绑定 SIGNAL 源 {bound}</span> : null}
+          {bound ? <span className="qp-section-count">绑定信号源 {bound}</span> : null}
         </h2>
       </div>
       {areaBlock !== null ? (

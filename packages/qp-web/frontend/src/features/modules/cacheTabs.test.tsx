@@ -242,7 +242,7 @@ describe('history cache tab', () => {
 describe('Live(D) tab', () => {
   it('is shown on the bound SIGNAL source only', async () => {
     await renderAt('/modules/data/sources/qmt_qpd?tab=live', {});
-    await waitFor(() => expect(screen.getByTestId('live-gate').textContent).toContain('只在绑定的 SIGNAL 源页展示（当前绑定：tickflow_cn）'));
+    await waitFor(() => expect(screen.getByTestId('live-gate').textContent).toContain('只在绑定的信号源页展示（当前绑定：tickflow_cn）'));
     expect(within(screen.getByTestId('live-gate')).getByRole('link').getAttribute('href')).toBe('/modules/data/sources/tickflow_cn?tab=live');
     expect(screen.queryByTestId('live-series')).toBeNull();
   });

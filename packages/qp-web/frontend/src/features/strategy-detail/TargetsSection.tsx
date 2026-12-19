@@ -93,7 +93,7 @@ function AccountIntents({ accountId, sid }: { accountId: string; sid: string }) 
     <div className="flex flex-col gap-1" data-view-key={slot.key} data-state={slot.status}>
       <h4 className="m-0 text-xs font-semibold text-[var(--fg-2)]">
         账户 <span className="font-mono">{accountId}</span> · 本策略活动单 {rows.length}
-        {slot.stale && slot.meta !== null ? ' · STALE' : ''}
+        {slot.stale && slot.meta !== null ? ' · 数据过期' : ''}
       </h4>
       <DataTable
         data={rows}

@@ -40,6 +40,7 @@ import { ResumeManualDialog, type ResumeManualPause } from '@/features/resume-ma
 import { useCursorPages } from '@/hooks/useCursorPages';
 import { useEngine, useView } from '@/hooks/useRealtime';
 import { getJson, viewKey } from '@/lib/api';
+import { statusText } from '@/lib/domain';
 import { cmpDec, decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
 import type {
@@ -173,7 +174,7 @@ function ShutdownSection() {
           <PhaseSteps steps={LIFECYCLE_STEPS} current={life.state} label="执行根生命周期" />
           <KeyValueList
             rows={[
-              ['生命周期', <code>{life.state}</code>],
+              ['生命周期', statusText(life.state)],
               ['停机轮次', <Num value={life.shutdown_attempt} />],
               ['阶段', life.phase],
               ['剩余挂单', <Num value={life.open_orders_left} />],
@@ -189,10 +190,10 @@ function ShutdownSection() {
 // ---------------------------------------------------------------- long operations
 
 export function LongOpState({ state }: { state: string }) {
-  if (state === 'SUCCEEDED') return <StatusDot tone="ok" text="SUCCEEDED" />;
-  if (state === 'FAILED') return <StatusPill kind="DANGER" text="FAILED" />;
-  if (state === 'CANCELLED') return <StatusDot tone="muted" text="CANCELLED" />;
-  return <StatusPill kind="WARN" text={state} />;
+  if (state === 'SUCCEEDED') return <StatusDot tone="ok" text={statusText(state)} />;
+  if (state === 'FAILED') return <StatusPill kind="DANGER" text={statusText(state)} />;
+  if (state === 'CANCELLED') return <StatusDot tone="muted" text={statusText(state)} />;
+  return <StatusPill kind="WARN" text={statusText(state)} />;
 }
 
 function OperationItem({ op }: { op: LongOperationRow }) {

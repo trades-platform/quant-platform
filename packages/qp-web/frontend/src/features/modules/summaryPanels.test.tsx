@@ -126,7 +126,7 @@ describe('/modules/data summary panels', () => {
 
     const caps = screen.getByTestId('data-source-caps');
     const row = (id: string) => within(caps).getByText(id).closest('tr') as HTMLElement;
-    expect(row('tickflow_cn').textContent).toContain('绑定 SIGNAL');
+    expect(row('tickflow_cn').textContent).toContain('绑定信号源');
     expect(row('tickflow_cn').textContent).toContain('外部（仅作信号）');
     expect(row('tickflow_cn').textContent).toContain('1m→5m');
     expect(row('tickflow_cn').textContent).toContain('120 / 4');
@@ -185,7 +185,7 @@ describe('/modules/data summary panels', () => {
     fireEvent.click(screen.getByTestId('summary-refresh'));
     await untilState('cache-overview', 'stale');
     const cache = screen.getByTestId('cache-overview');
-    expect(cache.textContent).toContain('STALE · E_DATA_UNAVAILABLE');
+    expect(cache.textContent).toContain('数据过期 · E_DATA_UNAVAILABLE');
     expect(kv(cache, '行 / 上限')).toBe('123,456 / 4,000,000');
     expect(gets).toHaveLength(2);
   });

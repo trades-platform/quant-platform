@@ -12,7 +12,7 @@ import { frameIsStale, useViewFrame, ViewFrame } from '@/components/domain/ViewF
 import { Badge } from '@/components/ui/Badge';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { useView } from '@/hooks/useRealtime';
-import { dataSourceHref, SOURCE_ID_RE } from '@/lib/domain';
+import { dataSourceHref, SOURCE_ID_RE, sourceRoleText, sourceStatusText } from '@/lib/domain';
 import { decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
 import type { DataSubscribersData, RuntimeInfoData } from '@/types/wire';
@@ -37,15 +37,15 @@ export function SourceRole({ source: s }: { source: DataSource }) {
   const bad = s.status !== 'OK';
   return (
     <span className="qp-role" data-role={s.role}>
-      {s.role}
-      {bad ? (s.role === 'SIGNAL' ? ' · 仅影响信号，不冻账户' : ' · 阻塞 qp-exec 定价') : ''}
+      {sourceRoleText(s.role)}
+      {bad ? (s.role === 'SIGNAL' ? ' · 不影响账户' : ' · 阻塞下单定价') : ''}
     </span>
   );
 }
 
 export function SourceStatus({ source: s }: { source: DataSource }) {
-  if (s.status === 'OK') return <StatusDot tone="ok" text="OK" />;
-  return <StatusPill kind={s.role === 'REFERENCE' ? 'DANGER' : 'WARN'} text={s.status} />;
+  if (s.status === 'OK') return <StatusDot tone="ok" text={sourceStatusText('OK')} />;
+  return <StatusPill kind={s.role === 'REFERENCE' ? 'DANGER' : 'WARN'} text={sourceStatusText(s.status)} />;
 }
 
 export const SOURCE_COLUMNS: ColumnDef<DataSource, unknown>[] = [

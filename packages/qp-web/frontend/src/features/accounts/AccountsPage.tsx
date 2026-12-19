@@ -15,7 +15,7 @@ import { WriteButton } from '@/components/domain/WriteButton';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { useView } from '@/hooks/useRealtime';
 import { useWriteGate } from '@/hooks/useWriteGate';
-import { accountHref } from '@/lib/domain';
+import { accountHref, statusText } from '@/lib/domain';
 import { cmpDec, decSortingFn, sumDec, type DecStr } from '@/lib/num';
 import type {
   AccountCapsView,
@@ -45,7 +45,7 @@ export interface AccountSummaryRow {
 }
 
 function ReadinessCell({ v }: { v: string }) {
-  return v === 'READY' ? <StatusDot tone="ok" text="READY" /> : <StatusPill kind={v === 'OFFLINE' ? 'DANGER' : 'WARN'} text={v} />;
+  return v === 'READY' ? <StatusDot tone="ok" text={statusText('READY')} /> : <StatusPill kind={v === 'OFFLINE' ? 'DANGER' : 'WARN'} text={statusText(v)} />;
 }
 
 /** Opens the page-level account pause dialog (outside the table so a refresh cannot unmount it mid-flight). */

@@ -3,6 +3,7 @@ import { Play } from 'lucide-react';
 import { createContext, useContext } from 'react';
 
 import { useWriteGate } from '@/hooks/useWriteGate';
+import { pauseKindText, statusText } from '@/lib/domain';
 import { decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
 import type { PauseRow } from '@/types/wire';
@@ -15,7 +16,7 @@ import { StatusDot, StatusPill } from './StatusPill';
 import { WriteButton } from './WriteButton';
 
 export function PauseKindBadge({ kind }: { kind: string }) {
-  return kind === 'MANUAL' ? <StatusPill kind="WARN" text="MANUAL" /> : <StatusPill kind="DANGER" text={kind} />;
+  return <StatusPill kind={kind === 'MANUAL' ? 'WARN' : 'DANGER'} text={pauseKindText(kind)} />;
 }
 
 const ResumeContext = createContext<((pause: PauseRow) => void) | null>(null);
@@ -89,9 +90,9 @@ export const PAUSE_COLUMNS: ColumnDef<PauseRow, unknown>[] = [
     header: '状态',
     cell: (c) =>
       c.row.original.state === 'ACTIVE' ? (
-        <StatusPill kind="MANUAL_HOLD" text="ACTIVE" />
+        <StatusPill kind="MANUAL_HOLD" text={statusText('ACTIVE')} />
       ) : (
-        <StatusDot tone="muted" text={c.row.original.state} />
+        <StatusDot tone="muted" text={statusText(c.row.original.state)} />
       ),
   },
   { accessorKey: 'reason', header: '原因', cell: (c) => <span className="qp-code-text">{c.row.original.reason}</span> },

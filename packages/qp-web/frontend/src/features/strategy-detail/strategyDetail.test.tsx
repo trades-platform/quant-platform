@@ -226,7 +226,7 @@ describe('/strategies/:id detail', () => {
     expect(targets.querySelector('[data-raw="90071992547409930000"]')).not.toBeNull();
     // 5) barriers on the strategy's accounts, audit and an honest crash-log note
     const guards = document.querySelector<HTMLElement>('[data-section="guards"]') as HTMLElement;
-    await waitFor(() => expect(within(guards).getAllByText('MANUAL_HOLD').length).toBeGreaterThan(0), { timeout: 3000 });
+    await waitFor(() => expect(within(guards).getAllByText('人工锁门').length).toBeGreaterThan(0), { timeout: 3000 });
     expect(within(guards).getByText('web.k')).toBeTruthy();
     expect(screen.getByTestId('crash-log-note').textContent).toContain('崩溃日志');
     h.engine.stop();

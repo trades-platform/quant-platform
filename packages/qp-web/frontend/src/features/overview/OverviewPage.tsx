@@ -25,6 +25,7 @@ import { TierAResumeDialog } from '@/components/domain/TierAResumeDialog';
 import { Button } from '@/components/ui/Button';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { useClock, useLink, useView } from '@/hooks/useRealtime';
+import { pauseKindText, sourceRoleText, sourceStatusText, statusText } from '@/lib/domain';
 import { cmpDec } from '@/lib/num';
 import { ageMsBetween, fmtStopwatchMs, fmtTsUs } from '@/lib/time';
 import type {
@@ -42,6 +43,8 @@ interface ExceptionItem {
   readonly id: string;
   readonly level: 'P0' | 'P1' | 'P2' | 'P3';
   readonly kind: string;
+  /** Plain-Chinese category shown in the pill; `kind` stays the stable data-kind hook. */
+  readonly label: string;
   readonly pillKind: PillKind;
   readonly subject: string;
   readonly detail: string;
@@ -51,6 +54,8 @@ interface ExceptionItem {
   readonly actionLabel?: string;
   readonly resumePause?: RiskAndQueuesData['pauses'][number] | undefined;
 }
+
+const LEVEL_TEXT: Readonly<Record<ExceptionItem['level'], string>> = { P0: '严重', P1: '警告', P2: '提示', P3: '提示' };
 
 type AuditRow = AuditTailData['items'][number];
 
@@ -136,6 +141,7 @@ export function OverviewPage() {
           id: `unk:${a.account_id}`,
           level: 'P0',
           kind: 'UNKNOWN',
+          label: '未知委托',
           pillKind: 'UNKNOWN',
           subject: `账户 ${a.account_id}`,
           detail: `存在 ${a.unknown_cnt} 笔未知委托，新单门已即时关闭${ageMs !== null ? ` · 最长滞留 ${fmtStopwatchMs(ageMs)}` : ''}`,
@@ -150,6 +156,7 @@ export function OverviewPage() {
         id: `hold:${b.barrier_id}`,
         level: 'P0',
         kind: 'MANUAL_HOLD',
+        label: '人工锁门',
         pillKind: 'MANUAL_HOLD',
         subject: `${b.account_id}${b.symbol ? ` · ${b.symbol}` : ''} (#${b.barrier_id})`,
         detail: `锁门屏障（${b.reason}）· 需主机 CLI 核验证据后关闭`,
@@ -164,6 +171,7 @@ export function OverviewPage() {
         id: `pause:${p.pause_id}`,
         level: p.kind === 'MANUAL' ? 'P1' : 'P0',
         kind: `${p.kind} 暂停`,
+        label: `${pauseKindText(p.kind)}暂停`,
         pillKind: p.kind === 'MANUAL' ? 'WARN' : 'DANGER',
         subject: `${p.scope_key} (${p.pause_id})`,
         detail: `原因：${p.reason} · 版本 v${p.pause_ver}`,
@@ -178,9 +186,10 @@ export function OverviewPage() {
           id: `src:${s.source_id}`,
           level: isRef ? 'P1' : 'P2',
           kind: `${s.role} 数据源`,
+          label: sourceRoleText(s.role),
           pillKind: isRef ? 'DANGER' : 'WARN',
           subject: s.source_id,
-          detail: isRef ? `${s.status} · 阻塞执行根定价` : `${s.status} · 仅影响信号，不冻结账户`,
+          detail: isRef ? `${sourceStatusText(s.status)} · 阻塞下单定价` : `${sourceStatusText(s.status)} · 不影响账户`,
           sinceUs: s.last_recv_us,
           href: '/modules',
           actionLabel: '模块详情',
@@ -194,6 +203,7 @@ export function OverviewPage() {
             id: `blk:${st.strategy_id}:${t.target_id}`,
             level: 'P2',
             kind: '目标阻塞',
+            label: '目标阻塞',
             pillKind: 'WARN',
             subject: `${st.strategy_id}/${t.book}/#${t.target_id}`,
             detail: t.blocked.join(', '),
@@ -210,6 +220,7 @@ export function OverviewPage() {
           id: `anom:${an.anomaly_id}`,
           level: 'P3',
           kind: '对账异常',
+          label: '对账异常',
           pillKind: 'WARN',
           subject: `${an.account_id} #${an.anomaly_id}`,
           detail: an.kind,
@@ -254,7 +265,7 @@ export function OverviewPage() {
         sub={
           <>
             平台运行 · 第 {bootSeq} 轮 · 样本 {fmtTsUs(sampleUs)} · 执行态{' '}
-            <strong className="font-mono font-semibold text-[var(--fg)]">{ri.data?.exec_state ?? '—'}</strong>
+            <strong className="font-semibold text-[var(--fg)]">{statusText(ri.data?.exec_state)}</strong>
           </>
         }
         actions={
@@ -266,7 +277,7 @@ export function OverviewPage() {
                 data-testid="btn-open-resume-preview"
                 onClick={() => setResumeTarget(manualPauses[0] ?? null)}
               >
-                <span>预览解除 MANUAL 暂停…</span>
+                <span>预览解除人工暂停…</span>
               </Button>
             ) : null}
             {startAllowed ? (
@@ -294,7 +305,7 @@ export function OverviewPage() {
           <div className="qp-metric-value">
             {liveStrats} / {stratItems.length}
           </div>
-          <div className="qp-metric-sub">{anyStale ? 'STALE 样本' : '按心跳实时'}</div>
+          <div className="qp-metric-sub">{anyStale ? '数据过期' : '按心跳实时'}</div>
         </div>
 
         <div className="qp-metric-cell">
@@ -363,7 +374,7 @@ export function OverviewPage() {
             <UiIcon icon={TriangleAlert} size={16} />
             <span>异常与待处理事项</span>
             <span className="qp-section-count">{exceptions.length}</span>
-            {anyStale ? <StatusPill kind="STALE" text={`STALE · ${fmtTsUs(sampleUs)}`} /> : null}
+            {anyStale ? <StatusPill kind="STALE" text={`数据过期 · ${fmtTsUs(sampleUs)}`} /> : null}
           </h2>
           <Link to="/control" className="qp-section-link">
             <span>进入运维控制</span>
@@ -397,7 +408,7 @@ export function OverviewPage() {
                 data-kind={item.kind}
                 data-hold={item.hold ? 'true' : undefined}
               >
-                <StatusPill kind={item.pillKind} text={`${item.level} · ${item.kind}`} />
+                <StatusPill kind={item.pillKind} text={`${LEVEL_TEXT[item.level]} · ${item.label}`} />
                 <div className="qp-exc-text">
                   <strong className="font-mono text-[var(--fg)]">{item.subject}</strong>
                   <span className="text-[var(--fg-2)]">{item.detail}</span>
@@ -474,11 +485,11 @@ export function OverviewPage() {
                         <td className="font-mono font-semibold">{st.strategy_id}</td>
                         <td>
                           {isCrashed ? (
-                            <StatusPill kind="DANGER" text="CRASHED" />
+                            <StatusPill kind="DANGER" text={statusText('CRASHED')} />
                           ) : (
                             <StatusDot
                               tone={isLive ? 'ok' : 'muted'}
-                              text={st.host_state ? `${st.process.proc_state} · ${st.host_state}` : st.process.proc_state}
+                              text={st.host_state ? `${statusText(st.process.proc_state)} · ${statusText(st.host_state)}` : statusText(st.process.proc_state)}
                             />
                           )}
                         </td>
@@ -591,16 +602,16 @@ export function OverviewPage() {
                         {g.account_id}
                       </Link>
                       <span className="qp-rail-meta">
-                        {g.account_type} · 活动意图 {actor?.active_intents ?? '0'} · {g.readiness}
+                        {g.account_type} · 活动意图 {actor?.active_intents ?? '0'} · {statusText(g.readiness)}
                       </span>
                     </div>
                     <div>
                       {unk ? (
-                        <StatusPill kind="UNKNOWN" text={`UNK ${g.unknown_cnt}`} />
+                        <StatusPill kind="UNKNOWN" text={`未知 ${g.unknown_cnt}`} />
                       ) : g.gate_open ? (
-                        <StatusDot tone="ok" text="OPEN" />
+                        <StatusDot tone="ok" text={statusText('OPEN')} />
                       ) : (
-                        <StatusPill kind="DANGER" text="CLOSED" />
+                        <StatusPill kind="DANGER" text={statusText('CLOSED')} />
                       )}
                     </div>
                   </div>
@@ -633,12 +644,12 @@ export function OverviewPage() {
                     <div className="truncate font-mono text-[13px] text-[var(--fg)]">
                       {s.domain.gateway_id} / {s.domain.identity}
                     </div>
-                    <span className="qp-rail-meta">session_gen {s.session_gen}</span>
+                    <span className="qp-rail-meta">会话代次 {s.session_gen}</span>
                   </div>
                   {s.state === 'LIVE' ? (
-                    <StatusDot tone="ok" text="LIVE" />
+                    <StatusDot tone="ok" text={statusText('LIVE')} />
                   ) : (
-                    <StatusPill kind="WARN" text={s.state} />
+                    <StatusPill kind="WARN" text={statusText(s.state)} />
                   )}
                 </div>
               ))}
@@ -647,13 +658,13 @@ export function OverviewPage() {
                   <div className="min-w-0">
                     <div className="truncate font-mono text-[13px] text-[var(--fg)]">{src.source_id}</div>
                     <span className="qp-rail-meta">
-                      {src.role} · 延迟 <Num value={src.lag_ms} /> ms
+                      {sourceRoleText(src.role)} · 延迟 <Num value={src.lag_ms} /> ms
                     </span>
                   </div>
                   {src.status === 'OK' ? (
-                    <StatusDot tone="ok" text="OK" />
+                    <StatusDot tone="ok" text={sourceStatusText('OK')} />
                   ) : (
-                    <StatusPill kind={src.role === 'REFERENCE' ? 'DANGER' : 'WARN'} text={src.status} />
+                    <StatusPill kind={src.role === 'REFERENCE' ? 'DANGER' : 'WARN'} text={sourceStatusText(src.status)} />
                   )}
                 </div>
               ))}

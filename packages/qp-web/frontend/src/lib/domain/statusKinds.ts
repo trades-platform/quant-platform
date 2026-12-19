@@ -62,3 +62,84 @@ export function envKind(env: unknown): EnvKind {
   if (/^(sim|paper|dev|test)/i.test(env)) return 'sim';
   return 'other';
 }
+
+/** Plain-Chinese display text for status codes shown in pills and dots; unrecognised codes are shown as they are. */
+const STATUS_TEXT: Readonly<Record<string, string>> = Object.freeze({
+  OK: '正常',
+  WARN: '警告',
+  DANGER: '异常',
+  UNKNOWN: '未知',
+  MANUAL_HOLD: '人工锁门',
+  STALE: '数据过期',
+  DISABLED: '未启用',
+  UNOBSERVED: '未观测',
+  LIVE: '运行中',
+  STARTING: '启动中',
+  EXITED: '已退出',
+  ABSENT: '未运行',
+  CRASHED: '已崩溃',
+  BOOTING: '启动中',
+  RECOVERING: '恢复中',
+  READY: '就绪',
+  RECONCILING: '对账中',
+  DEGRADED: '降级',
+  OFFLINE: '离线',
+  DOWN: '中断',
+  DISCONNECTED: '已断开',
+  DRAINING: '排空中',
+  STOPPING: '停止中',
+  OPEN: '开放',
+  CLOSED: '关闭',
+  ACTIVE: '生效中',
+  SUCCEEDED: '成功',
+  FAILED: '失败',
+  CANCELLED: '已取消',
+  ABANDONED: '已放弃',
+  RUNNING: '运行中',
+  PENDING: '等待中',
+  TIMED_OUT: '超时',
+  INTERRUPTED: '已中断',
+});
+
+export function statusText(code: string | null | undefined): string {
+  if (code === null || code === undefined || code === '') return '—';
+  return STATUS_TEXT[code] ?? code;
+}
+
+/** A market-data source's role: SIGNAL feeds strategy signals only; REFERENCE prices qp-exec orders. */
+export function sourceRoleText(role: string): string {
+  return role === 'SIGNAL' ? '信号源' : role === 'REFERENCE' ? '定价源' : role;
+}
+
+const SOURCE_STATUS_TEXT: Readonly<Record<string, string>> = Object.freeze({
+  OK: '正常',
+  STALE: '暂无新行情',
+  GAP: '行情缺口',
+  DOWN: '中断',
+});
+
+export function sourceStatusText(status: string): string {
+  return SOURCE_STATUS_TEXT[status] ?? statusText(status);
+}
+
+const PAUSE_KIND_TEXT: Readonly<Record<string, string>> = Object.freeze({
+  MANUAL: '人工',
+  SHUTDOWN: '停机',
+  EMERGENCY: '紧急',
+});
+
+export function pauseKindText(kind: string): string {
+  return PAUSE_KIND_TEXT[kind] ?? kind;
+}
+
+const STALE_REASON_TEXT: Readonly<Record<string, string>> = Object.freeze({
+  LAGGING: '推送滞后',
+  EXEC_LINK: '执行根失联',
+  SUBS_PENDING: '订阅待确认',
+  SUBS_CLIPPED: '超出订阅上限',
+});
+
+/** Why a view is stale; error codes (E_*) and unknown reasons are shown as they are. */
+export function staleReasonText(reason: string): string {
+  return STALE_REASON_TEXT[reason] ?? statusText(reason);
+}

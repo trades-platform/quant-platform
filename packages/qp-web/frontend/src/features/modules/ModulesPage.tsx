@@ -32,7 +32,7 @@ import { DataRestartAction } from '@/components/domain/OpsWrites';
 import { UiIcon } from '@/components/ui/UiIcon';
 import { SOURCE_COLUMNS, SubscribersSection } from './sourceColumns';
 import { useLink, useView } from '@/hooks/useRealtime';
-import { DATA_MODULE_HREF } from '@/lib/domain';
+import { DATA_MODULE_HREF, statusText } from '@/lib/domain';
 import { cmpDec, decSortingFn } from '@/lib/num';
 import { fmtTsUs } from '@/lib/time';
 import type {
@@ -115,7 +115,7 @@ const SESSION_COLUMNS: ColumnDef<SessionFact, unknown>[] = [
     accessorKey: 'state',
     header: '状态',
     cell: (c) =>
-      c.row.original.state === 'LIVE' ? <StatusDot tone="ok" text="LIVE" /> : <StatusPill kind="WARN" text={c.row.original.state} />,
+      c.row.original.state === 'LIVE' ? <StatusDot tone="ok" text={statusText('LIVE')} /> : <StatusPill kind="WARN" text={statusText(c.row.original.state)} />,
   },
 ];
 
@@ -127,9 +127,9 @@ const READINESS_COLUMNS: ColumnDef<ReadinessFact, unknown>[] = [
     header: '就绪度',
     cell: (c) =>
       c.row.original.readiness === 'READY' ? (
-        <StatusDot tone="ok" text="READY" />
+        <StatusDot tone="ok" text={statusText('READY')} />
       ) : (
-        <StatusPill kind={c.row.original.readiness === 'OFFLINE' ? 'DANGER' : 'WARN'} text={c.row.original.readiness} />
+        <StatusPill kind={c.row.original.readiness === 'OFFLINE' ? 'DANGER' : 'WARN'} text={statusText(c.row.original.readiness)} />
       ),
   },
   { accessorKey: 'state_ver', header: '状态版本', sortingFn: decSortingFn, meta: { numeric: true }, cell: (c) => <Num value={c.row.original.state_ver} /> },
