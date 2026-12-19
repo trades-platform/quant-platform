@@ -1,6 +1,7 @@
 import type { ColumnDef } from '@tanstack/react-table';
 import { ChevronRight, ListTree, RefreshCw } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
 
 import { CursorPager } from '@/components/domain/CursorPager';
@@ -127,8 +128,11 @@ const ACTIVITY_COLUMNS: ColumnDef<ActivityRow, string | null>[] = [
   { accessorKey: 'record_id', header: '记录', enableSorting: false, cell: (c) => <code>{c.row.original.record_id}</code> },
 ];
 
-/** Closed history is a cursor-paged, point-in-time snapshot (never subscribed); refresh is explicit. */
-function ActivityHistory({ kind }: { kind: ActivityKind }) {
+/**
+ * Closed history is a cursor-paged, point-in-time snapshot (never subscribed); refresh is explicit. The refresh button
+ * is portalled into the tab strip so it does not take a row of its own above the table.
+ */
+function ActivityHistory({ kind, actionSlot }: { kind: ActivityKind; actionSlot: HTMLElement | null }) {
   const pages = useCursorPages();
   const engine = useEngine();
   const key = viewKey('activity', { kind, before: pages.before ?? HEAD_CURSOR });
@@ -136,18 +140,20 @@ function ActivityHistory({ kind }: { kind: ActivityKind }) {
   const items = slot.data?.items ?? [];
   const frame = useViewFrame(slot, { isEmpty: items.length === 0 });
   const next = slot.data?.next_before ?? null;
+  const refresh = (
+    <Button size="sm" onClick={() => engine.refetch([key])}>
+      <UiIcon icon={RefreshCw} size={14} />
+      <span>刷新快照</span>
+    </Button>
+  );
   return (
     <ViewFrame
       {...frame}
       testId={`activity-${kind}`}
       emptyText={pages.depth === 0 ? '当前没有历史记录' : '更早没有记录'}
-      actions={
-        <Button size="sm" onClick={() => engine.refetch([key])}>
-          <UiIcon icon={RefreshCw} size={14} />
-          <span>刷新快照</span>
-        </Button>
-      }
+      actions={actionSlot ? undefined : refresh}
     >
+      {actionSlot ? createPortal(refresh, actionSlot) : null}
       <DataTable
         data={items}
         columns={ACTIVITY_COLUMNS}
@@ -176,6 +182,7 @@ export function OrdersPage() {
   );
   const [chosen, setChosen] = useState<readonly string[] | null>(null);
   const [tab, setTab] = useState<ActivityKind>('orders');
+  const [historySlot, setHistorySlot] = useState<HTMLElement | null>(null);
   const shown = (chosen ?? accounts.slice(0, MAX_ACCOUNTS).map((a) => a.account_id)).slice(0, MAX_ACCOUNTS);
   const hidden = accounts.length - shown.length;
 
@@ -211,15 +218,18 @@ export function OrdersPage() {
             </h2>
           </div>
           <Tabs value={tab} onValueChange={(v) => setTab(v as ActivityKind)}>
-            <TabsList aria-label="历史类型">
-              {ACTIVITY_TABS.map((t) => (
-                <TabsTrigger key={t.kind} value={t.kind}>
-                  {t.label}
-                </TabsTrigger>
-              ))}
-            </TabsList>
+            <div className="qp-tabs-bar">
+              <TabsList aria-label="历史类型">
+                {ACTIVITY_TABS.map((t) => (
+                  <TabsTrigger key={t.kind} value={t.kind}>
+                    {t.label}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+              <span ref={setHistorySlot} className="inline-flex" data-testid="activity-actions" />
+            </div>
             <TabsContent value={tab}>
-              <ActivityHistory key={tab} kind={tab} />
+              <ActivityHistory key={tab} kind={tab} actionSlot={historySlot} />
             </TabsContent>
           </Tabs>
         </section>

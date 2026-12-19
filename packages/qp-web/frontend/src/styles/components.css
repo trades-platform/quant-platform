@@ -2451,7 +2451,12 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* Label/value pairs flow into as many ~300px columns as fit, so a full-width list never strands its values
+     a page-width away from their labels; narrow hosts (cards, half columns) stay a single column. */
   .qp-kv {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+    column-gap: 48px;
     margin: 0;
   }
 
@@ -2460,15 +2465,16 @@
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: baseline;
     gap: 16px;
+    min-width: 0;
     min-height: 32px;
     padding-block: 5px;
-    border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
     font-size: 13px;
     line-height: 20px;
   }
 
-  .qp-kv-row:first-child {
-    border-top: 0;
+  .qp-module .qp-kv-row:last-child {
+    border-bottom: 0;
   }
 
   .qp-kv-row dt {
@@ -2514,17 +2520,25 @@
     margin-top: 12px;
   }
 
+  /* Masonry columns: cards keep their natural height (no stretched blank lanes) and the columns balance. */
   .qp-module-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-    gap: 16px 24px;
+    columns: 3 300px;
+    column-gap: 20px;
     padding-top: 12px;
+  }
+
+  .qp-module-grid > * {
+    break-inside: avoid;
+    margin-bottom: 16px;
   }
 
   .qp-module {
     min-width: 0;
-    padding: 0 0 4px 14px;
+    padding: 0 14px 10px;
+    background-color: var(--paper-surface);
+    border: 1px solid var(--paper-edge);
     border-left: var(--rail) solid var(--line);
+    border-radius: var(--paper-radius);
   }
 
   .qp-module[data-obs="OK"] {
@@ -2571,6 +2585,56 @@
 
   .qp-module-actions {
     padding-top: 8px;
+  }
+
+  .qp-module-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+
+  .qp-module-link {
+    margin-left: auto;
+  }
+
+  /* Config tables: long values (symbol lists) wrap inside their own column instead of spilling over the next. */
+  .qp-table-wrapcells th,
+  .qp-table-wrapcells td {
+    height: auto;
+    padding-block: 8px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .qp-table-wrapcells th {
+    vertical-align: bottom;
+    overflow-wrap: normal;
+  }
+
+  .qp-th-file {
+    display: block;
+    font-size: 11px;
+    font-weight: 400;
+  }
+
+  .qp-value-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+
+  .qp-value-chip {
+    padding: 0 4px;
+    border: 1px solid var(--paper-edge);
+    border-radius: var(--radius-ctl);
+    background: var(--surface-2);
+    font-size: 11px;
+    line-height: 18px;
+    white-space: nowrap;
   }
 
   .qp-lifecycle {
