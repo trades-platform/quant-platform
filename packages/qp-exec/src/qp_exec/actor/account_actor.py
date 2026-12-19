@@ -515,7 +515,7 @@ class AccountActor:
                 batch.target_id,
             ):
                 return True
-        pid = f"{self._cfg.account_id}:{batch.strategy_id}:{batch.book_id}:{batch.target_id}:{symbol}"
+        pid = self._parent_id(batch, symbol)
         return fetch_one(conn, "SELECT 1 FROM parent_orders WHERE parent_id = ?", (pid,)) is not None
 
     def _replan_once(
@@ -690,13 +690,19 @@ class AccountActor:
             now_us=now_us,
         )
 
+    def _parent_id(self, batch: AccountTargetBatch, symbol: str) -> str:
+        """Unique per `(generation, target_id)`: `strat_switch` restarts target ids, so the generation is part of it."""
+        return (
+            f"{self._cfg.account_id}:{batch.strategy_id}:{batch.book_id}:g{batch.generation}:{batch.target_id}:{symbol}"
+        )
+
     def _plan_single_slice(
         self,
         batch: AccountTargetBatch,
         plan: PhaseAPlan,
         now_us: int,
     ) -> tuple[_ActiveParent, AlgoAction, list[AlgoAction]] | None:
-        parent_id = f"{self._cfg.account_id}:{batch.strategy_id}:{batch.book_id}:{batch.target_id}:{plan.symbol}"
+        parent_id = self._parent_id(batch, plan.symbol)
         algo = create_algo(batch.profile.params)
         parent = _ActiveParent(
             parent_id=parent_id,

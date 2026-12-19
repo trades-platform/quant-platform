@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Literal
@@ -1083,7 +1084,7 @@ def test_supersede_replans_after_terminal(tmp_path: Path) -> None:
             assert [r.status for r in replanned] == ["QUEUED"]
             assert _outbound(j)[-1] == (2, SYM_A, 200, "PREPARED", 0)
             assert _target_state(j, 2) == "WORKING"
-            parent1 = f"a1:s1:main:1:{SYM_A}"
+            parent1 = f"a1:s1:main:g1:1:{SYM_A}"
             state = j.conn.execute("SELECT state FROM parent_orders WHERE parent_id = ?", (parent1,)).fetchone()
             assert state == ("CANCELLED",) and parent1 not in actor._parents
             assert await actor.on_timer(now[0]) == []  # re-planned exactly once
@@ -1130,7 +1131,7 @@ def test_back_to_back_supersede_keeps_latest_and_dedups_p1(tmp_path: Path) -> No
             await actor.on_fact(facts.order(t1.cids[0], OrderState.CANCELLED))
             assert [r.status for r in await actor.on_timer(now[0])] == ["QUEUED"]
             assert _outbound(j)[-1] == (3, SYM_A, 300, "PREPARED", 0)
-            assert set(actor._parents) == {f"a1:s1:main:3:{SYM_A}"}
+            assert set(actor._parents) == {f"a1:s1:main:g1:3:{SYM_A}"}
         finally:
             j.close()
 
@@ -1387,39 +1388,73 @@ def test_p1_retry_is_bounded_and_uses_latest_key(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
+def _switch_to_generation_2(j: Journal) -> None:
+    with j.transaction() as uow:
+        ph = strategies.put_blob(uow, "PARAMS", '{"v":2}')
+        bh = strategies.put_blob(
+            uow, "BOOK_CONFIG", '{"book":"main","routes":[{"account_id":"a1","allocation_e4":500000000}]}'
+        )
+        strategies.register_generation(uow, "s1", strategies.GenerationSpec("ep", "b" * 64, "e" * 64, ph, bh), 1)
+        out = strategies.activate_generation(uow, strategies.ActivationRequest("s1", 2, 1, 0, {"a1": 2_000_000_000}))
+    assert out.activated, out
+
+
 def test_generation_switch_target_id_reuse(tmp_path: Path) -> None:
-    async def _run() -> None:
-        j, broker, ref, actor, now = _build_env(tmp_path)
+    """Generation 2 restarts target ids: (2, 1) is not (1, 1), its parents are distinct and nothing is skipped."""
+
+    async def case_a() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path / "a")
         try:
-            facts = await _ready(actor, broker, ref, now, SYM_A, SYM_B)
+            facts = await _ready(actor, broker, ref, now, SYM_A)
             t1 = await actor.submit_target_batch(_batch(1, now, (SYM_A, 100)))
-            with j.transaction() as uow:
-                ph = strategies.put_blob(uow, "PARAMS", '{"v":2}')
-                bh = strategies.put_blob(
-                    uow, "BOOK_CONFIG", '{"book":"main","routes":[{"account_id":"a1","allocation_e4":500000000}]}'
-                )
-                spec = strategies.GenerationSpec("ep", "b" * 64, "e" * 64, ph, bh)
-                strategies.register_generation(uow, "s1", spec, 1)
-                out = strategies.activate_generation(
-                    uow, strategies.ActivationRequest("s1", 2, 1, 0, {"a1": 2_000_000_000})
-                )
-            assert out.activated, out
-            # Generation 2 restarts target ids: (2, 1) is not (1, 1).
-            sup = await actor.submit_target_batch(_batch(1, now, (SYM_B, 100), gen=2))
+            _switch_to_generation_2(j)
+            sup = await actor.submit_target_batch(_batch(1, now, (SYM_A, 200), gen=2))
             assert sup.status == "SUPERSEDING" and actor.cancel_scheduler.pending_count == 1
-            old_parent = f"a1:s1:main:1:{SYM_A}"
+            old_parent = f"a1:s1:main:g1:1:{SYM_A}"
             assert old_parent not in actor._parents
             state = j.conn.execute("SELECT state FROM parent_orders WHERE parent_id = ?", (old_parent,)).fetchone()
             assert state == ("CANCELLED",)
             assert await actor.on_timer(now[0]) == []  # the gen-1 order (also target_id 1) still blocks
             await actor.on_fact(facts.order(t1.cids[0], OrderState.CANCELLED))
             assert [r.status for r in await actor.on_timer(now[0])] == ["QUEUED"]
-            assert _outbound(j)[-1] == (1, SYM_B, 100, "PREPARED", 0)
-            assert _target_state(j, 1, gen=2) == "WORKING"
+            assert _outbound(j)[-1] == (1, SYM_A, 200, "PREPARED", 0)  # same symbol re-planned, not skipped
+            assert set(actor._parents) == {f"a1:s1:main:g2:1:{SYM_A}"}
+            assert _target_state(j, 1, gen=2) == "WORKING" and ("s1", "main") not in actor._replan
         finally:
             j.close()
 
-    asyncio.run(_run())
+    async def case_b() -> None:
+        j, broker, ref, actor, now = _build_env(tmp_path / "b")
+        try:
+            facts = await _ready(actor, broker, ref, now, SYM_A, SYM_B)
+            t1 = await actor.submit_target_batch(_batch(1, now, (SYM_A, 200)))
+            await actor.on_fact(facts.order(t1.cids[0], OrderState.PARTIALLY_FILLED, filled=100, version=2))
+            await actor.on_fact(facts.trade(t1.cids[0], SYM_A, 100))
+            with j.transaction() as uow:  # held since yesterday: sellable today
+                uow.conn.execute(
+                    "UPDATE book_ledger_positions SET yesterday_sellable_qty = total_qty, today_bought_qty = 0"
+                    " WHERE symbol = ?",
+                    (SYM_A,),
+                )
+            _switch_to_generation_2(j)
+            opponent = ExecProfile(name="opp", params=DirectLimitParams(price_anchor="OPPONENT"))
+            flat = dataclasses.replace(_batch(1, now, (SYM_B, 100), gen=2), profile=opponent)
+            assert (await actor.submit_target_batch(flat)).status == "SUPERSEDING"
+            await actor.on_fact(facts.order(t1.cids[0], OrderState.CANCELLED, filled=100, version=3))
+            assert [r.status for r in await actor.on_timer(now[0])] == ["QUEUED"]
+            new = j.conn.execute(
+                "SELECT symbol, biz, qty, dispatch_state FROM outbound_orders WHERE generation = 2 ORDER BY symbol"
+            ).fetchall()
+            assert new == [(SYM_B, "BUY", 100, "PREPARED"), (SYM_A, "SELL", 100, "PREPARED")], new
+            assert set(actor._parents) == {f"a1:s1:main:g2:1:{SYM_A}", f"a1:s1:main:g2:1:{SYM_B}"}
+            assert ("s1", "main") not in actor._replan  # every leg planned: the omitted gen-1 position is flattened
+        finally:
+            j.close()
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    asyncio.run(case_a())
+    asyncio.run(case_b())
 
 
 def test_omitted_symbol_partially_filled_during_cancel(tmp_path: Path) -> None:
