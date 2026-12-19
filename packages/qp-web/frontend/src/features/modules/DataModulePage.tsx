@@ -70,25 +70,23 @@ export function DataModulePage() {
           }
         >
           {d ? (
-            <>
-              <div className="qp-module-grid">
-                <ModuleCard
-                  title="qp-data"
-                  icon={RadioTower}
-                  obs={d.data.obs}
-                  rows={[
-                    ['进程', <ProcBadge state={d.data.proc_state} />],
-                    ['run_id', d.data.run_id ? <code>{d.data.run_id}</code> : null],
-                    ['行情服务地址', d.data.feed_addr ? <code>{d.data.feed_addr}</code> : null],
-                    ['实例', d.data.feed_instance ? <code>{d.data.feed_instance}</code> : null],
-                    [
-                      '配置指纹',
-                      d.data.config_sha256 ? <code title={d.data.config_sha256}>{sha12(d.data.config_sha256)}</code> : null,
-                    ],
-                    ['行情源', <Num value={`${d.data.sources.length}`} />],
-                  ]}
-                />
-              </div>
+            <div className="flex flex-col gap-3 pt-3">
+              <ModuleCard
+                title="qp-data"
+                icon={RadioTower}
+                obs={d.data.obs}
+                rows={[
+                  ['进程', <ProcBadge state={d.data.proc_state} />],
+                  ['run_id', d.data.run_id ? <code>{d.data.run_id}</code> : null],
+                  ['行情服务地址', d.data.feed_addr ? <code>{d.data.feed_addr}</code> : null],
+                  ['实例', d.data.feed_instance ? <code>{d.data.feed_instance}</code> : null],
+                  [
+                    '配置指纹',
+                    d.data.config_sha256 ? <code title={d.data.config_sha256}>{sha12(d.data.config_sha256)}</code> : null,
+                  ],
+                  ['行情源', <Num value={`${d.data.sources.length}`} />],
+                ]}
+              />
               <DataTable
                 data={dataChildren}
                 columns={CHILD_COLUMNS}
@@ -97,7 +95,7 @@ export function DataModulePage() {
                 stale={stale}
                 emptyText="qp-exec 未报告 qp-data 子进程"
               />
-            </>
+            </div>
           ) : null}
         </ViewFrame>
 

@@ -104,6 +104,17 @@ function expected(st: ConfigState): { base_sha256: string; managed_sha256: strin
 }
 
 function V({ v }: { v: unknown }) {
+  if (Array.isArray(v) && v.length > 0) {
+    return (
+      <span className="qp-value-list">
+        {v.map((x, i) => (
+          <code key={i} className="qp-value-chip">
+            {fmtValue(x)}
+          </code>
+        ))}
+      </span>
+    );
+  }
   const text = fmtValue(v);
   return text === '—' ? <span className="qp-kv-null">—</span> : <code className="tabular-nums break-all">{text}</code>;
 }
@@ -260,21 +271,25 @@ function Editor({ st, w }: { st: ConfigState; w: Writer }) {
   return (
     <div className="flex flex-col gap-3" data-testid="data-config-editor">
       <div className="qp-table-wrap" tabIndex={0} role="region" aria-label="Tier 2-D 数据配置">
-        <table className="qp-table table-fixed w-full min-w-[960px]">
+        <table className="qp-table qp-table-wrapcells table-fixed w-full min-w-[960px]">
           <colgroup>
-            <col className="w-[20%]" />
+            <col className="w-[18%]" />
             <col className="w-[14%]" />
             <col className="w-[14%]" />
             <col className="w-[14%]" />
-            <col className="w-[12%]" />
+            <col className="w-[14%]" />
             <col className="w-[16%]" />
             <col className="w-[10%]" />
           </colgroup>
           <thead>
             <tr>
               <th>键</th>
-              <th>基线（qp.toml）</th>
-              <th>覆盖（qp.managed.toml）</th>
+              <th>
+                基线 <code className="qp-th-file">qp.toml</code>
+              </th>
+              <th>
+                覆盖 <code className="qp-th-file">qp.managed.toml</code>
+              </th>
               <th>生效</th>
               <th>运行中</th>
               <th>新值</th>
